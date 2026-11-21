@@ -118,6 +118,9 @@ function makeMetricBox(label, value, tone = "") {
   return box;
 }
 
+let lastMetricsGridKey = "";
+let lastMetricsDetail = "";
+
 function renderGatewayMetrics(metrics) {
   const card = document.getElementById("metricsCard");
   const uptimeEl = document.getElementById("metricsUptime");
@@ -125,13 +128,20 @@ function renderGatewayMetrics(metrics) {
   const detailEl = document.getElementById("metricsDetail");
   if (!card || !gridEl || !detailEl) return;
   if (!metrics || typeof metrics !== "object") {
-    card.hidden = true;
-    gridEl.textContent = "";
-    detailEl.textContent = "";
+    if (!card.hidden) card.hidden = true;
+    if (lastMetricsGridKey !== "") {
+      lastMetricsGridKey = "";
+      gridEl.textContent = "";
+    }
+    if (lastMetricsDetail !== "") {
+      lastMetricsDetail = "";
+      detailEl.textContent = "";
+    }
     return;
   }
-  card.hidden = false;
-  if (uptimeEl) uptimeEl.textContent = `up ${formatDuration(metrics.uptime_s)}`;
+  if (card.hidden) card.hidden = false;
+  const upText = `up ${formatDuration(metrics.uptime_s)}`;
+  if (uptimeEl && uptimeEl.textContent !== upText) uptimeEl.textContent = upText;
   const reqs = Number(metrics.total_requests || 0);
   const errs = Number(metrics.total_errors || 0);
   const fbs = Number(metrics.total_fallbacks || 0);
@@ -140,14 +150,19 @@ function renderGatewayMetrics(metrics) {
   const misses = Number(metrics.tool_cache_misses || 0);
   const cacheTotal = hits + misses;
   const hitPct = cacheTotal > 0 ? `${Math.round((hits / cacheTotal) * 100)}%` : "-";
+  const cdCount = Object.keys(metrics.active_cooldowns || {}).length;
+  const gridKey = `${reqs}|${errs}|${fbs}|${rls}|${hits}|${cacheTotal}|${cdCount}`;
 
-  gridEl.textContent = "";
-  gridEl.append(
-    makeMetricBox("Requests / Err", `${reqs} / ${errs}`, errs > 0 ? "bad" : ""),
-    makeMetricBox("Fallbacks / 429", `${fbs} / ${rls}`, rls > 0 ? "warn" : ""),
-    makeMetricBox("Tool Cache", `${hits}/${cacheTotal} (${hitPct})`),
-    makeMetricBox("API Cooldowns", String(Object.keys(metrics.active_cooldowns || {}).length), Object.keys(metrics.active_cooldowns || {}).length > 0 ? "warn" : "")
-  );
+  if (gridKey !== lastMetricsGridKey) {
+    lastMetricsGridKey = gridKey;
+    gridEl.textContent = "";
+    gridEl.append(
+      makeMetricBox("Requests / Err", `${reqs} / ${errs}`, errs > 0 ? "bad" : ""),
+      makeMetricBox("Fallbacks / 429", `${fbs} / ${rls}`, rls > 0 ? "warn" : ""),
+      makeMetricBox("Tool Cache", `${hits}/${cacheTotal} (${hitPct})`),
+      makeMetricBox("API Cooldowns", String(cdCount), cdCount > 0 ? "warn" : "")
+    );
+  }
 
   const lines = [];
   const activeCd = metrics.active_cooldowns || {};
@@ -161,7 +176,11 @@ function renderGatewayMetrics(metrics) {
     const pLat = Number(st.avg_latency_ms || 0);
     lines.push(`${pid}: ${pReq} req \u00b7 ${pErr} err \u00b7 ${pLat}ms`);
   }
-  detailEl.textContent = lines.join("\n");
+  const detailText = lines.join("\n");
+  if (detailText !== lastMetricsDetail) {
+    lastMetricsDetail = detailText;
+    detailEl.textContent = detailText;
+  }
 }
 
 function refreshMetrics(connected, gatewayUrl) {
