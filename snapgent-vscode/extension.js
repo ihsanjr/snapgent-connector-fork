@@ -1,3 +1,4 @@
+const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -16,6 +17,7 @@ let reconnectTimer = null;
 let workspaceSyncTimer = null;
 let diagnosticsSyncTimer = null;
 let isDisposing = false;
+let snapgentTerminal = null;
 
 const MAX_RUNS = 15;
 
@@ -455,6 +457,8 @@ function connectBridge() {
           }
           updateStatusBar();
           pushSidebarState();
+        } else if (data.type === 'run_terminal' && typeof data.command === 'string' && data.command.trim()) {
+          runCommandInTerminal(data.command.trim(), data.cwd || getPrimaryWorkspacePath());
         }
       } catch {
         // Ignore malformed frames
@@ -637,6 +641,178 @@ async function refreshBridge() {
   });
 }
 
+function execGit(args, cwd) {
+  return new Promise((resolve, reject) => {
+    execFile('git', args, { cwd, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        reject(new Error((stderr || err.message || 'git error').trim()));
+        return;
+      }
+      resolve(String(stdout || ''));
+    });
+  });
+}
+
+function getOrCreateSnapgentTerminal(cwd) {
+  if (snapgentTerminal && snapgentTerminal.exitStatus === undefined) {
+    return snapgentTerminal;
+  }
+  const existing = vscode.window.terminals.find((t) => t.name === 'SnapgentV3');
+  if (existing && existing.exitStatus === undefined) {
+    snapgentTerminal = existing;
+    return snapgentTerminal;
+  }
+  snapgentTerminal = vscode.window.createTerminal({
+    name: 'SnapgentV3',
+    cwd: cwd || getPrimaryWorkspacePath() || undefined,
+  });
+  return snapgentTerminal;
+}
+
+async function runCommandInTerminal(presetCommand, presetCwd) {
+  const cwd = presetCwd || getPrimaryWorkspacePath();
+  let cmd = typeof presetCommand === 'string' ? presetCommand.trim() : '';
+  if (!cmd) {
+    const input = await vscode.window.showInputBox({
+      title: 'Snapgent: Run Command in Integrated Terminal',
+      prompt: 'Enter shell command to run visibly in the SnapgentV3 terminal (interruptible with Ctrl+C)',
+      placeHolder: 'e.g. npm test, pytest -q, git status',
+      ignoreFocusOut: true,
+    });
+    if (!input || !input.trim()) {
+      return;
+    }
+    cmd = input.trim();
+  }
+  const term = getOrCreateSnapgentTerminal(cwd);
+  term.show(true);
+  term.sendText(cmd, true);
+  addLog('info', `Terminal exec: ${cmd}`);
+}
+
+async function previewGitChanges() {
+  const root = getPrimaryWorkspacePath();
+  if (!root) {
+    vscode.window.showWarningMessage('Snapgent: Open a workspace folder first');
+    return;
+  }
+  let rawStatus = '';
+  try {
+    rawStatus = await execGit(['status', '--porcelain'], root);
+  } catch (err) {
+    vscode.window.showErrorMessage(`Snapgent: Git status failed (${err.message})`);
+    return;
+  }
+  const entries = rawStatus
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter(Boolean)
+    .map((line) => ({
+      code: line.slice(0, 2).trim() || 'M',
+      file: line.slice(3).trim().replace(/^"|"$/g, ''),
+    }))
+    .filter((item) => item.file);
+
+  if (!entries.length) {
+    vscode.window.showInformationMessage('Snapgent: Working tree is clean (no Git changes to preview)');
+    return;
+  }
+
+  const picked = await vscode.window.showQuickPick(
+    entries.map((e) => ({
+      label: `$(diff) ${e.file}`,
+      description: e.code,
+      entry: e,
+    })),
+    { placeHolder: `Select a modified file to preview diff (${entries.length} changed)` }
+  );
+  if (!picked) {
+    return;
+  }
+
+  const relFile = picked.entry.file.replace(/\\/g, '/');
+  const absFile = path.join(root, picked.entry.file);
+  let headContent = '';
+  try {
+    headContent = await execGit(['show', `HEAD:${relFile}`], root);
+  } catch {
+    headContent = '';
+  }
+
+  const tempDir = path.join(os.tmpdir(), 'snapgent-diff-preview');
+  fs.mkdirSync(tempDir, { recursive: true });
+  const safeName = relFile.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const headTempPath = path.join(tempDir, `HEAD_${safeName}`);
+  fs.writeFileSync(headTempPath, headContent, 'utf8');
+
+  const leftUri = vscode.Uri.file(headTempPath);
+  const rightUri = vscode.Uri.file(absFile);
+  await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, `Snapgent Diff: ${relFile} (HEAD â†” Working)`);
+  addLog('info', `Opened diff preview: ${relFile}`);
+
+  const choice = await vscode.window.showInformationMessage(
+    `Previewing changes in ${relFile}`,
+    'Keep Changes',
+    'Revert File'
+  );
+  if (choice === 'Revert File') {
+    try {
+      await execGit(['checkout', '--', picked.entry.file], root);
+      addLog('warn', `Reverted file: ${relFile}`);
+      vscode.window.showInformationMessage(`Snapgent: Reverted ${relFile}`);
+    } catch (err) {
+      vscode.window.showErrorMessage(`Snapgent: Revert failed (${err.message})`);
+    }
+  }
+}
+
+async function copyWorkspaceContextBundle() {
+  const root = getPrimaryWorkspacePath();
+  const editorCtx = getActiveEditorContext();
+  const diags = collectDiagnostics();
+  let branch = 'unknown';
+  let gitFiles = [];
+  if (root) {
+    try {
+      branch = (await execGit(['rev-parse', '--abbrev-ref', 'HEAD'], root)).trim() || 'unknown';
+      const st = await execGit(['status', '--porcelain'], root);
+      gitFiles = st.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 20);
+    } catch {
+      // Not a git repo or git unavailable
+    }
+  }
+  const errors = diags.filter((d) => d.severity === 'error').length;
+  const warnings = diags.filter((d) => d.severity === 'warning').length;
+  const lines = [
+    '### SnapgentV3 Workspace Context Bundle',
+    `- **IDE:** ${detectIdeId()}`,
+    `- **Workspace:** ${root || '(none)'}`,
+    `- **Git Branch:** ${branch}`,
+    `- **Modified Files (${gitFiles.length}):** ${gitFiles.length ? gitFiles.join(', ') : 'clean'}`,
+    `- **Active Editor:** ${editorCtx ? `${editorCtx.relative_path || editorCtx.file} (L${editorCtx.line}:C${editorCtx.column}, ${editorCtx.language})` : '(none)'}`,
+    `- **Problems:** ${errors} error(s), ${warnings} warning(s)`,
+  ];
+  if (diags.length) {
+    lines.push('', '**Top Diagnostics:**');
+    for (const d of diags.slice(0, 10)) {
+      lines.push(`- [${d.severity.toUpperCase()}] ${d.file}:${d.line}:${d.column} - ${d.message}`);
+    }
+  }
+  await vscode.env.clipboard.writeText(lines.join('\n'));
+  addLog('info', 'Copied workspace context bundle to clipboard');
+  vscode.window.showInformationMessage('Snapgent: Copied Workspace Context Bundle to clipboard');
+}
+
+async function cancelSubagents() {
+  if (!sendBridgeMessage({ type: 'cancel_subagents', id: `vscode-cancel-${Date.now()}` })) {
+    addLog('warn', 'Cancel subagents skipped: bridge offline');
+    vscode.window.showWarningMessage('Snapgent: Bridge is offline');
+    return;
+  }
+  addLog('warn', 'Sent Emergency Stop (cancel_subagents) to bridge');
+  vscode.window.showWarningMessage('Snapgent: Sent Emergency Stop for active subagents');
+}
+
 async function restartMcpServers() {
   await runWithProgress('Restarting MCP servers', async () => {
     if (!sendBridgeMessage({ type: 'restart_mcp', id: `vscode-${Date.now()}` })) {
@@ -681,6 +857,26 @@ async function openBridgeMenu() {
       label: '$(warning) Copy problems diagnostics',
       description: 'Copy current errors & warnings from Problems panel',
       action: () => copyDiagnosticsToClipboard(),
+    },
+    {
+      label: '$(terminal) Run command in integrated terminal',
+      description: 'Execute visibly in SnapgentV3 terminal (Ctrl+C ready)',
+      action: () => runCommandInTerminal(),
+    },
+    {
+      label: '$(diff) Preview Git changes (Diff / Revert)',
+      description: 'Open native side-by-side diff with quick revert',
+      action: () => previewGitChanges(),
+    },
+    {
+      label: '$(package) Copy workspace context bundle',
+      description: 'Workspace + Git + active editor + diagnostics summary',
+      action: () => copyWorkspaceContextBundle(),
+    },
+    {
+      label: '$(stop-circle) Emergency stop subagents',
+      description: 'Send cancel_subagents signal to bridge',
+      action: () => cancelSubagents(),
     },
   ];
 
@@ -737,6 +933,18 @@ class SnapgentSidebarProvider {
           break;
         case 'changePort':
           await configureBridgePort();
+          break;
+        case 'runTerminal':
+          await runCommandInTerminal();
+          break;
+        case 'previewChanges':
+          await previewGitChanges();
+          break;
+        case 'copyContextBundle':
+          await copyWorkspaceContextBundle();
+          break;
+        case 'cancelSubagents':
+          await cancelSubagents();
           break;
         case 'copyWorkspace': {
           const ws = getPrimaryWorkspacePath();
@@ -1210,6 +1418,22 @@ class SnapgentSidebarProvider {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           <span>Send selection</span>
         </button>
+        <button class="action-btn" id="btnTerminal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>Run terminal</span>
+        </button>
+        <button class="action-btn" id="btnDiff">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3v18"/><path d="M5 8h4"/><path d="M7 6v4"/><path d="M15 16h4"/></svg>
+          <span>Preview diff</span>
+        </button>
+        <button class="action-btn" id="btnContext">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          <span>Context bundle</span>
+        </button>
+        <button class="action-btn" id="btnStopSubagents">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6"/></svg>
+          <span>Stop subagents</span>
+        </button>
       </div>
 
       <div class="panel">
@@ -1342,6 +1566,10 @@ class SnapgentSidebarProvider {
     document.getElementById('btnRefresh').addEventListener('click', () => vscode.postMessage({ type: 'refreshBridge' }));
     document.getElementById('btnRestart').addEventListener('click', () => vscode.postMessage({ type: 'restartMcp' }));
     document.getElementById('btnSelection').addEventListener('click', () => vscode.postMessage({ type: 'sendSelection' }));
+    document.getElementById('btnTerminal').addEventListener('click', () => vscode.postMessage({ type: 'runTerminal' }));
+    document.getElementById('btnDiff').addEventListener('click', () => vscode.postMessage({ type: 'previewChanges' }));
+    document.getElementById('btnContext').addEventListener('click', () => vscode.postMessage({ type: 'copyContextBundle' }));
+    document.getElementById('btnStopSubagents').addEventListener('click', () => vscode.postMessage({ type: 'cancelSubagents' }));
     document.getElementById('btnCopyWs').addEventListener('click', () => vscode.postMessage({ type: 'copyWorkspace' }));
     document.getElementById('btnNewSkill').addEventListener('click', () => vscode.postMessage({ type: 'createSkill' }));
     document.getElementById('btnCopyLogs').addEventListener('click', () => vscode.postMessage({ type: 'copyLogs' }));
@@ -1501,6 +1729,10 @@ function activate(context) {
     vscode.commands.registerCommand('snapgent.syncWorkspace', () => syncActiveWorkspace(false)),
     vscode.commands.registerCommand('snapgent.restartMcp', restartMcpServers),
     vscode.commands.registerCommand('snapgent.copyDiagnostics', copyDiagnosticsToClipboard),
+    vscode.commands.registerCommand('snapgent.runInTerminal', () => runCommandInTerminal()),
+    vscode.commands.registerCommand('snapgent.previewChanges', previewGitChanges),
+    vscode.commands.registerCommand('snapgent.copyContextBundle', copyWorkspaceContextBundle),
+    vscode.commands.registerCommand('snapgent.cancelSubagents', cancelSubagents),
     vscode.window.onDidChangeWindowState((state) => {
       if (state.focused) {
         syncActiveWorkspace(true);
