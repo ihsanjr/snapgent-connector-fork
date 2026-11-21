@@ -367,7 +367,7 @@ class Bridge:
     def _rebuild_catalog(self) -> None:
         entries = []
         for server in self.servers.values():
-            if server.alive:
+            if server.alive and server.ready:
                 entries.extend((server.server_id, tool) for tool in server.tools)
         name_counts: Dict[str, int] = {}
         for _, tool in entries:
@@ -389,8 +389,8 @@ class Bridge:
         return [
             {
                 "id": server.server_id,
-                "alive": server.alive,
-                "tools": len(server.tools) if server.alive else 0,
+                "alive": bool(server.alive and server.ready),
+                "tools": len(server.tools) if (server.alive and server.ready) else 0,
             }
             for server in self.servers.values()
         ]
