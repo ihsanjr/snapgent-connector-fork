@@ -541,6 +541,37 @@ class Bridge:
                 response = {"type": "mcp_status", "id": request_id, "ok": False, "alive": False, "error": str(error)}
             await self._send_client(websocket, response)
             await self.broadcast(self._connected_message())
+        elif kind == "cancel_subagents":
+            await self.broadcast({
+                "type": "cancel_subagents",
+                "id": request_id,
+            })
+            await self._send_client(websocket, {
+                "type": "cancel_subagents_ack",
+                "id": request_id,
+                "ok": True,
+            })
+        elif kind == "run_terminal":
+            command_text = str(request.get("command") or "").strip()
+            if command_text:
+                await self.broadcast({
+                    "type": "run_terminal",
+                    "id": request_id,
+                    "command": command_text,
+                    "cwd": request.get("cwd"),
+                })
+                await self._send_client(websocket, {
+                    "type": "run_terminal_ack",
+                    "id": request_id,
+                    "ok": True,
+                })
+            else:
+                await self._send_client(websocket, {
+                    "type": "run_terminal_ack",
+                    "id": request_id,
+                    "ok": False,
+                    "error": "Missing command",
+                })
         elif kind == "add_server":
             await self._change_server(websocket, request, remove=False)
         elif kind == "remove_server":
