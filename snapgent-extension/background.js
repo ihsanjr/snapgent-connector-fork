@@ -390,6 +390,11 @@ function handleBridgeMessage(msg) {
     resolvePending(msg.id, { ok: true });
     return;
   }
+  if (msg.type === "cancel_subagents") {
+    cancelAllSubagents("Cancelled from VS Code Companion.");
+    broadcastStatus();
+    return;
+  }
   if (msg.type === "tools") {
     if (Array.isArray(msg.tools)) toolsCache = msg.tools;
     if (Array.isArray(msg.servers)) serversCache = msg.servers;
