@@ -14,7 +14,10 @@ import ai_gateway
 
 class _MockOpenAIHandler(BaseHTTPRequestHandler):
     fail_once = False
+    fail_status = 503
     tool_mode = False
+    tool_name = "echo"
+    tool_args = {"message": "hello-from-mcp"}
     call_count = 0
 
     def log_message(self, format, *args):
@@ -27,10 +30,11 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
 
         if _MockOpenAIHandler.fail_once:
             _MockOpenAIHandler.fail_once = False
-            self.send_response(503)
+            status_code = _MockOpenAIHandler.fail_status
+            self.send_response(status_code)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"error": {"message": "Service temporarily unavailable"}}).encode("utf-8"))
+            self.wfile.write(json.dumps({"error": {"message": f"Mock HTTP {status_code}"}}).encode("utf-8"))
             return
 
         messages = body.get("messages", [])
@@ -51,8 +55,8 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
                                     "id": "call_1",
                                     "type": "function",
                                     "function": {
-                                        "name": "echo",
-                                        "arguments": json.dumps({"message": "hello-from-mcp"}),
+                                        "name": _MockOpenAIHandler.tool_name,
+                                        "arguments": json.dumps(_MockOpenAIHandler.tool_args),
                                     },
                                 }
                             ],
@@ -99,7 +103,10 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         _MockOpenAIHandler.fail_once = False
+        _MockOpenAIHandler.fail_status = 503
         _MockOpenAIHandler.tool_mode = False
+        _MockOpenAIHandler.tool_name = "echo"
+        _MockOpenAIHandler.tool_args = {"message": "hello-from-mcp"}
         _MockOpenAIHandler.call_count = 0
 
     def _make_config(self, root: Path, extra=None) -> Path:
@@ -269,6 +276,82 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(browser_calls[1][0], "gemini")
             self.assertTrue(any(not a["ok"] for a in res_fb["attempts"]))
             self.assertTrue(res_fb["attempts"][-1]["ok"])
+
+    async def test_rate_limit_cooldown_and_metrics_endpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            gw = ai_gateway.AIGateway(cfg_path)
+            gw.rate_limit_cooldown_s = 30.0
+
+            # Primary hits HTTP 429 -> enters cooldown and falls back to backup.
+            _MockOpenAIHandler.fail_once = True
+            _MockOpenAIHandler.fail_status = 429
+            res1 = await gw.chat_completion(messages=[{"role": "user", "content": "first"}])
+            self.assertTrue(res1["ok"])
+            self.assertEqual(res1["provider"], "backup")
+            self.assertTrue(gw.is_in_cooldown("primary"))
+
+            # Next request prioritizes backup directly (1 attempt) while primary is in cooldown.
+            res2 = await gw.chat_completion(messages=[{"role": "user", "content": "second"}])
+            self.assertTrue(res2["ok"])
+            self.assertEqual(res2["provider"], "backup")
+            self.assertEqual(len(res2["attempts"]), 1)
+
+            # Verify /metrics and enriched /health endpoints.
+            fake_bridge = SimpleNamespace(
+                gateway=gw,
+                extension_ws=object(),
+                servers={"vscode": SimpleNamespace(alive=True, tools=[{"name": "read_file"}])},
+            )
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            try:
+                def _get(url):
+                    with urllib.request.urlopen(url, timeout=5) as r:
+                        return r.status, json.loads(r.read().decode("utf-8"))
+
+                st_m, metrics = await asyncio.to_thread(_get, f"http://127.0.0.1:{port}/metrics")
+                self.assertEqual(st_m, 200)
+                self.assertEqual(metrics["total_rate_limits"], 1)
+                self.assertEqual(metrics["total_fallbacks"], 1)
+                self.assertIn("primary", metrics["active_cooldowns"])
+
+                st_h, health = await asyncio.to_thread(_get, f"http://127.0.0.1:{port}/health")
+                self.assertEqual(st_h, 200)
+                self.assertTrue(health["extension_connected"])
+                self.assertEqual(health["mcp_servers"]["vscode"]["tools"], 1)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    async def test_readonly_tool_cache_in_subagent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            gw = ai_gateway.AIGateway(cfg_path)
+            gw.tool_cache_ttl_s = 10.0
+            _MockOpenAIHandler.tool_mode = True
+            _MockOpenAIHandler.tool_name = "read_file"
+            _MockOpenAIHandler.tool_args = {"path": "README.md"}
+
+            calls = []
+
+            async def fake_call_tool(name, args, timeout):
+                calls.append((name, args))
+                return {"content": [{"type": "text", "text": "cached-file-content"}], "isError": False}
+
+            fake_server = SimpleNamespace(
+                alive=True,
+                tools=[{"name": "read_file", "description": "Read", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}],
+                call_tool=fake_call_tool,
+            )
+
+            r1 = await gw.run_subagent(task="Read 1", target_server="mock", mcp_servers={"mock": fake_server}, provider="primary")
+            r2 = await gw.run_subagent(task="Read 2", target_server="mock", mcp_servers={"mock": fake_server}, provider="primary")
+            self.assertTrue(r1["ok"] and r2["ok"])
+            self.assertEqual(len(calls), 1)
+            metrics = gw.get_metrics()
+            self.assertEqual(metrics["tool_cache_misses"], 1)
+            self.assertEqual(metrics["tool_cache_hits"], 1)
 
 
 if __name__ == "__main__":

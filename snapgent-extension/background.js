@@ -64,6 +64,10 @@ const SUBAGENT_PROVIDER_ALIASES = {
 };
 
 const MAX_PARALLEL_SUBAGENTS = 6;
+const BROWSER_COOLDOWN_MS = 60000;
+const BROWSER_RATE_LIMIT_COOLDOWN_MS = 120000;
+// provider -> { until, reason, failures }
+const browserProviderCooldowns = new Map();
 
 // Active multi-tab subagent registry: subagentId -> { parentTabId, childTabId, provider, autoClose, stage, resolve, timer }
 const subagentSessions = new Map();
@@ -436,7 +440,7 @@ function handleBridgeMessage(msg) {
     broadcastStatus();
     return;
   }
-  if (msg.type === "chat_completion_result" || msg.type === "gateway_subagent_result") {
+  if (msg.type === "chat_completion_result" || msg.type === "gateway_subagent_result" || msg.type === "insomnia_control_result") {
     resolvePending(msg.id, msg);
     return;
   }
@@ -498,8 +502,134 @@ function failAllPending(reason) {
 }
 
 // ── status push to any open DeepSeek tab + popup ─────────────────────────
+function listActiveSubagents() {
+  const out = [];
+  for (const [id, s] of subagentSessions.entries()) {
+    out.push({
+      id,
+      provider: s.provider || "unknown",
+      stage: s.stage || "unknown",
+      childTabId: typeof s.childTabId === "number" ? s.childTabId : null,
+      startedAt: s.startedAt || 0,
+      lastHeartbeatAt: s.lastHeartbeatAt || 0,
+      stallTimeoutMs: s.stallTimeoutMs || 0,
+    });
+  }
+  return out;
+}
+
+function getBrowserProviderCooldown(provider) {
+  if (!provider) return null;
+  const entry = browserProviderCooldowns.get(provider);
+  if (!entry) return null;
+  if (entry.until <= Date.now()) {
+    browserProviderCooldowns.delete(provider);
+    return null;
+  }
+  return entry;
+}
+
+function markBrowserProviderFailure(provider, reason = "", opts = {}) {
+  if (!provider) return null;
+  const text = String(reason || "");
+  const isRateLimit = /429|rate[\s-]?limit|too many requests|quota|limit reached/i.test(text);
+  const defaultMs = isRateLimit ? BROWSER_RATE_LIMIT_COOLDOWN_MS : BROWSER_COOLDOWN_MS;
+  const durationMs = Number.isFinite(opts.cooldownMs) && opts.cooldownMs > 0 ? opts.cooldownMs : defaultMs;
+  const prev = getBrowserProviderCooldown(provider);
+  const entry = {
+    until: Date.now() + durationMs,
+    reason: text || (opts.stalled ? "stalled" : opts.timedOut ? "timed_out" : "failed"),
+    failures: (prev ? prev.failures : 0) + 1,
+  };
+  browserProviderCooldowns.set(provider, entry);
+  broadcastStatus();
+  return entry;
+}
+
+function clearBrowserProviderCooldown(provider) {
+  if (!provider) {
+    const had = browserProviderCooldowns.size > 0;
+    browserProviderCooldowns.clear();
+    if (had) broadcastStatus();
+    return had;
+  }
+  const deleted = browserProviderCooldowns.delete(provider);
+  if (deleted) broadcastStatus();
+  return deleted;
+}
+
+function listBrowserCooldowns() {
+  const now = Date.now();
+  const out = [];
+  for (const [provider, entry] of browserProviderCooldowns.entries()) {
+    if (entry.until <= now) {
+      browserProviderCooldowns.delete(provider);
+      continue;
+    }
+    out.push({
+      provider,
+      remainingMs: entry.until - now,
+      until: entry.until,
+      reason: entry.reason,
+      failures: entry.failures,
+    });
+  }
+  return out;
+}
+
+function orderBrowserCandidates(candidates) {
+  if (!Array.isArray(candidates) || candidates.length <= 1) return candidates;
+  const healthy = [];
+  const cooled = [];
+  for (const cand of candidates) {
+    const cd = getBrowserProviderCooldown(cand.provider);
+    if (cd) cooled.push({ cand, until: cd.until });
+    else healthy.push(cand);
+  }
+  if (healthy.length === 0 || cooled.length === 0) {
+    return cooled.length > 0
+      ? cooled.sort((a, b) => a.until - b.until).map((x) => x.cand)
+      : healthy;
+  }
+  cooled.sort((a, b) => a.until - b.until);
+  return [...healthy, ...cooled.map((x) => x.cand)];
+}
+
+async function fetchGatewayMetrics() {
+  if (!connected || !gatewayUrl) {
+    return { ok: false, error: "Gateway URL not available." };
+  }
+  let metricsUrl;
+  try {
+    const u = new globalThis.URL(gatewayUrl);
+    if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") {
+      return { ok: false, error: "Gateway host not allowed." };
+    }
+    const basePath = u.pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
+    metricsUrl = `${u.origin}${basePath}/metrics`;
+  } catch (e) {
+    return { ok: false, error: "Invalid gateway URL." };
+  }
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+  try {
+    const res = await fetch(metricsUrl, {
+      method: "GET",
+      credentials: "omit",
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const metrics = await res.json();
+    return { ok: true, metrics };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function statusObj() {
-  return { type: "zs-status", connected, mcpAlive, bridgeVersion, studio: studioConnected, studioApp, studioProc, tools: toolsCache.length, servers: serversCache, aiProviders: aiProvidersCache, routing: routingCache, gatewayUrl };
+  return { type: "zs-status", connected, mcpAlive, bridgeVersion, studio: studioConnected, studioApp, studioProc, tools: toolsCache.length, servers: serversCache, aiProviders: aiProvidersCache, routing: routingCache, gatewayUrl, activeSubagents: subagentSessions.size, subagents: listActiveSubagents(), browserCooldowns: listBrowserCooldowns() };
 }
 
 function broadcastStatus() {
@@ -511,11 +641,38 @@ function broadcastStatus() {
 
 // ── messages from content.js / popup.js ─────────────────────────────────
 // -- Multi-tab subagent orchestration --
+function emitSubagentProgress(parentTabId, event) {
+  if (typeof parentTabId !== "number") return;
+  chrome.tabs.sendMessage(parentTabId, {
+    type: "zs-subagent-progress",
+    ...event,
+    ts: Date.now(),
+  }).catch(() => {});
+}
+
+// Keep Windows awake while browser subagents run (Insomnia-Windows via bridge).
+// Gateway subagents are handled bridge-side; this covers the browser path only.
+let insomniaHeld = false;
+function syncInsomniaKeepAwake(justStarted = false) {
+  if (!connected) return;
+  const active = subagentSessions.size > 0;
+  if (active && !insomniaHeld) {
+    insomniaHeld = true;
+    send({ type: "insomnia_control", action: "start", seconds: 660 }, 15000).catch(() => {});
+  } else if (active && justStarted) {
+    send({ type: "insomnia_control", action: "extend", seconds: 660 }, 15000).catch(() => {});
+  } else if (!active && insomniaHeld) {
+    insomniaHeld = false;
+    send({ type: "insomnia_control", action: "end" }, 15000).catch(() => {});
+  }
+}
+
 function settleSubagent(subagentId, payload) {
   const session = subagentSessions.get(subagentId);
   if (!session) return false;
   subagentSessions.delete(subagentId);
   clearTimeout(session.timer);
+  if (session.stallTimer) clearTimeout(session.stallTimer);
   if (typeof session.releaseFocus === "function") {
     try { session.releaseFocus(); } catch (_) {}
     session.releaseFocus = null;
@@ -523,8 +680,54 @@ function settleSubagent(subagentId, payload) {
   if (session.autoClose && typeof session.childTabId === "number") {
     chrome.tabs.remove(session.childTabId).catch(() => {});
   }
+  const isOk = Boolean(payload && payload.ok);
+  const isCancelled = Boolean(payload && payload.cancelled);
+  emitSubagentProgress(session.parentTabId, {
+    subagentId,
+    provider: (payload && payload.provider) || session.provider,
+    childTabId: session.childTabId,
+    via: "browser",
+    status: isOk ? "done" : (isCancelled ? "cancelled" : "error"),
+    stage: isOk ? "done" : (isCancelled ? "cancelled" : "failed"),
+    error: !isOk && payload && payload.error ? String(payload.error) : "",
+    elapsedMs: Date.now() - (session.startedAt || Date.now()),
+  });
   session.resolve(payload);
+  broadcastStatus();
+  syncInsomniaKeepAwake();
   return true;
+}
+
+function cancelSubagent(subagentId, reason = "Cancelled by user.") {
+  if (!subagentId || !subagentSessions.has(subagentId)) {
+    return { ok: false, cancelled: false, error: "Subagent session not found." };
+  }
+  const ok = settleSubagent(subagentId, { ok: false, cancelled: true, error: reason });
+  return { ok, cancelled: ok, subagentId };
+}
+
+async function focusSubagentTab(subagentId) {
+  const sess = subagentSessions.get(subagentId);
+  if (!sess || typeof sess.childTabId !== "number") {
+    return { ok: false, error: "Subagent tab not available." };
+  }
+  try {
+    await chrome.tabs.update(sess.childTabId, { active: true });
+    return { ok: true, tabId: sess.childTabId };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+function cancelAllSubagents(reason = "Cancelled by user.") {
+  const ids = [...subagentSessions.keys()];
+  let cancelled = 0;
+  for (const id of ids) {
+    if (settleSubagent(id, { ok: false, cancelled: true, error: reason })) {
+      cancelled++;
+    }
+  }
+  return { ok: true, cancelled };
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -622,50 +825,24 @@ function isGatewayApiProvider(rawInput, modelInput) {
   return false;
 }
 
-async function spawnSubagentTab(msg, sender) {
+function resetSubagentStallTimer(subagentId) {
+  const sess = subagentSessions.get(subagentId);
+  if (!sess || !sess.stallTimeoutMs || sess.stallTimeoutMs <= 0) return;
+  if (sess.stallTimer) clearTimeout(sess.stallTimer);
+  sess.stallTimer = setTimeout(() => {
+    const current = subagentSessions.get(subagentId);
+    const stage = current ? current.stage : "unknown";
+    settleSubagent(subagentId, {
+      ok: false,
+      stalled: true,
+      error: `Subagent stalled (no heartbeat for ${Math.round(sess.stallTimeoutMs / 1000)}s; last stage: ${stage}).`,
+    });
+  }, sess.stallTimeoutMs);
+}
+
+async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, timeoutMs, stallTimeoutMs) {
   const task = typeof msg.task === "string" ? msg.task.trim() : "";
-  if (!task) return { ok: false, error: "Subagent 'task' parameter is required." };
   const temporary = Boolean(msg.temporary || msg.auto_delete);
-  const timeoutMs = Math.max(30000, Math.min(Number(msg.timeout) || 240000, 600000));
-  const allowFallback = msg.fallback !== false;
-
-  // Hybrid Gateway path: run headless via bridge OpenAI-compatible API when provider/model matches.
-  if (!msg.force_browser && connected && isGatewayApiProvider(msg.provider, msg.model)) {
-    const gwRes = await send(
-      {
-        type: "gateway_subagent",
-        task,
-        provider: msg.provider,
-        model: msg.model,
-        target_server: msg.target_server || "vscode",
-        allow_tools: msg.allow_tools !== false,
-        timeout: timeoutMs,
-      },
-      timeoutMs + 10000
-    );
-    if (gwRes && gwRes.ok) {
-      return {
-        ok: true,
-        provider: gwRes.provider || msg.provider,
-        model: gwRes.model || msg.model || "",
-        result: gwRes.result || "",
-        via: "gateway",
-      };
-    }
-    if (!allowFallback || !(gwRes && gwRes.fallback_browser)) {
-      return {
-        ok: false,
-        error: (gwRes && gwRes.error) || "Gateway subagent failed.",
-        provider: (gwRes && gwRes.provider) || msg.provider,
-      };
-    }
-    log(`gateway subagent failed (${gwRes.error}); falling back to browser:${gwRes.fallback_browser}`);
-    msg = { ...msg, provider: gwRes.fallback_browser };
-  }
-
-  const prov = resolveSubagentProvider(msg.provider, "gemini", temporary);
-  if (!prov.ok) return { ok: false, error: prov.error };
-  const { provider: resolvedProvider, url } = prov;
   const autoClose = msg.auto_close !== false;
   const parentTabId = sender && sender.tab ? sender.tab.id : null;
   const subagentId = `sa_${Date.now()}_${nextSubagentSeq++}`;
@@ -675,6 +852,7 @@ async function spawnSubagentTab(msg, sender) {
     const timer = setTimeout(() => {
       settleSubagent(subagentId, {
         ok: false,
+        timed_out: true,
         error: `Subagent timed out after ${Math.round(timeoutMs / 1000)}s (last stage: ${stage}).`,
       });
     }, timeoutMs);
@@ -685,9 +863,25 @@ async function spawnSubagentTab(msg, sender) {
       provider: resolvedProvider,
       autoClose,
       stage,
+      startedAt: Date.now(),
+      lastHeartbeatAt: Date.now(),
+      stallTimeoutMs: stallTimeoutMs > 0 ? stallTimeoutMs : 0,
+      stallTimer: null,
       resolve,
       timer,
     });
+    emitSubagentProgress(parentTabId, {
+      subagentId,
+      provider: resolvedProvider,
+      childTabId: null,
+      via: "browser",
+      status: "running",
+      stage,
+      elapsedMs: 0,
+    });
+    broadcastStatus();
+    syncInsomniaKeepAwake(true);
+    if (stallTimeoutMs > 0) resetSubagentStallTimer(subagentId);
 
     const hydrated = await enqueueSubagentFocus(parentTabId, async () => {
       if (!subagentSessions.has(subagentId)) return { ok: false, error: "Subagent cancelled before tab creation." };
@@ -704,11 +898,24 @@ async function spawnSubagentTab(msg, sender) {
         return { ok: false, error: "Browser did not return a valid tab ID for subagent." };
       }
       const sess = subagentSessions.get(subagentId);
-      if (sess) sess.childTabId = childTabId;
+      if (sess) {
+        sess.childTabId = childTabId;
+        sess.lastHeartbeatAt = Date.now();
+      }
 
       stage = "loading_tab";
       if (sess) sess.stage = stage;
-      const loaded = await waitTabComplete(childTabId, 30000);
+      emitSubagentProgress(parentTabId, {
+        subagentId,
+        provider: resolvedProvider,
+        childTabId,
+        via: "browser",
+        status: "running",
+        stage,
+        elapsedMs: sess ? Date.now() - sess.startedAt : 0,
+      });
+      broadcastStatus();
+      const loaded = await waitTabComplete(childTabId, Math.min(30000, timeoutMs));
       if (!subagentSessions.has(subagentId)) return { ok: false, error: "Subagent closed during load." };
       if (!loaded) {
         return { ok: false, error: "Subagent tab failed to finish loading." };
@@ -716,6 +923,16 @@ async function spawnSubagentTab(msg, sender) {
 
       stage = "handshaking_content_script";
       if (sess) sess.stage = stage;
+      emitSubagentProgress(parentTabId, {
+        subagentId,
+        provider: resolvedProvider,
+        childTabId,
+        via: "browser",
+        status: "running",
+        stage,
+        elapsedMs: sess ? Date.now() - sess.startedAt : 0,
+      });
+      broadcastStatus();
       const boot = await deliverSubagentBoot(childTabId, {
         type: "zs-subagent-start",
         subagentId,
@@ -723,11 +940,25 @@ async function spawnSubagentTab(msg, sender) {
         targetServer: msg.target_server || "vscode",
         allowTools: msg.allow_tools !== false,
         temporary,
-      }, 20000);
+      }, Math.min(20000, timeoutMs));
       if (!boot || !boot.ok) return boot;
 
       stage = "running_task";
-      if (sess) sess.stage = stage;
+      if (sess) {
+        sess.stage = stage;
+        sess.lastHeartbeatAt = Date.now();
+      }
+      emitSubagentProgress(parentTabId, {
+        subagentId,
+        provider: resolvedProvider,
+        childTabId,
+        via: "browser",
+        status: "running",
+        stage,
+        elapsedMs: sess ? Date.now() - sess.startedAt : 0,
+      });
+      broadcastStatus();
+      if (stallTimeoutMs > 0) resetSubagentStallTimer(subagentId);
 
       // Keep the child tab active until prompt submission (or full completion for
       // SPA providers that throttle streaming/DOM updates in background).
@@ -766,6 +997,187 @@ async function spawnSubagentTab(msg, sender) {
   });
 }
 
+async function spawnSubagentTab(msg, sender) {
+  const startedAt = Date.now();
+  const task = typeof msg.task === "string" ? msg.task.trim() : "";
+  if (!task) return { ok: false, error: "Subagent 'task' parameter is required." };
+  const temporary = Boolean(msg.temporary || msg.auto_delete);
+  const rawTimeout = msg.timeout_ms !== undefined ? msg.timeout_ms : msg.timeout;
+  const parsedTimeout = Number(rawTimeout);
+  const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0
+    ? Math.max(100, Math.min(parsedTimeout, 600000))
+    : 240000;
+  const rawStall = Number(msg.stall_timeout_ms);
+  const stallTimeoutMs = Number.isFinite(rawStall) && rawStall > 0
+    ? Math.max(50, Math.min(rawStall, timeoutMs))
+    : 0;
+  const allowFallback = msg.fallback !== false;
+  const attemptErrors = [];
+  let attempts = 0;
+
+  const parentTabId = sender && sender.tab ? sender.tab.id : null;
+  // Hybrid Gateway path: run headless via bridge OpenAI-compatible API when provider/model matches.
+  if (!msg.force_browser && connected && isGatewayApiProvider(msg.provider, msg.model)) {
+    attempts++;
+    const gwSubagentId = `gw_${Date.now()}_${nextSubagentSeq++}`;
+    emitSubagentProgress(parentTabId, {
+      subagentId: gwSubagentId,
+      provider: msg.provider,
+      model: msg.model || "",
+      via: "gateway",
+      status: "running",
+      stage: "gateway_request",
+      elapsedMs: 0,
+    });
+    const gwRes = await send(
+      {
+        type: "gateway_subagent",
+        task,
+        provider: msg.provider,
+        model: msg.model,
+        target_server: msg.target_server || "vscode",
+        allow_tools: msg.allow_tools !== false,
+        timeout: timeoutMs,
+      },
+      timeoutMs + 10000
+    );
+    if (gwRes && gwRes.ok) {
+      emitSubagentProgress(parentTabId, {
+        subagentId: gwSubagentId,
+        provider: gwRes.provider || msg.provider,
+        model: gwRes.model || msg.model || "",
+        via: "gateway",
+        status: "done",
+        stage: "done",
+        elapsedMs: Date.now() - startedAt,
+      });
+      return {
+        ok: true,
+        provider: gwRes.provider || msg.provider,
+        model: gwRes.model || msg.model || "",
+        result: gwRes.result || "",
+        via: "gateway",
+        attempts,
+        elapsed_ms: Date.now() - startedAt,
+      };
+    }
+    const gwErr = (gwRes && gwRes.error) || "Gateway subagent failed.";
+    attemptErrors.push({ provider: (gwRes && gwRes.provider) || msg.provider, via: "gateway", error: gwErr });
+    if (!allowFallback || !(gwRes && gwRes.fallback_browser)) {
+      emitSubagentProgress(parentTabId, {
+        subagentId: gwSubagentId,
+        provider: (gwRes && gwRes.provider) || msg.provider,
+        model: msg.model || "",
+        via: "gateway",
+        status: "error",
+        stage: "failed",
+        error: gwErr,
+        elapsedMs: Date.now() - startedAt,
+      });
+      return {
+        ok: false,
+        error: gwErr,
+        provider: (gwRes && gwRes.provider) || msg.provider,
+        attempts,
+        attempt_errors: attemptErrors,
+        elapsed_ms: Date.now() - startedAt,
+      };
+    }
+    emitSubagentProgress(parentTabId, {
+      subagentId: gwSubagentId,
+      provider: (gwRes && gwRes.provider) || msg.provider,
+      model: msg.model || "",
+      via: "gateway",
+      status: "failover",
+      stage: "failover",
+      detail: `-> browser:${gwRes.fallback_browser}`,
+      elapsedMs: Date.now() - startedAt,
+    });
+    log(`gateway subagent failed (${gwErr}); falling back to browser:${gwRes.fallback_browser}`);
+    msg = { ...msg, provider: gwRes.fallback_browser };
+  }
+
+  const primaryProv = resolveSubagentProvider(msg.provider, "gemini", temporary);
+  if (!primaryProv.ok) return { ok: false, error: primaryProv.error };
+
+  const browserCandidates = [primaryProv];
+  const seenProviders = new Set([primaryProv.provider]);
+  if (allowFallback && Array.isArray(msg.fallback_providers)) {
+    for (const fbRaw of msg.fallback_providers) {
+      if (typeof fbRaw !== "string" || !fbRaw.trim()) continue;
+      const resolvedFb = resolveSubagentProvider(fbRaw, "gemini", temporary);
+      if (resolvedFb.ok && !seenProviders.has(resolvedFb.provider)) {
+        seenProviders.add(resolvedFb.provider);
+        browserCandidates.push(resolvedFb);
+      }
+    }
+  }
+
+  const orderedCandidates = allowFallback && browserCandidates.length > 1
+    ? orderBrowserCandidates(browserCandidates)
+    : browserCandidates;
+  const cooldownOverrideMs = Number(msg.cooldown_ms);
+
+  let lastRes = null;
+  for (let idx = 0; idx < orderedCandidates.length; idx++) {
+    const cand = orderedCandidates[idx];
+    attempts++;
+    const res = await runSingleBrowserSubagent(msg, sender, cand.provider, cand.url, timeoutMs, stallTimeoutMs);
+    if (res && res.ok) {
+      clearBrowserProviderCooldown(cand.provider);
+      return {
+        ...res,
+        provider: res.provider || cand.provider,
+        via: "browser",
+        attempts,
+        elapsed_ms: Date.now() - startedAt,
+        ...(attemptErrors.length > 0 ? { attempt_errors: attemptErrors } : {}),
+      };
+    }
+    lastRes = res;
+    const errMsg = (res && res.error) || `Subagent failed on ${cand.provider}.`;
+    attemptErrors.push({ provider: cand.provider, via: "browser", error: errMsg });
+    if (res && res.cancelled) {
+      return {
+        ...res,
+        provider: cand.provider,
+        attempts,
+        attempt_errors: attemptErrors,
+        elapsed_ms: Date.now() - startedAt,
+      };
+    }
+    markBrowserProviderFailure(cand.provider, errMsg, {
+      stalled: Boolean(res && res.stalled),
+      timedOut: Boolean(res && res.timed_out),
+      cooldownMs: Number.isFinite(cooldownOverrideMs) && cooldownOverrideMs > 0 ? cooldownOverrideMs : undefined,
+    });
+    if (idx + 1 < orderedCandidates.length) {
+      emitSubagentProgress(parentTabId, {
+        subagentId: `failover_${cand.provider}_${idx}`,
+        provider: cand.provider,
+        via: "browser",
+        status: "failover",
+        stage: "failover",
+        detail: `-> ${orderedCandidates[idx + 1].provider}`,
+        elapsedMs: Date.now() - startedAt,
+      });
+      log(`subagent on ${cand.provider} failed (${errMsg}); failing over to ${orderedCandidates[idx + 1].provider}`);
+    }
+  }
+
+  const lastErr = attemptErrors.length > 0 ? attemptErrors[attemptErrors.length - 1].error : "Subagent failed.";
+  return {
+    ok: false,
+    error: lastErr,
+    ...(lastRes && lastRes.stalled ? { stalled: true } : {}),
+    ...(lastRes && lastRes.timed_out ? { timed_out: true } : {}),
+    provider: browserCandidates[browserCandidates.length - 1].provider,
+    attempts,
+    attempt_errors: attemptErrors,
+    elapsed_ms: Date.now() - startedAt,
+  };
+}
+
 async function spawnSubagentBatch(msg, sender) {
   const rawTasks = Array.isArray(msg.tasks) ? msg.tasks : null;
   if (!rawTasks || rawTasks.length === 0) {
@@ -777,7 +1189,9 @@ async function spawnSubagentBatch(msg, sender) {
   const defaultProvider = typeof msg.provider === "string" && msg.provider.trim() ? msg.provider.trim() : "gemini";
   const defaultAutoClose = msg.auto_close !== false;
   const defaultTemporary = Boolean(msg.temporary || msg.auto_delete);
-  const defaultTimeout = typeof msg.timeout === "number" ? msg.timeout : 240000;
+  const defaultTimeout = typeof msg.timeout_ms === "number" ? msg.timeout_ms : (typeof msg.timeout === "number" ? msg.timeout : 240000);
+  const defaultStallTimeout = typeof msg.stall_timeout_ms === "number" ? msg.stall_timeout_ms : 0;
+  const defaultFallbacks = Array.isArray(msg.fallback_providers) ? msg.fallback_providers : undefined;
 
   const normalized = [];
   for (let i = 0; i < rawTasks.length; i++) {
@@ -801,14 +1215,19 @@ async function spawnSubagentBatch(msg, sender) {
     const itemTemp = isObj && (typeof item.temporary === "boolean" || typeof item.auto_delete === "boolean")
       ? Boolean(item.temporary || item.auto_delete)
       : defaultTemporary;
+    const itemTimeout = isObj && typeof item.timeout_ms === "number"
+      ? item.timeout_ms
+      : (isObj && typeof item.timeout === "number" ? item.timeout : defaultTimeout);
     normalized.push({
       task,
       provider: resolvedProvName,
       model: itemModel,
       fallback: isObj && typeof item.fallback === "boolean" ? item.fallback : (msg.fallback !== false),
+      fallback_providers: isObj && Array.isArray(item.fallback_providers) ? item.fallback_providers : defaultFallbacks,
       auto_close: isObj && typeof item.auto_close === "boolean" ? item.auto_close : defaultAutoClose,
       temporary: itemTemp,
-      timeout: isObj && typeof item.timeout === "number" ? item.timeout : defaultTimeout,
+      timeout_ms: itemTimeout,
+      stall_timeout_ms: isObj && typeof item.stall_timeout_ms === "number" ? item.stall_timeout_ms : defaultStallTimeout,
       target_server: (isObj && item.target_server) || msg.target_server || "vscode",
       allow_tools: isObj && typeof item.allow_tools === "boolean" ? item.allow_tools : (msg.allow_tools !== false),
     });
@@ -819,8 +1238,12 @@ async function spawnSubagentBatch(msg, sender) {
       spawnSubagentTab(entry, sender).then((r) => ({ index, provider: entry.provider, ...r }))
     )
   );
+  const succeeded = results.filter((r) => r.ok).length;
+  const failed = results.length - succeeded;
   return {
-    ok: results.every((r) => r.ok),
+    ok: failed === 0,
+    succeeded,
+    failed,
     results,
   };
 }
@@ -846,6 +1269,51 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           session.releaseFocus = null;
         }
         sendResponse({ ok: Boolean(session) });
+        break;
+      }
+      case "zs-subagent-heartbeat": {
+        const session = subagentSessions.get(msg.subagentId);
+        if (session) {
+          const prevStage = session.stage;
+          session.lastHeartbeatAt = Date.now();
+          if (typeof msg.stage === "string" && msg.stage) session.stage = msg.stage;
+          resetSubagentStallTimer(msg.subagentId);
+          emitSubagentProgress(session.parentTabId, {
+            subagentId: msg.subagentId,
+            provider: session.provider,
+            childTabId: session.childTabId,
+            via: "browser",
+            status: "running",
+            stage: session.stage,
+            detail: typeof msg.detail === "string" ? msg.detail : "",
+            elapsedMs: Date.now() - (session.startedAt || Date.now()),
+          });
+          if (session.stage !== prevStage) broadcastStatus();
+        }
+        sendResponse({ ok: Boolean(session) });
+        break;
+      }
+      case "cancel_subagent": {
+        sendResponse(cancelSubagent(msg.subagentId, msg.reason || "Cancelled by user."));
+        break;
+      }
+      case "focus_subagent_tab": {
+        const r = await focusSubagentTab(msg.subagentId);
+        sendResponse(r);
+        break;
+      }
+      case "cancel_all_subagents": {
+        sendResponse(cancelAllSubagents(msg.reason || "Cancelled by user."));
+        break;
+      }
+      case "clear_browser_cooldowns": {
+        clearBrowserProviderCooldown(msg.provider || null);
+        sendResponse({ ok: true, browserCooldowns: listBrowserCooldowns() });
+        break;
+      }
+      case "get_gateway_metrics": {
+        const r = await fetchGatewayMetrics();
+        sendResponse(r);
         break;
       }
       case "zs-subagent-done": {

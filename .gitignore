@@ -40,3 +40,5 @@ __pycache__/
 build/
 dist/
 *.spec
+!bridge.spec
+!vscode_mcp.spec
