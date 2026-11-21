@@ -5,12 +5,16 @@ const vscode = require('vscode');
 
 const STATE_DIR = path.join(os.homedir(), '.snapgent');
 const STATE_FILE = path.join(STATE_DIR, 'active-workspace.json');
+const DIAGNOSTICS_FILE = path.join(STATE_DIR, 'diagnostics.json');
 const MAX_LOGS = 80;
+const MAX_DIAGNOSTICS = 200;
 
 let statusBarItem = null;
 let sidebarProvider = null;
 let socket = null;
 let reconnectTimer = null;
+let workspaceSyncTimer = null;
+let diagnosticsSyncTimer = null;
 let isDisposing = false;
 
 const MAX_RUNS = 15;
@@ -140,6 +144,142 @@ function setBusy(busy, busyText = '') {
   pushSidebarState();
 }
 
+function getActiveEditorContext() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || !editor.document) {
+    return null;
+  }
+  const doc = editor.document;
+  const sel = editor.selection;
+  return {
+    file: doc.uri.fsPath,
+    relative_path: vscode.workspace.asRelativePath(doc.uri, false),
+    language: doc.languageId || '',
+    line: sel.active.line + 1,
+    column: sel.active.character + 1,
+    selection: {
+      start_line: sel.start.line + 1,
+      start_column: sel.start.character + 1,
+      end_line: sel.end.line + 1,
+      end_column: sel.end.character + 1,
+      is_empty: sel.isEmpty,
+    },
+  };
+}
+
+function scheduleWorkspaceSync(delayMs = 250) {
+  if (isDisposing) {
+    return;
+  }
+  if (workspaceSyncTimer) {
+    clearTimeout(workspaceSyncTimer);
+  }
+  workspaceSyncTimer = setTimeout(() => {
+    workspaceSyncTimer = null;
+    syncActiveWorkspace(true);
+  }, delayMs);
+}
+
+function severityLabel(severity) {
+  switch (severity) {
+    case vscode.DiagnosticSeverity.Error:
+      return 'error';
+    case vscode.DiagnosticSeverity.Warning:
+      return 'warning';
+    case vscode.DiagnosticSeverity.Information:
+      return 'info';
+    case vscode.DiagnosticSeverity.Hint:
+      return 'hint';
+    default:
+      return 'unknown';
+  }
+}
+
+function collectDiagnostics() {
+  const all = vscode.languages.getDiagnostics();
+  const items = [];
+  let errors = 0;
+  let warnings = 0;
+
+  for (const [uri, diags] of all) {
+    if (!Array.isArray(diags) || diags.length === 0) {
+      continue;
+    }
+    const relPath = vscode.workspace.asRelativePath(uri, false);
+    for (const d of diags) {
+      const sev = severityLabel(d.severity);
+      if (sev === 'error') errors += 1;
+      if (sev === 'warning') warnings += 1;
+      if (items.length < MAX_DIAGNOSTICS) {
+        items.push({
+          file: relPath,
+          abs_path: uri.fsPath,
+          severity: sev,
+          message: String(d.message || ''),
+          source: d.source ? String(d.source) : '',
+          code: d.code && typeof d.code === 'object' ? String(d.code.value || '') : String(d.code || ''),
+          line: d.range.start.line + 1,
+          column: d.range.start.character + 1,
+          end_line: d.range.end.line + 1,
+          end_column: d.range.end.character + 1,
+        });
+      }
+    }
+  }
+
+  return {
+    ide: detectIdeId(),
+    workspace: getPrimaryWorkspacePath(),
+    updated_at: Date.now(),
+    summary: { errors, warnings, total: items.length },
+    diagnostics: items,
+  };
+}
+
+function syncDiagnostics() {
+  const payload = collectDiagnostics();
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    const tmpFile = `${DIAGNOSTICS_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmpFile, DIAGNOSTICS_FILE);
+    return payload;
+  } catch (error) {
+    addLog('error', `Diagnostics sync failed: ${error.message}`);
+    return payload;
+  }
+}
+
+function scheduleDiagnosticsSync(delayMs = 400) {
+  if (isDisposing) {
+    return;
+  }
+  if (diagnosticsSyncTimer) {
+    clearTimeout(diagnosticsSyncTimer);
+  }
+  diagnosticsSyncTimer = setTimeout(() => {
+    diagnosticsSyncTimer = null;
+    syncDiagnostics();
+  }, delayMs);
+}
+
+async function copyDiagnosticsToClipboard() {
+  const payload = syncDiagnostics();
+  if (!payload.diagnostics.length) {
+    vscode.window.showInformationMessage('Snapgent: No problems diagnostics found');
+    return;
+  }
+  const lines = payload.diagnostics.map(
+    (d) => `[${d.severity.toUpperCase()}] ${d.file}:${d.line}:${d.column} ${d.message}${d.source ? ` (${d.source})` : ''}`
+  );
+  const text = `Problems (${payload.summary.errors} errors, ${payload.summary.warnings} warnings):\n${lines.join('\n')}`;
+  await vscode.env.clipboard.writeText(text);
+  addLog('info', `Copied ${payload.diagnostics.length} diagnostics`);
+  vscode.window.showInformationMessage(
+    `Snapgent: Copied ${payload.diagnostics.length} diagnostics (${payload.summary.errors} errors, ${payload.summary.warnings} warnings)`
+  );
+}
+
 function syncActiveWorkspace(silent = true) {
   const workspacePath = getPrimaryWorkspacePath();
   if (!workspacePath) {
@@ -153,6 +293,7 @@ function syncActiveWorkspace(silent = true) {
   const payload = {
     ide: detectIdeId(),
     workspace: workspacePath,
+    active_editor: getActiveEditorContext(),
     updated_at: Date.now(),
   };
 
@@ -535,6 +676,11 @@ async function openBridgeMenu() {
       label: '$(clippy) Send selection to Snapgent',
       description: 'Copy code with path and line range',
       action: () => sendSelectionToSnapgent(),
+    },
+    {
+      label: '$(warning) Copy problems diagnostics',
+      description: 'Copy current errors & warnings from Problems panel',
+      action: () => copyDiagnosticsToClipboard(),
     },
   ];
 
@@ -1341,6 +1487,7 @@ function activate(context) {
   sidebarProvider = new SnapgentSidebarProvider();
 
   syncActiveWorkspace(true);
+  syncDiagnostics();
   connectBridge();
 
   context.subscriptions.push(
@@ -1353,13 +1500,24 @@ function activate(context) {
     vscode.commands.registerCommand('snapgent.manageSkills', manageSkills),
     vscode.commands.registerCommand('snapgent.syncWorkspace', () => syncActiveWorkspace(false)),
     vscode.commands.registerCommand('snapgent.restartMcp', restartMcpServers),
+    vscode.commands.registerCommand('snapgent.copyDiagnostics', copyDiagnosticsToClipboard),
     vscode.window.onDidChangeWindowState((state) => {
       if (state.focused) {
         syncActiveWorkspace(true);
       }
     }),
+    vscode.window.onDidChangeActiveTextEditor(() => {
+      scheduleWorkspaceSync(150);
+    }),
+    vscode.window.onDidChangeTextEditorSelection(() => {
+      scheduleWorkspaceSync(350);
+    }),
+    vscode.languages.onDidChangeDiagnostics(() => {
+      scheduleDiagnosticsSync(400);
+    }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       syncActiveWorkspace(true);
+      scheduleDiagnosticsSync(200);
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('snapgent.bridgePort')) {
@@ -1377,6 +1535,14 @@ function deactivate() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+  }
+  if (workspaceSyncTimer) {
+    clearTimeout(workspaceSyncTimer);
+    workspaceSyncTimer = null;
+  }
+  if (diagnosticsSyncTimer) {
+    clearTimeout(diagnosticsSyncTimer);
+    diagnosticsSyncTimer = null;
   }
   if (socket) {
     try {

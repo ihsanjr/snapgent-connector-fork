@@ -155,12 +155,70 @@ def _run_process(command: List[str], root: Path, timeout: int = 30) -> str:
     return output[:MAX_FILE_CHARS]
 
 
+def _read_snapgent_state(filename: str) -> Optional[Dict[str, Any]]:
+    state_file = Path.home() / ".snapgent" / filename
+    if not state_file.is_file():
+        return None
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def get_workspace_info() -> Dict[str, Any]:
     root = get_root()
-    return {
+    info: Dict[str, Any] = {
         "name": root.name,
         "path": str(root),
         "is_git_repository": (root / ".git").exists(),
+    }
+    state = _read_snapgent_state("active-workspace.json")
+    if state and isinstance(state.get("active_editor"), dict):
+        ws = state.get("workspace")
+        if isinstance(ws, str) and ws.strip():
+            try:
+                if Path(ws).resolve() == root:
+                    info["active_editor"] = state["active_editor"]
+            except (OSError, ValueError):
+                pass
+    return info
+
+
+def get_diagnostics(severity: str = "", file: str = "") -> Dict[str, Any]:
+    root = get_root()
+    data = _read_snapgent_state("diagnostics.json")
+    if not data:
+        return {
+            "available": False,
+            "workspace": str(root),
+            "summary": {"errors": 0, "warnings": 0, "total": 0},
+            "diagnostics": [],
+            "note": "No diagnostics synced yet. Install/enable SnapgentV3 Companion extension in VS Code or Antigravity IDE.",
+        }
+    items = data.get("diagnostics") if isinstance(data.get("diagnostics"), list) else []
+    sev_filter = severity.strip().lower()
+    file_filter = file.strip().replace("\\", "/").lower()
+    filtered = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        if sev_filter and str(entry.get("severity", "")).lower() != sev_filter:
+            continue
+        if file_filter:
+            entry_file = str(entry.get("file", "")).replace("\\", "/").lower()
+            if file_filter not in entry_file:
+                continue
+        filtered.append(entry)
+    errors = sum(1 for item in filtered if str(item.get("severity", "")).lower() == "error")
+    warnings = sum(1 for item in filtered if str(item.get("severity", "")).lower() == "warning")
+    return {
+        "available": True,
+        "ide": data.get("ide"),
+        "workspace": data.get("workspace") or str(root),
+        "updated_at": data.get("updated_at"),
+        "summary": {"errors": errors, "warnings": warnings, "total": len(filtered)},
+        "diagnostics": filtered,
     }
 
 
@@ -566,7 +624,8 @@ def _tool(name: str, description: str, properties: Dict[str, Any], required: Opt
 
 STR = {"type": "string"}
 TOOLS = [
-    _tool("get_workspace_info", "Get the active Antigravity IDE workspace name, path, and Git status.", {}),
+    _tool("get_workspace_info", "Get the active Antigravity IDE workspace name, path, active editor context, and Git status.", {}),
+    _tool("get_diagnostics", "Read synced Problems panel diagnostics (errors/warnings) from the SnapgentV3 Companion extension.", {"severity": STR, "file": STR}),
     _tool("get_project_info", "Inspect common project manifests and package scripts.", {}),
     _tool("list_dir", "List files and folders in the workspace.", {"path": STR}),
     _tool("list_tree", "List a bounded tree of workspace files and folders.", {"path": STR, "max_depth": {"type": "integer", "minimum": 0, "maximum": 8}}),
@@ -601,6 +660,7 @@ TOOLS = [
 def tool_dispatch(name: str, args: Dict[str, Any]) -> Any:
     handlers = {
         "get_workspace_info": lambda: get_workspace_info(),
+        "get_diagnostics": lambda: get_diagnostics(args.get("severity", ""), args.get("file", "")),
         "get_project_info": lambda: get_project_info(),
         "list_dir": lambda: list_dir(args.get("path", ".")),
         "list_tree": lambda: list_tree(args.get("path", "."), args.get("max_depth", 3)),

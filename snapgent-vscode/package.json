@@ -2,7 +2,7 @@
   "name": "snapgent-companion",
   "displayName": "SnapgentV3 Companion",
   "description": "Companion extension for SnapgentV3 in VS Code and Antigravity IDE: Bridge status bar, live Sidebar Webview Preview, active workspace sync, Send to Snapgent, and Quick Skills manager.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "snapgent",
   "engines": {
     "vscode": "^1.85.0"
@@ -53,6 +53,10 @@
       {
         "command": "snapgent.restartMcp",
         "title": "Snapgent: Restart MCP Servers"
+      },
+      {
+        "command": "snapgent.copyDiagnostics",
+        "title": "Snapgent: Copy Problems Diagnostics"
       }
     ],
     "menus": {
