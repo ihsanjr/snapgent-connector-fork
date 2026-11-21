@@ -36,6 +36,25 @@ DEFAULT_BROWSER_PROVIDERS = (
     "arena",
     "ptero",
 )
+READONLY_TOOL_NAMES = frozenset({
+    "get_workspace_info",
+    "get_project_info",
+    "list_dir",
+    "list_tree",
+    "find_files",
+    "search_files",
+    "read_file",
+    "read_files",
+    "read_file_lines",
+    "get_file_info",
+    "get_file_outline",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_branches",
+})
+DEFAULT_RATE_LIMIT_COOLDOWN_S = 60.0
+DEFAULT_TOOL_CACHE_TTL_S = 5.0
 
 
 def _resolve_env(value: str) -> str:
@@ -108,6 +127,20 @@ class AIGateway:
             "fallbackChain": [],
             "subagentRouting": {},
         }
+        self._started_at: float = time.monotonic()
+        self._cooldowns: Dict[str, float] = {}
+        self._tool_cache: Dict[str, Tuple[float, str]] = {}
+        self._metrics: Dict[str, Any] = {
+            "total_requests": 0,
+            "total_errors": 0,
+            "total_fallbacks": 0,
+            "total_rate_limits": 0,
+            "tool_cache_hits": 0,
+            "tool_cache_misses": 0,
+            "providers": {},
+        }
+        self.rate_limit_cooldown_s: float = DEFAULT_RATE_LIMIT_COOLDOWN_S
+        self.tool_cache_ttl_s: float = DEFAULT_TOOL_CACHE_TTL_S
         self.reload()
 
     def reload(self) -> None:
@@ -169,6 +202,65 @@ class AIGateway:
                 "fallbackChain": fallback_chain,
                 "subagentRouting": subagent_routing,
             }
+            if isinstance(raw_routing.get("cooldownSeconds"), (int, float)) and raw_routing["cooldownSeconds"] >= 0:
+                self.rate_limit_cooldown_s = float(raw_routing["cooldownSeconds"])
+            if isinstance(raw_routing.get("toolCacheTtlSeconds"), (int, float)) and raw_routing["toolCacheTtlSeconds"] >= 0:
+                self.tool_cache_ttl_s = float(raw_routing["toolCacheTtlSeconds"])
+
+    def _provider_stats(self, pid: str) -> Dict[str, Any]:
+        stats = self._metrics["providers"].get(pid)
+        if stats is None:
+            stats = {"requests": 0, "errors": 0, "rate_limits": 0, "total_latency_ms": 0}
+            self._metrics["providers"][pid] = stats
+        return stats
+
+    def is_in_cooldown(self, pid: str) -> bool:
+        until = self._cooldowns.get(pid)
+        if not until:
+            return False
+        if time.monotonic() >= until:
+            self._cooldowns.pop(pid, None)
+            return False
+        return True
+
+    def mark_rate_limited(self, pid: str, cooldown_s: Optional[float] = None) -> None:
+        dur = self.rate_limit_cooldown_s if cooldown_s is None else max(0.0, float(cooldown_s))
+        if dur > 0:
+            self._cooldowns[pid] = time.monotonic() + dur
+        self._metrics["total_rate_limits"] += 1
+        self._provider_stats(pid)["rate_limits"] += 1
+
+    def get_metrics(self) -> Dict[str, Any]:
+        now = time.monotonic()
+        providers_out: Dict[str, Any] = {}
+        for pid, st in self._metrics["providers"].items():
+            reqs = st["requests"]
+            avg_ms = int(st["total_latency_ms"] / reqs) if reqs > 0 else 0
+            cd_until = self._cooldowns.get(pid, 0.0)
+            cd_rem = round(max(0.0, cd_until - now), 2)
+            providers_out[pid] = {
+                "requests": reqs,
+                "errors": st["errors"],
+                "rate_limits": st["rate_limits"],
+                "avg_latency_ms": avg_ms,
+                "cooldown_remaining_s": cd_rem,
+            }
+        active_cooldowns = {
+            pid: round(max(0.0, until - now), 2)
+            for pid, until in list(self._cooldowns.items())
+            if until > now
+        }
+        return {
+            "uptime_s": round(now - self._started_at, 2),
+            "total_requests": self._metrics["total_requests"],
+            "total_errors": self._metrics["total_errors"],
+            "total_fallbacks": self._metrics["total_fallbacks"],
+            "total_rate_limits": self._metrics["total_rate_limits"],
+            "tool_cache_hits": self._metrics["tool_cache_hits"],
+            "tool_cache_misses": self._metrics["tool_cache_misses"],
+            "active_cooldowns": active_cooldowns,
+            "providers": providers_out,
+        }
 
     def list_providers(self) -> List[Dict[str, Any]]:
         """Return sanitized provider metadata (never exposing raw API keys)."""
@@ -318,12 +410,19 @@ class AIGateway:
         profile: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute an OpenAI-compatible chat completion with automatic fallback."""
+        self._metrics["total_requests"] += 1
         candidates, browser_fallback = self.resolve_route(
             provider=provider,
             model=model,
             fallback=fallback,
             profile=profile,
         )
+        # Reorder cooled-down API providers to the back when healthy alternatives exist.
+        if len(candidates) > 1:
+            healthy = [c for c in candidates if not self.is_in_cooldown(c[0])]
+            cooled = [c for c in candidates if self.is_in_cooldown(c[0])]
+            if healthy:
+                candidates = healthy + cooled
         attempts: List[Dict[str, Any]] = []
 
         async def _try_browser() -> Optional[Dict[str, Any]]:
@@ -420,24 +519,33 @@ class AIGateway:
                 payload["tools"] = tools
 
             started = time.monotonic()
+            pstats = self._provider_stats(pid)
+            pstats["requests"] += 1
             try:
                 status, data = await asyncio.to_thread(_http_post_json, url, headers, payload, timeout)
             except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as err:
                 err_text = str(err).strip() or type(err).__name__
+                dur_err = int((time.monotonic() - started) * 1000)
+                pstats["errors"] += 1
+                pstats["total_latency_ms"] += dur_err
                 attempts.append(
                     {
                         "provider": pid,
                         "model": mname,
                         "ok": False,
                         "error": err_text,
-                        "duration_ms": int((time.monotonic() - started) * 1000),
+                        "duration_ms": dur_err,
                     }
                 )
                 self._log(f"[gateway] {pid}/{mname} failed: {err_text}")
                 continue
 
             duration_ms = int((time.monotonic() - started) * 1000)
+            pstats["total_latency_ms"] += duration_ms
             if status >= 400 or not isinstance(data, dict) or not data.get("choices"):
+                pstats["errors"] += 1
+                if status == 429:
+                    self.mark_rate_limited(pid)
                 err_obj = data.get("error") if isinstance(data, dict) else str(data)
                 if isinstance(err_obj, dict):
                     err_msg = str(err_obj.get("message") or err_obj)
@@ -472,6 +580,8 @@ class AIGateway:
                     "duration_ms": duration_ms,
                 }
             )
+            if len(attempts) > 1:
+                self._metrics["total_fallbacks"] += 1
             return {
                 "ok": True,
                 "provider": pid,
@@ -485,8 +595,11 @@ class AIGateway:
 
         browser_res = await _try_browser()
         if browser_res:
+            if len(attempts) > 1:
+                self._metrics["total_fallbacks"] += 1
             return browser_res
 
+        self._metrics["total_errors"] += 1
         last_err = attempts[-1]["error"] if attempts else "All providers failed."
         return {
             "ok": False,
@@ -587,16 +700,32 @@ class AIGateway:
                 else:
                     parsed_args = {}
 
-                try:
-                    tool_res = await server.call_tool(tool_name, parsed_args, min(max(5.0, deadline - time.monotonic()), 60.0))
-                    text_parts = [
-                        item.get("text", "")
-                        for item in tool_res.get("content", [])
-                        if isinstance(item, dict) and item.get("type") == "text"
-                    ]
-                    tool_text = "\n".join(text_parts) or json.dumps(tool_res, ensure_ascii=False)
-                except Exception as err:
-                    tool_text = f"ERROR: {err}"
+                cache_key = None
+                if self.tool_cache_ttl_s > 0 and tool_name in READONLY_TOOL_NAMES:
+                    cache_key = f"{target_server}:{tool_name}:{json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)}"
+                    cached = self._tool_cache.get(cache_key)
+                    if cached and cached[0] > time.monotonic():
+                        self._metrics["tool_cache_hits"] += 1
+                        tool_text = cached[1]
+                    else:
+                        self._metrics["tool_cache_misses"] += 1
+                        cached = None
+                else:
+                    cached = None
+
+                if cached is None:
+                    try:
+                        tool_res = await server.call_tool(tool_name, parsed_args, min(max(5.0, deadline - time.monotonic()), 60.0))
+                        text_parts = [
+                            item.get("text", "")
+                            for item in tool_res.get("content", [])
+                            if isinstance(item, dict) and item.get("type") == "text"
+                        ]
+                        tool_text = "\n".join(text_parts) or json.dumps(tool_res, ensure_ascii=False)
+                        if cache_key and not tool_res.get("isError"):
+                            self._tool_cache[cache_key] = (time.monotonic() + self.tool_cache_ttl_s, tool_text)
+                    except Exception as err:
+                        tool_text = f"ERROR: {err}"
 
                 messages.append(
                     {
@@ -720,11 +849,24 @@ async def start_http_gateway(bridge: Any, host: str, port: int) -> asyncio.Abstr
                 return
 
             if method == "GET" and path == "/health":
+                mcp_servers = getattr(bridge, "servers", None) or {}
                 payload = {
                     "ok": True,
                     "providers": bridge.gateway.list_providers(),
                     "routing": bridge.gateway.routing,
+                    "metrics": bridge.gateway.get_metrics(),
+                    "extension_connected": bool(getattr(bridge, "extension_ws", None)),
+                    "mcp_servers": {
+                        sid: {"alive": bool(getattr(srv, "alive", False)), "tools": len(getattr(srv, "tools", []) or [])}
+                        for sid, srv in mcp_servers.items()
+                    },
                 }
+                writer.write(_http_response(200, "OK", json.dumps(payload).encode("utf-8")))
+                await writer.drain()
+                return
+
+            if method == "GET" and path == "/metrics":
+                payload = bridge.gateway.get_metrics()
                 writer.write(_http_response(200, "OK", json.dumps(payload).encode("utf-8")))
                 await writer.drain()
                 return

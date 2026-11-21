@@ -74,10 +74,10 @@ const internals = new Function(
   "chrome",
   "WebSocket",
   "ZSGuard",
-  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, subagentSessions, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; } };"
+  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, subagentSessions, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
 )(global.chrome, global.WebSocket, ZSGuard);
 
-const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, subagentSessions } = internals;
+const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, subagentSessions } = internals;
 
 (async () => {
   // ── 1. Nothing connected: the request never left ─────────────────────────
@@ -251,6 +251,277 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
       "handleBridgeMessage handles browser_chat with force_browser and sends browser_chat_result",
       Boolean(browserChatTabOpts) && browserChatTabOpts.url === SUBAGENT_PROVIDER_URLS.gemini && bchatReply && bchatReply.ok === true && bchatReply.result === "browser-chat-ok"
     );
+
+    // Phase 1: browser-to-browser fallback_providers failover chain.
+    const openedUrls = [];
+    let nextTabId = 910;
+    chrome.tabs.create = (opts) => {
+      openedUrls.push(opts.url);
+      return Promise.resolve({ id: nextTabId++ });
+    };
+    chrome.tabs.get = (_id, cb) => cb && cb({ status: "complete" });
+    const chainPromise = spawnSubagentTab({
+      task: "Failover chain test",
+      provider: "claude",
+      fallback_providers: ["gemini", "deepseek"],
+      timeout_ms: 5000,
+    }, {});
+    await new Promise((r) => setTimeout(r, 20));
+    const firstSess = [...subagentSessions.entries()].find(([, s]) => s.provider === "claude");
+    if (firstSess) settleSubagent(firstSess[0], { ok: false, error: "claude rate limited" });
+    await new Promise((r) => setTimeout(r, 25));
+    const secondSess = [...subagentSessions.entries()].find(([, s]) => s.provider === "gemini");
+    if (secondSess) settleSubagent(secondSess[0], { ok: true, provider: "gemini", result: "gemini-saved-the-day" });
+    const chainOut = await chainPromise;
+    ok(
+      "spawnSubagentTab fails over across fallback_providers when primary browser fails",
+      chainOut && chainOut.ok === true && chainOut.provider === "gemini" && chainOut.attempts === 2 && chainOut.result === "gemini-saved-the-day" && openedUrls.length === 2
+    );
+
+    // Phase 1: heartbeat keeps stall_timeout_ms alive, and stall triggers when silent.
+    const origTabsSendMessage = chrome.tabs.sendMessage;
+    chrome.tabs.sendMessage = (_id, _msg, cb) => {
+      if (typeof cb === "function") cb({ ok: true });
+      return Promise.resolve({ ok: true });
+    };
+    const handler = listeners[0];
+    const hbPromise = spawnSubagentTab({
+      task: "Heartbeat test",
+      provider: "gemini",
+      timeout_ms: 5000,
+      stall_timeout_ms: 160,
+    }, {});
+    await new Promise((r) => setTimeout(r, 90));
+    const hbSess = [...subagentSessions.entries()].find(([, s]) => s.provider === "gemini");
+    if (hbSess) {
+      handler({ type: "zs-subagent-heartbeat", subagentId: hbSess[0], stage: "streaming" }, {}, () => {});
+    }
+    await new Promise((r) => setTimeout(r, 90));
+    const stillAliveAfterHb = Boolean(hbSess && subagentSessions.has(hbSess[0]));
+    const hbOut = await hbPromise;
+    chrome.tabs.sendMessage = origTabsSendMessage;
+    ok(
+      "zs-subagent-heartbeat extends stall_timeout_ms and stalls cleanly once silent",
+      stillAliveAfterHb === true && hbOut && hbOut.ok === false && hbOut.stalled === true
+    );
+
+    // Phase 1/2: cancelAllSubagents cancels active sessions cleanly.
+    const cancelPromise = spawnSubagentTab({ task: "Cancel me", provider: "deepseek", timeout_ms: 5000 }, {});
+    await new Promise((r) => setTimeout(r, 20));
+    const cancelStats = cancelAllSubagents("User clicked cancel");
+    const cancelOut = await cancelPromise;
+    ok(
+      "cancelAllSubagents cancels active subagent sessions",
+      cancelStats && cancelStats.ok === true && cancelStats.cancelled === 1 && cancelOut && cancelOut.ok === false && cancelOut.cancelled === true
+    );
+
+    // Live Subagent Monitor: listActiveSubagents, focusSubagentTab, and cancelSubagent per-ID.
+    const origTabsUpdate = chrome.tabs.update;
+    let focusedTabId = null;
+    chrome.tabs.update = (tabId, props) => {
+      if (props && props.active) focusedTabId = tabId;
+      return Promise.resolve({ id: tabId });
+    };
+    const saOnePromise = spawnSubagentTab({ task: "Keep me alive", provider: "qwen", timeout_ms: 5000 }, {});
+    const saTwoPromise = spawnSubagentTab({ task: "Cancel only me", provider: "deepseek", timeout_ms: 5000 }, {});
+    await new Promise((r) => setTimeout(r, 25));
+    const listed = listActiveSubagents();
+    const qwenMeta = listed.find((x) => x.provider === "qwen");
+    const dsMeta = listed.find((x) => x.provider === "deepseek");
+    const focusRes = qwenMeta ? await focusSubagentTab(qwenMeta.id) : { ok: false };
+    const singleCancel = dsMeta ? cancelSubagent(dsMeta.id, "Cancelled single tab") : { ok: false };
+    const saTwoOut = await saTwoPromise;
+    const qwenStillRunning = Boolean(qwenMeta && subagentSessions.has(qwenMeta.id));
+    if (qwenMeta) settleSubagent(qwenMeta.id, { ok: true, provider: "qwen", result: "qwen-finished" });
+    const saOneOut = await saOnePromise;
+    chrome.tabs.update = origTabsUpdate;
+    chrome.tabs.create = origTabsCreate;
+    chrome.tabs.get = origTabsGet;
+    ok(
+      "listActiveSubagents exposes active sessions with provider, stage, and childTabId",
+      listed.length === 2 && Boolean(qwenMeta) && Boolean(dsMeta) && typeof qwenMeta.childTabId === "number"
+    );
+    ok(
+      "focusSubagentTab activates the requested subagent tab",
+      focusRes && focusRes.ok === true && focusedTabId === qwenMeta.childTabId
+    );
+    ok(
+      "cancelSubagent cancels only the targeted session while leaving others running",
+      singleCancel && singleCancel.ok === true && saTwoOut && saTwoOut.cancelled === true && qwenStillRunning === true && saOneOut && saOneOut.ok === true && saOneOut.result === "qwen-finished"
+    );
+
+    // Priority 2: Browser Provider Cooldown & Smart Failover.
+    clearBrowserProviderCooldown();
+    const cdOpened = [];
+    let cdTabId = 950;
+    chrome.tabs.create = (opts) => {
+      cdOpened.push(opts.url);
+      return Promise.resolve({ id: cdTabId++ });
+    };
+    chrome.tabs.get = (_id, cb) => cb && cb({ status: "complete" });
+
+    // Trigger failure on claude -> enters cooldown, then fails over to deepseek.
+    markBrowserProviderFailure("claude", "HTTP 429 rate limit", { cooldownMs: 5000 });
+    const cdListBefore = listBrowserCooldowns();
+    const smartPromise = spawnSubagentTab({
+      task: "Skip cooled primary",
+      provider: "claude",
+      fallback_providers: ["deepseek"],
+      timeout_ms: 5000,
+    }, {});
+    await new Promise((r) => setTimeout(r, 20));
+    const smartSess = [...subagentSessions.entries()].find(([, s]) => s.provider === "deepseek");
+    if (smartSess) settleSubagent(smartSess[0], { ok: true, provider: "deepseek", result: "healthy-first" });
+    const smartOut = await smartPromise;
+    ok(
+      "browser cooldown deprioritizes cooled provider so failover picks healthy candidate first",
+      cdListBefore.some((c) => c.provider === "claude" && c.remainingMs > 0) && smartOut && smartOut.ok === true && smartOut.provider === "deepseek" && smartOut.attempts === 1 && cdOpened.length === 1 && cdOpened[0] === SUBAGENT_PROVIDER_URLS.deepseek
+    );
+
+    // Manual cancellation must NOT put a provider on cooldown.
+    clearBrowserProviderCooldown();
+    const cancelNoCdPromise = spawnSubagentTab({ task: "Cancelled should not cool", provider: "qwen", timeout_ms: 5000 }, {});
+    await new Promise((r) => setTimeout(r, 20));
+    const qwenSess = [...subagentSessions.entries()].find(([, s]) => s.provider === "qwen");
+    if (qwenSess) cancelSubagent(qwenSess[0], "Manual stop");
+    await cancelNoCdPromise;
+    ok(
+      "manual cancellation does not trigger browser provider cooldown",
+      getBrowserProviderCooldown("qwen") === null && listBrowserCooldowns().length === 0
+    );
+
+    // Clear cooldown restores normal priority.
+    markBrowserProviderFailure("gemini", "stalled", { cooldownMs: 5000, stalled: true });
+    const cleared = clearBrowserProviderCooldown("gemini");
+    ok(
+      "clearBrowserProviderCooldown removes active cooldown cleanly",
+      cleared === true && getBrowserProviderCooldown("gemini") === null
+    );
+    chrome.tabs.create = origTabsCreate;
+    chrome.tabs.get = origTabsGet;
+
+    // Priority 3: fetchGatewayMetrics security boundary and /metrics parsing.
+    const origFetch = global.fetch;
+    internals.setConnected(false);
+    internals.setGatewayUrl("http://127.0.0.1:17614/v1");
+    const offlineMetrics = await fetchGatewayMetrics();
+    ok(
+      "fetchGatewayMetrics fails cleanly when bridge is disconnected",
+      offlineMetrics && offlineMetrics.ok === false
+    );
+
+    internals.setConnected(true);
+    internals.setGatewayUrl("https://evil.example.com/v1");
+    const blockedMetrics = await fetchGatewayMetrics();
+    ok(
+      "fetchGatewayMetrics rejects non-localhost gateway hosts",
+      blockedMetrics && blockedMetrics.ok === false && /not allowed/i.test(blockedMetrics.error)
+    );
+
+    let fetchedUrl = null;
+    global.fetch = async (url) => {
+      fetchedUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ total_requests: 7, total_rate_limits: 1, tool_cache_hits: 3, tool_cache_misses: 1 }),
+      };
+    };
+    internals.setGatewayUrl("http://127.0.0.1:17614/v1");
+    const okMetrics = await fetchGatewayMetrics();
+    global.fetch = origFetch;
+    internals.setGatewayUrl(null);
+    ok(
+      "fetchGatewayMetrics resolves /metrics on localhost and returns parsed payload",
+      fetchedUrl === "http://127.0.0.1:17614/metrics" && okMetrics && okMetrics.ok === true && okMetrics.metrics && okMetrics.metrics.total_requests === 7
+    );
+
+    // Priority 4: zs-subagent-progress live relay to parentTabId.
+    {
+      const parentTabId = 777;
+      const progressEvents = [];
+      const prevSendMessage = chrome.tabs.sendMessage;
+      const prevCreate = chrome.tabs.create;
+      const prevGet = chrome.tabs.get;
+      let nextTabId = 880;
+      chrome.tabs.create = async () => ({ id: nextTabId++ });
+      chrome.tabs.get = (id, cb) => {
+        const tab = { id, status: "complete" };
+        if (typeof cb === "function") cb(tab);
+        return Promise.resolve(tab);
+      };
+      chrome.tabs.sendMessage = (tabId, payload, cb) => {
+        if (tabId === parentTabId && payload && payload.type === "zs-subagent-progress") {
+          progressEvents.push(payload);
+          if (typeof cb === "function") cb({ ok: true });
+          return Promise.resolve({ ok: true });
+        }
+        if (payload && payload.type === "zs-subagent-start") {
+          const res = { ok: true, provider: "gemini" };
+          if (typeof cb === "function") cb(res);
+          return Promise.resolve(res);
+        }
+        if (typeof cb === "function") cb({ ok: true });
+        return prevSendMessage ? prevSendMessage(tabId, payload, cb) : Promise.resolve({ ok: true });
+      };
+      try {
+        const browserProgPromise = spawnSubagentTab(
+          { task: "Progress relay browser check", provider: "gemini", timeout_ms: 5000 },
+          { tab: { id: parentTabId } }
+        );
+        await new Promise((r) => setTimeout(r, 25));
+        const activeEntry = [...subagentSessions.entries()].find(([, s]) => s.parentTabId === parentTabId);
+        const activeId = activeEntry ? activeEntry[0] : null;
+        if (activeId) {
+          await new Promise((resolve) => {
+            handler({ type: "zs-subagent-heartbeat", subagentId: activeId, stage: "streaming_reply", detail: "42 tokens" }, {}, resolve);
+          });
+          settleSubagent(activeId, { ok: true, provider: "gemini", result: "ok" });
+        }
+        await browserProgPromise;
+        const stages = progressEvents.map((e) => e.stage);
+        const hasLifecycle = ["creating_tab", "loading_tab", "handshaking_content_script", "running_task", "streaming_reply", "done"]
+          .every((s) => stages.includes(s));
+        const hbEv = progressEvents.find((e) => e.stage === "streaming_reply");
+        ok(
+          "browser subagent relays zs-subagent-progress stages, heartbeat detail, and done to parentTabId",
+          hasLifecycle && hbEv && hbEv.detail === "42 tokens" && progressEvents[progressEvents.length - 1].status === "done"
+        );
+
+        // Gateway path progress relay.
+        progressEvents.length = 0;
+        internals.setConnected(true);
+        internals.setAiProvidersCache([{ id: "openai", enabled: true }]);
+        internals.setWs({
+          readyState: 1,
+          send(raw) {
+            const parsed = JSON.parse(raw);
+            setTimeout(() => {
+              const entry = pending.get(parsed.id);
+              if (entry) {
+                pending.delete(parsed.id);
+                clearTimeout(entry.timer);
+                entry.resolve({ ok: true, provider: "openai", model: "gpt-4o-mini", result: "gw-ok" });
+              }
+            }, 5);
+          },
+        });
+        const gwProgRes = await spawnSubagentTab(
+          { task: "Progress relay gateway check", provider: "openai", model: "gpt-4o-mini", timeout_ms: 5000 },
+          { tab: { id: parentTabId } }
+        );
+        ok(
+          "gateway subagent relays gateway_request and done progress events to parentTabId",
+          gwProgRes && gwProgRes.ok === true
+            && progressEvents.some((e) => e.via === "gateway" && e.stage === "gateway_request" && e.status === "running")
+            && progressEvents.some((e) => e.via === "gateway" && e.stage === "done" && e.status === "done")
+        );
+      } finally {
+        chrome.tabs.sendMessage = prevSendMessage;
+        chrome.tabs.create = prevCreate;
+        chrome.tabs.get = prevGet;
+      }
+    }
 
     // Cleanup fake socket state.
     internals.setWs(null);

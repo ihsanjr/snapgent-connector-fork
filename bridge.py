@@ -313,6 +313,10 @@ class Bridge:
         self._last_studio: Optional[bool] = None
         self._browser_pending: Dict[str, asyncio.Future] = {}
         self._browser_pending_clients: Dict[str, Any] = {}
+        self._insomnia_cmd = Path(os.environ.get("INSOMNIA_WIN_CMD", r"C:\Users\ENKIU\Documents\Insomnia-Windows\insomnia.cmd"))
+        self._insomnia_auto_enabled = True
+        self._insomnia_active_refs = 0
+        self._insomnia_lock = asyncio.Lock()
         self.gateway = AIGateway(CONFIG_PATH, logger=log, browser_executor=self.execute_browser_chat)
 
     def load_config(self) -> Dict[str, Dict[str, Any]]:
@@ -610,16 +614,50 @@ class Bridge:
                 )
                 return
             timeout_s = max(15.0, min(float(request.get("timeout", 180000)) / 1000.0, 600.0))
-            res = await self.gateway.run_subagent(
-                task=task,
-                target_server=str(request.get("target_server") or "vscode"),
-                mcp_servers=self.servers,
-                provider=request.get("provider"),
-                model=request.get("model"),
-                allow_tools=request.get("allow_tools", True) is not False,
-                timeout=timeout_s,
-            )
+            keep_awake = bool(request.get("keep_awake", True))
+            acquired = await self._insomnia_acquire(int(timeout_s) + 30) if keep_awake else False
+            try:
+                res = await self.gateway.run_subagent(
+                    task=task,
+                    target_server=str(request.get("target_server") or "vscode"),
+                    mcp_servers=self.servers,
+                    provider=request.get("provider"),
+                    model=request.get("model"),
+                    allow_tools=request.get("allow_tools", True) is not False,
+                    timeout=timeout_s,
+                )
+            finally:
+                if acquired:
+                    await self._insomnia_release()
             await self._send_client(websocket, {"type": "gateway_subagent_result", "id": request_id, **res})
+        elif kind == "insomnia_control":
+            action = str(request.get("action") or "status").strip().lower()
+            seconds = int(request.get("seconds") or 600)
+            if action == "set_auto":
+                self._insomnia_auto_enabled = bool(request.get("enabled", True))
+                await self._send_client(
+                    websocket,
+                    {
+                        "type": "insomnia_control_result",
+                        "id": request_id,
+                        "ok": True,
+                        "action": "set_auto",
+                        "auto_enabled": self._insomnia_auto_enabled,
+                        "active_refs": self._insomnia_active_refs,
+                    },
+                )
+            else:
+                res = await self._run_insomnia_cmd(action, seconds)
+                await self._send_client(
+                    websocket,
+                    {
+                        "type": "insomnia_control_result",
+                        "id": request_id,
+                        "auto_enabled": self._insomnia_auto_enabled,
+                        "active_refs": self._insomnia_active_refs,
+                        **res,
+                    },
+                )
         elif kind == "browser_chat_result":
             req_key = str(request_id)
             fut = self._browser_pending.pop(req_key, None)
@@ -631,6 +669,61 @@ class Bridge:
                 websocket,
                 {"type": "error", "id": request_id, "error": f"Unknown bridge request: {kind}"},
             )
+
+    async def _run_insomnia_cmd(self, action: str, seconds: int = 600) -> Dict[str, Any]:
+        allowed = {"status", "start", "extend", "end", "recover"}
+        if action not in allowed:
+            return {"ok": False, "error": f"Unsupported insomnia action: {action}"}
+        if os.name != "nt":
+            return {"ok": False, "skipped": True, "error": "Insomnia-Windows is only supported on Windows."}
+        if not self._insomnia_cmd.exists():
+            return {"ok": False, "skipped": True, "error": f"insomnia.cmd not found at {self._insomnia_cmd}"}
+
+        args = ["cmd.exe", "/c", str(self._insomnia_cmd), action]
+        if action in {"start", "extend"}:
+            args.append(str(max(10, int(seconds))))
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+            stdout = stdout_b.decode("utf-8", errors="replace").strip()
+            stderr = stderr_b.decode("utf-8", errors="replace").strip()
+            ok = proc.returncode == 0
+            return {
+                "ok": ok,
+                "action": action,
+                "returncode": proc.returncode,
+                "output": stdout,
+                **({"error": stderr or stdout or f"insomnia.cmd exited with {proc.returncode}"} if not ok else {}),
+            }
+        except Exception as exc:
+            return {"ok": False, "action": action, "error": str(exc)}
+
+    async def _insomnia_acquire(self, seconds: int = 600) -> bool:
+        if not self._insomnia_auto_enabled:
+            return False
+        async with self._insomnia_lock:
+            self._insomnia_active_refs += 1
+            if self._insomnia_active_refs == 1:
+                res = await self._run_insomnia_cmd("start", seconds)
+                if not res.get("ok"):
+                    log.debug("Insomnia auto-start skipped/failed: %s", res.get("error"))
+            return True
+
+    async def _insomnia_release(self) -> None:
+        async with self._insomnia_lock:
+            if self._insomnia_active_refs <= 0:
+                self._insomnia_active_refs = 0
+                return
+            self._insomnia_active_refs -= 1
+            if self._insomnia_active_refs == 0:
+                res = await self._run_insomnia_cmd("end")
+                if not res.get("ok"):
+                    log.debug("Insomnia auto-end skipped/failed: %s", res.get("error"))
 
     async def execute_browser_chat(
         self,

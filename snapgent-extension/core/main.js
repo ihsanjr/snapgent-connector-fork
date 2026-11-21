@@ -4751,8 +4751,103 @@
       root.appendChild(wrap);
     }
 
+    const subagentChips = new Map();
+    let subagentTray = null;
+    const STAGE_LABELS = {
+      creating_tab: "Opening tab...",
+      loading_tab: "Loading page...",
+      handshaking_content_script: "Connecting...",
+      running_task: "Running task...",
+      gateway_request: "API request...",
+      failover: "Failing over...",
+      done: "Done",
+      cancelled: "Cancelled",
+      failed: "Failed",
+    };
+
+    function ensureSubagentTray() {
+      if (subagentTray && subagentTray.isConnected) return subagentTray;
+      subagentTray = document.createElement("div");
+      subagentTray.className = "zs-sa-tray";
+      root.appendChild(subagentTray);
+      return subagentTray;
+    }
+
+    function removeSubagentChip(id) {
+      const entry = subagentChips.get(id);
+      if (!entry) return;
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.el.classList.add("fade");
+      subagentChips.delete(id);
+      setTimeout(() => {
+        entry.el.remove();
+        if (subagentTray && subagentTray.childElementCount === 0) {
+          subagentTray.remove();
+          subagentTray = null;
+        }
+      }, 220);
+    }
+
+    function updateSubagentProgress(ev) {
+      if (!ev || !ev.subagentId) return;
+      const id = String(ev.subagentId);
+      const tray = ensureSubagentTray();
+      let entry = subagentChips.get(id);
+      if (!entry) {
+        const el = document.createElement("div");
+        el.className = "zs-sa-chip running";
+        el.innerHTML = `<span class="zs-sa-dot"></span>
+          <div class="zs-sa-body">
+            <div class="zs-sa-top"><span class="zs-sa-prov"></span><span class="zs-sa-meta"></span></div>
+            <div class="zs-sa-stage"></div>
+          </div>
+          <div class="zs-sa-acts"></div>`;
+        tray.appendChild(el);
+        entry = { el, timer: null };
+        subagentChips.set(id, entry);
+      }
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      const status = ev.status || "running";
+      entry.el.className = `zs-sa-chip ${status}`;
+      const provLabel = ev.model ? `${ev.provider || "subagent"}/${ev.model}` : (ev.provider || "subagent");
+      const viaLabel = ev.via === "gateway" ? "API" : "Tab";
+      const sec = typeof ev.elapsedMs === "number" && ev.elapsedMs >= 0 ? `${Math.max(0, Math.round(ev.elapsedMs / 1000))}s` : "";
+      entry.el.querySelector(".zs-sa-prov").textContent = provLabel;
+      entry.el.querySelector(".zs-sa-meta").textContent = sec ? `${viaLabel} · ${sec}` : viaLabel;
+      const baseStage = STAGE_LABELS[ev.stage] || ev.stage || status;
+      const extra = ev.error || ev.detail || "";
+      entry.el.querySelector(".zs-sa-stage").textContent = extra ? `${baseStage} ${extra}` : baseStage;
+
+      const acts = entry.el.querySelector(".zs-sa-acts");
+      acts.textContent = "";
+      if (status === "running" && ev.via !== "gateway") {
+        if (typeof ev.childTabId === "number") {
+          const focusBtn = document.createElement("button");
+          focusBtn.className = "zs-sa-btn";
+          focusBtn.textContent = "Tab";
+          focusBtn.title = "Focus subagent tab";
+          focusBtn.addEventListener("click", () => bg({ type: "focus_subagent_tab", subagentId: id }));
+          acts.appendChild(focusBtn);
+        }
+        const stopBtn = document.createElement("button");
+        stopBtn.className = "zs-sa-btn stop";
+        stopBtn.textContent = "✕";
+        stopBtn.title = "Cancel subagent";
+        stopBtn.addEventListener("click", () => bg({ type: "cancel_subagent", subagentId: id }));
+        acts.appendChild(stopBtn);
+      }
+
+      if (status !== "running") {
+        const delay = status === "error" ? 6000 : 3500;
+        entry.timer = setTimeout(() => removeSubagentChip(id), delay);
+      }
+    }
+
     build();
-    return { setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    return { setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The
@@ -5086,6 +5181,9 @@
     }
     if (msg && msg.type === "zs-status") {
       ui.setStatus({ connected: msg.connected, mcpAlive: msg.mcpAlive, studio: msg.studio, studioApp: msg.studioApp, studioProc: msg.studioProc, tools: msg.tools, servers: msg.servers });
+    }
+    if (msg && msg.type === "zs-subagent-progress") {
+      ui.updateSubagentProgress(msg);
     }
     if (msg && msg.type === "zs-open-menu") {
       ui.openMenu(false); // from the popup's Settings button — opens at the top (Switch AI)
