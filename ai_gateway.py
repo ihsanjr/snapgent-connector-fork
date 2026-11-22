@@ -55,6 +55,8 @@ READONLY_TOOL_NAMES = frozenset({
 })
 DEFAULT_RATE_LIMIT_COOLDOWN_S = 60.0
 DEFAULT_TOOL_CACHE_TTL_S = 5.0
+DEFAULT_MAX_BROWSER_CONCURRENCY = 3
+DEFAULT_MAX_GATEWAY_DEPTH = 2
 
 
 def _resolve_env(value: str) -> str:
@@ -141,6 +143,10 @@ class AIGateway:
         }
         self.rate_limit_cooldown_s: float = DEFAULT_RATE_LIMIT_COOLDOWN_S
         self.tool_cache_ttl_s: float = DEFAULT_TOOL_CACHE_TTL_S
+        self.max_browser_concurrency: int = DEFAULT_MAX_BROWSER_CONCURRENCY
+        self.max_gateway_depth: int = DEFAULT_MAX_GATEWAY_DEPTH
+        self.force_browser: bool = False
+        self._browser_semaphore: Optional[asyncio.Semaphore] = None
         self.reload()
 
     def reload(self) -> None:
@@ -197,8 +203,12 @@ class AIGateway:
             subagent_routing = raw_routing.get("subagentRouting")
             if not isinstance(subagent_routing, dict):
                 subagent_routing = {}
+            default_browser_provider = str(raw_routing.get("defaultBrowserProvider") or "gemini").strip().lower()
+            self.force_browser = bool(raw_routing.get("forceBrowser", False))
             self.routing = {
                 "defaultProvider": default_provider,
+                "defaultBrowserProvider": default_browser_provider,
+                "forceBrowser": self.force_browser,
                 "fallbackChain": fallback_chain,
                 "subagentRouting": subagent_routing,
             }
@@ -206,6 +216,11 @@ class AIGateway:
                 self.rate_limit_cooldown_s = float(raw_routing["cooldownSeconds"])
             if isinstance(raw_routing.get("toolCacheTtlSeconds"), (int, float)) and raw_routing["toolCacheTtlSeconds"] >= 0:
                 self.tool_cache_ttl_s = float(raw_routing["toolCacheTtlSeconds"])
+            if isinstance(raw_routing.get("maxBrowserConcurrency"), int) and raw_routing["maxBrowserConcurrency"] >= 1:
+                self.max_browser_concurrency = raw_routing["maxBrowserConcurrency"]
+            if isinstance(raw_routing.get("maxGatewayDepth"), int) and raw_routing["maxGatewayDepth"] >= 1:
+                self.max_gateway_depth = raw_routing["maxGatewayDepth"]
+            self._browser_semaphore = None
 
     def _provider_stats(self, pid: str) -> Dict[str, Any]:
         stats = self._metrics["providers"].get(pid)
@@ -324,6 +339,7 @@ class AIGateway:
         model: Optional[str] = None,
         fallback: bool = True,
         profile: Optional[str] = None,
+        force_browser: bool = False,
     ) -> Tuple[List[Tuple[str, str]], Optional[str]]:
         """Build ordered (provider_id, model_name) candidates plus optional browser fallback."""
         candidates: List[Tuple[str, str]] = []
@@ -372,6 +388,15 @@ class AIGateway:
 
         explicit_browser = raw_provider.startswith("browser/") or raw_provider.startswith("browser:")
 
+        if force_browser or self.force_browser:
+            if explicit_browser:
+                _add_target(raw_provider, None)
+            if browser_fallback is None:
+                default_browser = str(self.routing.get("defaultBrowserProvider") or "gemini").strip().lower()
+                if default_browser:
+                    browser_fallback = default_browser
+            return [], browser_fallback
+
         if raw_provider and raw_provider.lower() not in ("auto", "gateway"):
             _add_target(raw_provider, raw_model or None)
         elif profile and isinstance(self.routing.get("subagentRouting", {}).get(profile), list):
@@ -408,6 +433,7 @@ class AIGateway:
         fallback: bool = True,
         timeout: float = 120.0,
         profile: Optional[str] = None,
+        force_browser: bool = False,
     ) -> Dict[str, Any]:
         """Execute an OpenAI-compatible chat completion with automatic fallback."""
         self._metrics["total_requests"] += 1
@@ -416,6 +442,7 @@ class AIGateway:
             model=model,
             fallback=fallback,
             profile=profile,
+            force_browser=force_browser,
         )
         # Reorder cooled-down API providers to the back when healthy alternatives exist.
         if len(candidates) > 1:
@@ -428,13 +455,16 @@ class AIGateway:
         async def _try_browser() -> Optional[Dict[str, Any]]:
             if not browser_fallback or not self.browser_executor:
                 return None
+            if self._browser_semaphore is None:
+                self._browser_semaphore = asyncio.Semaphore(max(1, self.max_browser_concurrency))
             started_b = time.monotonic()
             try:
-                bres = await self.browser_executor(
-                    provider=browser_fallback,
-                    messages=messages,
-                    timeout=timeout,
-                )
+                async with self._browser_semaphore:
+                    bres = await self.browser_executor(
+                        provider=browser_fallback,
+                        messages=messages,
+                        timeout=timeout,
+                    )
             except Exception as berr:
                 attempts.append(
                     {
@@ -801,7 +831,7 @@ def _http_response(
         f"Content-Length: {len(body)}",
         "Access-Control-Allow-Origin: *",
         "Access-Control-Allow-Methods: GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers: Content-Type, Authorization",
+        "Access-Control-Allow-Headers: Content-Type, Authorization, X-Snapgent-Depth, X-Snapgent-Force-Browser",
         "Connection: close",
     ]
     return ("\r\n".join(headers) + "\r\n\r\n").encode("utf-8") + body
@@ -887,6 +917,21 @@ async def start_http_gateway(bridge: Any, host: str, port: int) -> asyncio.Abstr
                 return
 
             if method == "POST" and path == "/v1/chat/completions":
+                raw_depth = headers.get("x-snapgent-depth", "0").strip()
+                try:
+                    req_depth = int(raw_depth)
+                except ValueError:
+                    req_depth = 0
+                if req_depth >= bridge.gateway.max_gateway_depth:
+                    err_loop = {
+                        "error": {
+                            "message": f"Loop guard triggered: X-Snapgent-Depth ({req_depth}) reached limit ({bridge.gateway.max_gateway_depth}).",
+                            "type": "loop_detected",
+                        }
+                    }
+                    writer.write(_http_response(508, "Loop Detected", json.dumps(err_loop).encode("utf-8")))
+                    await writer.drain()
+                    return
                 try:
                     req_json = json.loads(body_bytes.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
@@ -899,6 +944,9 @@ async def start_http_gateway(bridge: Any, host: str, port: int) -> asyncio.Abstr
                     await writer.drain()
                     return
                 stream = bool(req_json.get("stream"))
+                force_browser = bool(req_json.get("force_browser")) or (
+                    headers.get("x-snapgent-force-browser", "").strip().lower() in ("1", "true", "yes")
+                )
                 result = await bridge.gateway.chat_completion(
                     messages=messages,
                     provider=req_json.get("provider"),
@@ -907,6 +955,7 @@ async def start_http_gateway(bridge: Any, host: str, port: int) -> asyncio.Abstr
                     max_tokens=req_json.get("max_tokens"),
                     tools=req_json.get("tools"),
                     fallback=req_json.get("fallback", True),
+                    force_browser=force_browser,
                 )
                 if not result.get("ok"):
                     err_payload = {

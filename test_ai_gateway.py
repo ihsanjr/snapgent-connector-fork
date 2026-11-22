@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -352,6 +353,80 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
             metrics = gw.get_metrics()
             self.assertEqual(metrics["tool_cache_misses"], 1)
             self.assertEqual(metrics["tool_cache_hits"], 1)
+
+    async def test_force_browser_loop_guard_and_concurrency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            active = 0
+            max_active = 0
+
+            async def slow_browser_executor(provider, messages, timeout):
+                nonlocal active, max_active
+                active += 1
+                max_active = max(max_active, active)
+                await asyncio.sleep(0.05)
+                active -= 1
+                return {"ok": True, "provider": provider, "content": f"web:{provider}"}
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=slow_browser_executor)
+            gw.max_browser_concurrency = 2
+            gw.max_gateway_depth = 2
+            fake_bridge = SimpleNamespace(gateway=gw)
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            try:
+                def _post(url, payload, extra_headers=None):
+                    hdrs = {"Content-Type": "application/json"}
+                    if extra_headers:
+                        hdrs.update(extra_headers)
+                    req = urllib.request.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as r:
+                            return r.status, json.loads(r.read().decode("utf-8"))
+                    except urllib.error.HTTPError as err:
+                        return err.code, json.loads(err.read().decode("utf-8"))
+
+                # 1. force_browser header bypasses API providers and hits browser_executor directly.
+                st, data = await asyncio.to_thread(
+                    _post,
+                    f"http://127.0.0.1:{port}/v1/chat/completions",
+                    {"model": "primary/model-a", "messages": [{"role": "user", "content": "hi"}]},
+                    {"X-Snapgent-Force-Browser": "true"},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(data["choices"][0]["message"]["content"], "web:gemini")
+                self.assertEqual(data["snapgent_meta"]["provider"], "browser")
+
+                # 2. Loop guard rejects requests at or above max_gateway_depth with HTTP 508.
+                st_loop, loop_data = await asyncio.to_thread(
+                    _post,
+                    f"http://127.0.0.1:{port}/v1/chat/completions",
+                    {"model": "primary/model-a", "messages": [{"role": "user", "content": "loop"}]},
+                    {"X-Snapgent-Depth": "2"},
+                )
+                self.assertEqual(st_loop, 508)
+                self.assertEqual(loop_data["error"]["type"], "loop_detected")
+
+                # 3. Concurrency guard caps parallel browser_executor calls to max_browser_concurrency.
+                results = await asyncio.gather(
+                    *[
+                        gw.chat_completion(
+                            messages=[{"role": "user", "content": f"req-{i}"}],
+                            force_browser=True,
+                        )
+                        for i in range(4)
+                    ]
+                )
+                self.assertTrue(all(r["ok"] for r in results))
+                self.assertLessEqual(max_active, 2)
+            finally:
+                server.close()
+                await server.wait_closed()
 
 
 if __name__ == "__main__":
