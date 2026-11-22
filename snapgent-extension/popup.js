@@ -484,6 +484,27 @@ document.getElementById("settings").addEventListener("click", () => {
   });
 });
 
+const copyGatewayKeyBtn = document.getElementById("copy-gateway-key-btn");
+if (copyGatewayKeyBtn) {
+  copyGatewayKeyBtn.addEventListener("click", () => {
+    const label = "🗝 Copy Gateway API Key (:17614)";
+    sendBg({ type: "get_gateway_api_key" }, async (res) => {
+      if (!res || !res.ok || !res.token) {
+        copyGatewayKeyBtn.textContent = "Pair or start bridge first";
+        setTimeout(() => { copyGatewayKeyBtn.textContent = label; }, 1800);
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(res.token);
+        copyGatewayKeyBtn.textContent = "✓ Copied Gateway API Key";
+      } catch (_) {
+        copyGatewayKeyBtn.textContent = "Copy failed (clipboard blocked)";
+      }
+      setTimeout(() => { copyGatewayKeyBtn.textContent = label; }, 1800);
+    });
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg && msg.type === "zs-status") render(msg);
 });

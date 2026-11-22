@@ -198,7 +198,7 @@ Rules:
         ? "\n\nAvailable skills (reusable instructions stored in the workspace). When a task matches a skill's description, first read its SKILL.md with read_file, then follow it. Skills are guidance only: never run a skill's scripts without the user's confirmation.\n" +
           skills.map((s) => `- ${s.name}: ${s.description} (path: ${s.path || ".snapgent/skills/" + s.name + "/SKILL.md"})`).join("\n")
         : "";
-      return prompt + skillsBlock + (antislopRules ? "\n\nWriting rules (always apply to any text you write):\n" + antislopRules : "") + (providerNotes ? "\n\n" + providerNotes : "") +
+      return `${SYS_MARKER}\n` + prompt + skillsBlock + (antislopRules ? "\n\nWriting rules (always apply to any text you write):\n" + antislopRules : "") + (providerNotes ? "\n\n" + providerNotes : "") +
         (customPrompt ? `\n\nUser's Custom prompt:\n${customPrompt}` : "");
     }
 
@@ -387,6 +387,16 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
     );
   }
 
+  const LEGACY_SYS_PREFIXES = [
+    "CONTEXT: snapgentV3 is a browser extension that sends your plain-text JSON commands",
+    "CONTEXT: the user has installed a browser extension called snapgentV3",
+  ];
+  function isSystemPrompt(text) {
+    if (typeof text !== "string" || !text) return false;
+    if (text.includes(SYS_MARKER)) return true;
+    return LEGACY_SYS_PREFIXES.some((prefix) => text.includes(prefix));
+  }
+
   return {
     APP_NAME,
     SYS_MARKER,
@@ -394,6 +404,7 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
     FEEDBACK,
     toolCategory,
     buildSystemPrompt,
+    isSystemPrompt,
     compactTools,
     toolsReminder,
     memoryNudge,

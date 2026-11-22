@@ -1,4 +1,5 @@
 const { execFile } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -641,7 +642,20 @@ function connectBridge(forceRetry = false) {
           addLog('warn', `Approval required for gated tool: ${data.server || 'mcp'}/${data.tool || data.name || 'unknown'}`);
           pushSidebarState();
         } else if (data.type === 'run_terminal' && typeof data.command === 'string' && data.command.trim()) {
-          runCommandInTerminal(data.command.trim(), data.cwd || getPrimaryWorkspacePath());
+          const cmd = data.command.trim();
+          const cwd = data.cwd || getPrimaryWorkspacePath();
+          vscode.window.showWarningMessage(
+            `Snapgent Bridge requests running command in Integrated Terminal:\n${cmd}`,
+            { modal: true },
+            'Run Command',
+            'Cancel'
+          ).then((choice) => {
+            if (choice === 'Run Command') {
+              runCommandInTerminal(cmd, cwd);
+            } else {
+              addLog('warn', `Declined bridge terminal command: ${cmd}`);
+            }
+          });
         }
       } catch {
         // Ignore malformed frames
@@ -779,12 +793,26 @@ async function createNewSkill() {
 }
 
 async function openSkillFile(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) {
+  const workspacePath = getPrimaryWorkspacePath();
+  if (!workspacePath || !filePath) {
     vscode.window.showWarningMessage('Snapgent: Skill file not found');
     pushSidebarState();
     return;
   }
-  const doc = await vscode.workspace.openTextDocument(filePath);
+  const allowedDir = path.resolve(workspacePath, '.snapgent', 'skills');
+  const resolvedTarget = path.resolve(String(filePath));
+  const prefix = allowedDir.endsWith(path.sep) ? allowedDir : (allowedDir + path.sep);
+  if (!resolvedTarget.startsWith(prefix)) {
+    vscode.window.showErrorMessage('Snapgent: Refusing to open file outside .snapgent/skills');
+    pushSidebarState();
+    return;
+  }
+  if (!fs.existsSync(resolvedTarget)) {
+    vscode.window.showWarningMessage('Snapgent: Skill file not found');
+    pushSidebarState();
+    return;
+  }
+  const doc = await vscode.workspace.openTextDocument(resolvedTarget);
   await vscode.window.showTextDocument(doc);
 }
 
@@ -1244,10 +1272,12 @@ class SnapgentSidebarProvider {
   }
 
   _getHtml() {
+    const nonce = crypto.randomBytes(16).toString('base64');
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <style>
     :root {
@@ -1798,7 +1828,7 @@ class SnapgentSidebarProvider {
     </div>
   </div>
 
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     let latestState = { logs: [], tools: [], skills: [] };
     let logFilter = 'all';
@@ -1879,7 +1909,8 @@ class SnapgentSidebarProvider {
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function renderTools(tools) {
@@ -2131,4 +2162,5 @@ module.exports = {
   buildBridgeWsUrl,
   buildBridgeWsSubprotocols,
   normalizeToolList,
+  SnapgentSidebarProvider,
 };

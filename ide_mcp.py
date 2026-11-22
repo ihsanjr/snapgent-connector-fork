@@ -15,6 +15,16 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from snapgent_security import (  # noqa: E402
+    _normalize_path_candidate,
+    check_sensitive_read_path,
+    check_sensitive_write_path,
+)
+
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -188,7 +198,13 @@ def resolve_workspace_root(profile: IDEProfile) -> Path:
 
 
 def normalize_target(rel_or_abs: str, root: Path) -> Path:
-    path = Path(rel_or_abs or ".")
+    raw = str(rel_or_abs or ".")
+    path = Path(raw)
+    for part in path.parts:
+        if part in ("", ".", "..", path.anchor, "/"):
+            continue
+        if part != part.rstrip(". "):
+            raise PermissionError(f"Invalid path component with trailing dot or space: {rel_or_abs}")
     if not path.is_absolute():
         path = root / path
     target = path.resolve()
@@ -203,14 +219,50 @@ def _relative(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix() or "."
 
 
-def _iter_files(base: Path) -> Iterable[Path]:
+def _check_symlink_escalation(raw_path: str, resolved_target: Path, root: Path, mode: str) -> None:
+    """Reject symlink aliases that resolve to sensitive read/write paths without direct approval."""
+    raw_obj = Path(raw_path or ".")
+    lexical = raw_obj if raw_obj.is_absolute() else (root / raw_obj)
+    lexical_abs = Path(os.path.abspath(str(lexical)))
+    try:
+        lex_rel = _normalize_path_candidate(lexical_abs.relative_to(root).as_posix())
+    except ValueError:
+        lex_rel = ""
+    res_rel = _normalize_path_candidate(_relative(resolved_target, root))
+    via_symlink = lexical.is_symlink() or (lex_rel != res_rel)
+    if not via_symlink:
+        return
+    if mode in ("read", "both"):
+        hit_r = check_sensitive_read_path({"path": res_rel})
+        if hit_r:
+            raise PermissionError(f"Symlink target resolves to protected read path ({hit_r[1]}): {res_rel}")
+    if mode in ("write", "both"):
+        hit_w = check_sensitive_write_path({"path": res_rel})
+        if hit_w:
+            raise PermissionError(f"Symlink target resolves to protected write path ({hit_w[1]}): {res_rel}")
+
+
+def _iter_files(base: Path, root: Optional[Path] = None) -> Iterable[Path]:
+    if base.is_symlink():
+        return
     if base.is_file():
+        if root is not None and check_sensitive_read_path({"path": _relative(base, root)}):
+            return
         yield base
         return
-    for current, dirs, names in os.walk(base):
-        dirs[:] = sorted(name for name in dirs if name not in IGNORED_DIRECTORIES)
+    for current, dirs, names in os.walk(base, followlinks=False):
+        current_path = Path(current)
+        dirs[:] = sorted(
+            name for name in dirs
+            if name not in IGNORED_DIRECTORIES and not (current_path / name).is_symlink()
+        )
         for name in sorted(names):
-            yield Path(current) / name
+            candidate = current_path / name
+            if candidate.is_symlink():
+                continue
+            if root is not None and check_sensitive_read_path({"path": _relative(candidate, root)}):
+                continue
+            yield candidate
 
 
 def _run_process(command: List[str], root: Path, timeout: int = 30) -> str:
@@ -428,7 +480,7 @@ class IDEMCPServer:
             raise NotADirectoryError(f"Not a directory: {path}")
         matches = [
             _relative(file_path, root)
-            for file_path in _iter_files(base)
+            for file_path in _iter_files(base, root)
             if fnmatch.fnmatch(file_path.name, pattern)
             or fnmatch.fnmatch(_relative(file_path, base), pattern)
         ]
@@ -443,9 +495,11 @@ class IDEMCPServer:
             raise FileNotFoundError(f"Path not found: {path}")
         if not query.strip():
             raise ValueError("Search query cannot be empty.")
+        if target.is_file():
+            _check_symlink_escalation(path, target, root, "read")
         needle = query if case_sensitive else query.lower()
         matches: List[Dict[str, Any]] = []
-        files = [target] if target.is_file() else _iter_files(target)
+        files = [target] if target.is_file() else _iter_files(target, root)
         for file_path in files:
             if not fnmatch.fnmatch(file_path.name, file_pattern):
                 continue
@@ -468,6 +522,7 @@ class IDEMCPServer:
     def read_file(self, path: str) -> str:
         root = self.get_root()
         target = normalize_target(path, root)
+        _check_symlink_escalation(path, target, root, "read")
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {path}")
         content = target.read_text(encoding="utf-8", errors="replace")
@@ -525,6 +580,7 @@ class IDEMCPServer:
     def create_file(self, path: str, content: str = "") -> str:
         root = self.get_root()
         target = normalize_target(path, root)
+        _check_symlink_escalation(path, target, root, "write")
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             with target.open("x", encoding="utf-8", newline="") as file:
@@ -536,6 +592,7 @@ class IDEMCPServer:
     def write_binary_file(self, path: str, content_base64: str) -> str:
         root = self.get_root()
         target = normalize_target(path, root)
+        _check_symlink_escalation(path, target, root, "write")
         try:
             data = base64.b64decode(content_base64, validate=True)
         except (ValueError, TypeError) as error:
@@ -547,6 +604,7 @@ class IDEMCPServer:
     def write_file(self, path: str, content: str) -> str:
         root = self.get_root()
         target = normalize_target(path, root)
+        _check_symlink_escalation(path, target, root, "write")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return f"Saved {_relative(target, root)}"
@@ -556,6 +614,7 @@ class IDEMCPServer:
             raise ValueError("old_text cannot be empty.")
         root = self.get_root()
         target = normalize_target(path, root)
+        _check_symlink_escalation(path, target, root, "both")
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {path}")
         content = target.read_text(encoding="utf-8", errors="replace")
@@ -571,6 +630,7 @@ class IDEMCPServer:
     def create_directory(self, path: str) -> str:
         root = self.get_root()
         target = normalize_target(path, root)
+        _check_symlink_escalation(path, target, root, "write")
         target.mkdir(parents=True, exist_ok=True)
         return f"Directory ready: {_relative(target, root)}"
 
@@ -578,6 +638,8 @@ class IDEMCPServer:
         root = self.get_root()
         source_path = normalize_target(source, root)
         destination_path = normalize_target(destination, root)
+        _check_symlink_escalation(source, source_path, root, "both")
+        _check_symlink_escalation(destination, destination_path, root, "write")
         if not source_path.is_file():
             raise FileNotFoundError(f"File not found: {source}")
         if destination_path.exists():
@@ -590,6 +652,8 @@ class IDEMCPServer:
         root = self.get_root()
         source_path = normalize_target(source, root)
         destination_path = normalize_target(destination, root)
+        _check_symlink_escalation(source, source_path, root, "read")
+        _check_symlink_escalation(destination, destination_path, root, "write")
         if not source_path.is_file():
             raise FileNotFoundError(f"File not found: {source}")
         if destination_path.exists():
@@ -619,6 +683,7 @@ class IDEMCPServer:
     def delete_file(self, path: str) -> str:
         root = self.get_root()
         target = normalize_target(path, root)
+        _check_symlink_escalation(path, target, root, "write")
         if target == root or ".git" in target.relative_to(root).parts:
             raise ValueError(f"Refusing to delete protected path: {path}")
         if target.is_dir():
@@ -633,6 +698,7 @@ class IDEMCPServer:
             raise ValueError("edits must be a non-empty list.")
         root = self.get_root()
         target = normalize_target(path, root)
+        _check_symlink_escalation(path, target, root, "both")
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {path}")
         content = target.read_text(encoding="utf-8", errors="replace")

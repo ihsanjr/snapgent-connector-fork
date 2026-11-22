@@ -282,6 +282,42 @@ const PROVIDER_HOSTS = new Set([
   "www.kimi.ai", "kimi.ai", "chat.z.ai", "chat.qwen.ai", "arena.ai", "www.meta.ai",
   "meta.ai", "ptero.pro", "grok.com", "chat.mistral.ai",
 ]);
+const HOST_TO_PROVIDER = {
+  "chat.deepseek.com": "deepseek",
+  "chatgpt.com": "chatgpt",
+  "chat.openai.com": "chatgpt",
+  "claude.ai": "claude",
+  "gemini.google.com": "gemini",
+  "www.kimi.ai": "kimi",
+  "kimi.ai": "kimi",
+  "chat.z.ai": "glm",
+  "chat.qwen.ai": "qwen",
+  "arena.ai": "arena",
+  "www.meta.ai": "meta",
+  "meta.ai": "meta",
+  "ptero.pro": "ptero",
+  "grok.com": "grok",
+  "chat.mistral.ai": "mistral",
+};
+const MAIN_WORLD = {
+  "chatgpt.com": "chatgpt-cm",
+  "chat.openai.com": "chatgpt-cm",
+  "chat.qwen.ai": "qwen-net",
+};
+
+function resolveExtensionRoot() {
+  const staged = path.join(__dirname, "..", "extension");
+  if (fs.existsSync(path.join(staged, "core", "main.js"))) return staged;
+  const canonical = path.resolve(__dirname, "..", "..", "snapgent-extension");
+  if (fs.existsSync(path.join(canonical, "core", "main.js"))) return canonical;
+  return staged;
+}
+const EXTENSION_DIR = resolveExtensionRoot();
+
+function readExtFile(rel) {
+  try { return fs.readFileSync(path.join(EXTENSION_DIR, rel), "utf-8"); } catch { return null; }
+}
+
 function trustedSender(e) {
   try {
     if (!view || e.sender !== view.webContents) return false;
@@ -291,6 +327,43 @@ function trustedSender(e) {
   } catch { return false; }
 }
 const ALLOWED_RUNTIME = new Set(["status", "ping", "list_tools", "call_tool", "restart_mcp", "reconnect"]);
+
+ipcMain.handle("zs:get-extension-bundle", (e) => {
+  if (!trustedSender(e)) return null;
+  let host = "";
+  try {
+    const u = new URL(e.senderFrame ? e.senderFrame.url : view.webContents.getURL());
+    host = u.hostname;
+  } catch { return null; }
+  const provider = HOST_TO_PROVIDER[host];
+  if (!provider) return null;
+  const css = readExtFile("overlay.css") || "";
+  const mainWorldScripts = [];
+  const mainName = MAIN_WORLD[host];
+  if (mainName) {
+    const rel = `providers/${mainName}.js`;
+    const code = readExtFile(rel);
+    if (code) mainWorldScripts.push({ rel, code });
+  }
+  const isolatedOrder = [
+    "core/config.js",
+    "core/antislop-data.js",
+    "core/parser.js",
+    "core/guard.js",
+    `providers/${provider}.js`,
+    "core/main.js",
+  ];
+  const isolatedScripts = [];
+  for (const rel of isolatedOrder) {
+    const code = readExtFile(rel);
+    if (!code) {
+      logLine(`missing extension script ${rel} under ${EXTENSION_DIR}`);
+      return null;
+    }
+    isolatedScripts.push({ rel, code });
+  }
+  return { provider, css, mainWorldScripts, isolatedScripts };
+});
 
 ipcMain.handle("zs:runtime", (e, msg) => {
   if (!trustedSender(e)) return { ok: false, error: "untrusted sender" };
@@ -363,9 +436,9 @@ function createWindow() {
   view = new BrowserView({
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
-      contextIsolation: false, // content scripts must share the page's DOM
+      contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false,
       partition: "persist:snapgent", // dedicated profile: logins stay inside the app
     },

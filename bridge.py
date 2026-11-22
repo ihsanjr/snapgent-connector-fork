@@ -81,6 +81,16 @@ def _json_line(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _parse_version_tuple(version_str: str) -> Tuple[int, ...]:
+    parts: List[int] = []
+    for raw in str(version_str or "").split("."):
+        m = re.match(r"^(\d+)", raw.strip())
+        if not m:
+            break
+        parts.append(int(m.group(1)))
+    return tuple(parts)
+
+
 class MCPServer:
     def __init__(self, server_id: str, config: Dict[str, Any]) -> None:
         self.server_id = server_id
@@ -960,6 +970,7 @@ class Bridge:
             "client_type": inferred_type,
             "client_version": "",
             "profile_id": "",
+            "capabilities": [],
             "focused": False,
             "origin": origin,
             "connected_at": now,
@@ -1041,9 +1052,20 @@ class Bridge:
                     meta["client_version"] = request["client_version"].strip()[:40]
                 if isinstance(request.get("profile_id"), str):
                     meta["profile_id"] = request["profile_id"].strip()[:64]
+                if isinstance(request.get("capabilities"), list):
+                    meta["capabilities"] = [
+                        str(c).strip()[:64]
+                        for c in request["capabilities"][:32]
+                        if isinstance(c, str) and str(c).strip()
+                    ]
                 if "focused" in request:
                     meta["focused"] = bool(request.get("focused"))
                 meta["last_active_at"] = time.monotonic()
+                log(
+                    f"[client_hello] id={meta.get('client_id')} type={meta.get('client_type')} "
+                    f"ver={meta.get('client_version') or '?'} profile={meta.get('profile_id') or '?'} "
+                    f"focused={meta.get('focused')} caps={meta.get('capabilities')}"
+                )
             await self._send_client(
                 websocket,
                 {
@@ -1082,6 +1104,19 @@ class Bridge:
         elif kind == "call_tool":
             await self._call_tool(websocket, request)
         elif kind == "restart_mcp":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "mcp_status", "id": request_id, "ok": False, "alive": False, "error": "Restricted action: approver token required."},
+                )
+                return
+            if self.emergency_stopped:
+                await self._send_client(
+                    websocket,
+                    {"type": "mcp_status", "id": request_id, "ok": False, "alive": False, "error": "Emergency stop is active."},
+                )
+                return
             try:
                 await self.stop_servers()
                 await self.start_servers()
@@ -1158,29 +1193,93 @@ class Bridge:
                 },
             )
         elif kind == "run_terminal":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "run_terminal_ack", "id": request_id, "ok": False, "error": "Restricted action: approver token required."},
+                )
+                return
+            if self.emergency_stopped:
+                await self._send_client(
+                    websocket,
+                    {"type": "run_terminal_ack", "id": request_id, "ok": False, "error": "Emergency stop is active."},
+                )
+                return
             command_text = str(request.get("command") or "").strip()
-            if command_text:
-                await self.broadcast({
-                    "type": "run_terminal",
-                    "id": request_id,
-                    "command": command_text,
-                    "cwd": request.get("cwd"),
-                })
-                await self._send_client(websocket, {
-                    "type": "run_terminal_ack",
-                    "id": request_id,
-                    "ok": True,
-                })
-            else:
+            if not command_text:
                 await self._send_client(websocket, {
                     "type": "run_terminal_ack",
                     "id": request_id,
                     "ok": False,
                     "error": "Missing command",
                 })
+                return
+            if (
+                self.security.get("requireApprovalForDestructive", True)
+                and not self.security.get("autoApproveDestructive", False)
+            ):
+                req_label = str(meta.get("client_id") or meta.get("client_type") or "approver")
+                approval = await self.request_tool_approval(
+                    server_id="ide",
+                    tool_name="run_terminal",
+                    arguments={"command": command_text, "cwd": request.get("cwd")},
+                    category="destructive_tool",
+                    reason=f"Execute command in IDE terminal: {command_text}",
+                    requester_label=req_label,
+                    requester_ws=websocket,
+                )
+                if not approval.get("approved"):
+                    await self._send_client(
+                        websocket,
+                        {
+                            "type": "run_terminal_ack",
+                            "id": request_id,
+                            "ok": False,
+                            "error": approval.get("error") or "Terminal command approval denied.",
+                        },
+                    )
+                    return
+            await self.broadcast({
+                "type": "run_terminal",
+                "id": request_id,
+                "command": command_text,
+                "cwd": request.get("cwd"),
+            })
+            await self._send_client(websocket, {
+                "type": "run_terminal_ack",
+                "id": request_id,
+                "ok": True,
+            })
         elif kind == "add_server":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "server_changed", "id": request_id, "ok": False, "error": "Restricted action: approver token required."},
+                )
+                return
+            if self.emergency_stopped:
+                await self._send_client(
+                    websocket,
+                    {"type": "server_changed", "id": request_id, "ok": False, "error": "Emergency stop is active."},
+                )
+                return
             await self._change_server(websocket, request, remove=False)
         elif kind == "remove_server":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "server_changed", "id": request_id, "ok": False, "error": "Restricted action: approver token required."},
+                )
+                return
+            if self.emergency_stopped:
+                await self._send_client(
+                    websocket,
+                    {"type": "server_changed", "id": request_id, "ok": False, "error": "Emergency stop is active."},
+                )
+                return
             await self._change_server(websocket, request, remove=True)
         elif kind == "list_ai_providers":
             self.gateway.config_path = CONFIG_PATH
@@ -1198,6 +1297,19 @@ class Bridge:
                 },
             )
         elif kind == "update_ai_provider":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "ai_provider_updated", "id": request_id, "ok": False, "error": "Restricted action: approver token required."},
+                )
+                return
+            if self.emergency_stopped:
+                await self._send_client(
+                    websocket,
+                    {"type": "ai_provider_updated", "id": request_id, "ok": False, "error": "Emergency stop is active."},
+                )
+                return
             try:
                 self.gateway.config_path = CONFIG_PATH
                 self.gateway.update_config(
@@ -1217,12 +1329,18 @@ class Bridge:
                     },
                 )
                 await self.broadcast(self._connected_message())
-            except (OSError, json.JSONDecodeError, RuntimeError) as error:
+            except (OSError, json.JSONDecodeError, RuntimeError, ValueError) as error:
                 await self._send_client(
                     websocket,
                     {"type": "ai_provider_updated", "id": request_id, "ok": False, "error": str(error)},
                 )
         elif kind == "chat_completion":
+            if self.emergency_stopped:
+                await self._send_client(
+                    websocket,
+                    {"type": "chat_completion_result", "id": request_id, "ok": False, "kind": "emergency_stopped", "error": "Emergency stop is active."},
+                )
+                return
             messages = request.get("messages")
             if not isinstance(messages, list) or not messages:
                 await self._send_client(
@@ -1243,6 +1361,12 @@ class Bridge:
             )
             await self._send_client(websocket, {"type": "chat_completion_result", "id": request_id, **res})
         elif kind == "gateway_subagent":
+            if self.emergency_stopped:
+                await self._send_client(
+                    websocket,
+                    {"type": "gateway_subagent_result", "id": request_id, "ok": False, "kind": "emergency_stopped", "error": "Emergency stop is active."},
+                )
+                return
             task = str(request.get("task") or "").strip()
             if not task:
                 await self._send_client(
@@ -1270,6 +1394,12 @@ class Bridge:
                     await self._insomnia_release()
             await self._send_client(websocket, {"type": "gateway_subagent_result", "id": request_id, **res})
         elif kind == "gateway_subagents":
+            if self.emergency_stopped:
+                await self._send_client(
+                    websocket,
+                    {"type": "gateway_subagents_result", "id": request_id, "ok": False, "kind": "emergency_stopped", "error": "Emergency stop is active.", "results": []},
+                )
+                return
             tasks = request.get("tasks")
             if not isinstance(tasks, list) or not tasks:
                 await self._send_client(
@@ -1407,12 +1537,17 @@ class Bridge:
                 )
             ]
             if ext_candidates:
-                ext_candidates.sort(
-                    key=lambda pair: (
-                        0 if pair[1].get("focused") else 1,
-                        -float(pair[1].get("last_active_at") or 0.0),
-                    )
-                )
+                def _ext_sort_key(pair: Tuple[Any, Dict[str, Any]]) -> Tuple[Any, ...]:
+                    m = pair[1]
+                    has_pure = 0 if "browser_chat_pure_inference" in (m.get("capabilities") or []) else 1
+                    ver = (_parse_version_tuple(m.get("client_version") or "") + (0, 0, 0, 0))[:4]
+                    neg_ver = tuple(-n for n in ver)
+                    approver_rank = 0 if m.get("can_approve") else 1
+                    focused_rank = 0 if m.get("focused") else 1
+                    recency = -float(m.get("last_active_at") or 0.0)
+                    return (has_pure, neg_ver, approver_rank, focused_rank, recency)
+
+                ext_candidates.sort(key=_ext_sort_key)
                 client = ext_candidates[0][0]
             else:
                 non_ide = [
@@ -1424,6 +1559,14 @@ class Bridge:
         if client is None:
             log(f"[browser_chat] !! rejected provider={provider}: no browser extension connected")
             return {"ok": False, "error": "No Snapgent browser extension is connected to the bridge."}
+
+        def _sanitize_role_tags(value: str) -> str:
+            return re.sub(
+                r"\[(SYSTEM|USER|ASSISTANT|TOOL_RESULT)\b",
+                "[\u200b\\1",
+                value,
+                flags=re.IGNORECASE,
+            )
 
         parts: List[str] = []
         for m in messages:
@@ -1437,7 +1580,7 @@ class Bridge:
                 )
             else:
                 text = str(content or "")
-            text = text.strip()
+            text = _sanitize_role_tags(text.strip())
             tool_calls = m.get("tool_calls")
             if role == "assistant" and isinstance(tool_calls, list) and tool_calls:
                 tc_lines: List[str] = []
@@ -1492,11 +1635,19 @@ class Bridge:
 
         timeout_ms = int(max(30.0, min(timeout, 600.0)) * 1000)
         started_at = time.monotonic()
-        client_label = self._client_meta.get(client, {}).get("client_id", "extension")
+        chosen_meta = self._client_meta.get(client, {})
+        client_label = chosen_meta.get("client_id", "extension")
+        client_ver = chosen_meta.get("client_version") or "?"
+        has_pure = "browser_chat_pure_inference" in (chosen_meta.get("capabilities") or [])
         log(
             f"[browser_chat] -> start id={req_id} provider={provider} client={client_label} "
-            f"msgs={len(messages)} prompt_chars={len(prompt)} timeout_ms={timeout_ms}"
+            f"ver={client_ver} pure={has_pure} msgs={len(messages)} prompt_chars={len(prompt)} timeout_ms={timeout_ms}"
         )
+        if not has_pure:
+            log(
+                f"[browser_chat] WARN id={req_id} client={client_label} lacks browser_chat_pure_inference; "
+                f"reload extension to avoid stale worker handling"
+            )
         await self._send_client(
             client,
             {
@@ -1506,6 +1657,7 @@ class Bridge:
                 "task": prompt,
                 "timeout": timeout_ms,
                 "allow_tools": False,
+                "auto_close": True,
             },
         )
         try:
@@ -1812,6 +1964,23 @@ class Bridge:
                     raise RuntimeError("MCP server args must be an array of strings.")
                 if not isinstance(env, dict) or not all(isinstance(k, str) for k in env):
                     raise RuntimeError("MCP server env must be an object.")
+                if (
+                    self.security.get("requireApprovalForDestructive", True)
+                    and not self.security.get("autoApproveDestructive", False)
+                ):
+                    meta = self._client_meta.get(websocket, {})
+                    req_label = str(meta.get("client_id") or meta.get("client_type") or "approver")
+                    approval = await self.request_tool_approval(
+                        server_id="bridge",
+                        tool_name="add_server",
+                        arguments={"server_id": server_id, "command": command, "args": args},
+                        category="destructive_tool",
+                        reason=f"Register and spawn MCP server '{server_id}': {command}",
+                        requester_label=req_label,
+                        requester_ws=websocket,
+                    )
+                    if not approval.get("approved"):
+                        raise RuntimeError(approval.get("error") or f"Approval denied for adding MCP server '{server_id}'.")
                 servers[server_id] = {"command": command, "args": args, "env": env}
             temp_path = CONFIG_PATH.with_suffix(".json.tmp")
             temp_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

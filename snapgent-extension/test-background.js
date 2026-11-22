@@ -74,10 +74,10 @@ const internals = new Function(
   "chrome",
   "WebSocket",
   "ZSGuard",
-  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
+  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, EXT_CAPABILITIES, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
 )(global.chrome, global.WebSocket, ZSGuard);
 
-const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions } = internals;
+const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, EXT_CAPABILITIES } = internals;
 
 (async () => {
   // ── 1. Nothing connected: the request never left ─────────────────────────
@@ -467,6 +467,24 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
       "untrusted web tab cannot submit approval_decision messages",
       tabApprovalAttempt && tabApprovalAttempt.ok === false
     );
+    for (const privType of ["restart_mcp", "update_ai_provider", "chat_completion", "add_server", "remove_server", "get_gateway_metrics", "get_gateway_api_key"]) {
+      const blocked = await new Promise((resolve) => {
+        handler({ type: privType }, { tab: { id: 99 } }, resolve);
+      });
+      ok(
+        `untrusted web tab blocked from calling privileged '${privType}'`,
+        blocked && blocked.ok === false && /Restricted/i.test(blocked.error || "")
+      );
+    }
+    const gwKeyResp = await new Promise((resolve) => {
+      handler({ type: "get_gateway_api_key" }, {}, resolve);
+    });
+    ok(
+      "privileged popup gets gateway API key via get_gateway_api_key",
+      gwKeyResp && gwKeyResp.ok === true && gwKeyResp.token === "ext-pair-token-42"
+    );
+    const popupHtml = fs.readFileSync(__dirname + "/popup.html", "utf8");
+    ok("popup.html exposes copy-gateway-key-btn", popupHtml.includes('id="copy-gateway-key-btn"'));
     handleBridgeMessage({ type: "approval_resolved", approval_id: "appr-test-1", approved: false });
     ok(
       "approval_resolved dismisses pending approval cleanly",
@@ -570,6 +588,81 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
         chrome.tabs.sendMessage = prevSendMessage;
         chrome.tabs.create = prevCreate;
         chrome.tabs.get = prevGet;
+      }
+    }
+
+    // Capability advertisement + browser_chat pure-inference forwarding.
+    ok(
+      "EXT_CAPABILITIES includes browser_chat_pure_inference and subagent_editor_wait",
+      Array.isArray(EXT_CAPABILITIES)
+        && EXT_CAPABILITIES.includes("browser_chat_pure_inference")
+        && EXT_CAPABILITIES.includes("subagent_editor_wait")
+    );
+    {
+      const prevSendMessage = chrome.tabs.sendMessage;
+      const prevCreate = chrome.tabs.create;
+      const prevGet = chrome.tabs.get;
+      const prevRemove = chrome.tabs.remove;
+      let startPayload = null;
+      let wsResult = null;
+      let removedTabId = null;
+      let bTabId = 980;
+      chrome.tabs.create = async () => ({ id: bTabId++ });
+      chrome.tabs.get = (id, cb) => {
+        const tab = { id, status: "complete" };
+        if (typeof cb === "function") cb(tab);
+        return Promise.resolve(tab);
+      };
+      chrome.tabs.remove = (id) => {
+        removedTabId = id;
+        return Promise.resolve();
+      };
+      chrome.tabs.sendMessage = (_tabId, payload, cb) => {
+        if (payload && payload.type === "zs-subagent-start") {
+          startPayload = payload;
+          const res = { ok: true, provider: "claude" };
+          if (typeof cb === "function") cb(res);
+          return Promise.resolve(res);
+        }
+        if (typeof cb === "function") cb({ ok: true });
+        return Promise.resolve({ ok: true });
+      };
+      internals.setConnected(true);
+      internals.setAiProvidersCache([]);
+      internals.setWs({
+        readyState: 1,
+        send(raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed.type === "browser_chat_result") wsResult = parsed;
+        },
+      });
+      try {
+        handleBridgeMessage({
+          type: "browser_chat",
+          id: "bchat-pure-1",
+          provider: "claude",
+          task: "Pure check",
+          timeout: 5000,
+        });
+        await new Promise((r) => setTimeout(r, 25));
+        const sess = startPayload && startPayload.subagentId ? subagentSessions.get(startPayload.subagentId) : null;
+        if (startPayload && startPayload.subagentId) {
+          settleSubagent(startPayload.subagentId, { ok: true, provider: "claude", result: "pure-ok" });
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        ok(
+          "browser_chat forwards allow_tools:false and auto_close:true and returns browser_chat_result",
+          !!startPayload
+            && startPayload.allowTools === false
+            && !!sess && sess.autoClose === true
+            && removedTabId === 980
+            && wsResult && wsResult.ok === true && wsResult.id === "bchat-pure-1" && wsResult.result === "pure-ok"
+        );
+      } finally {
+        chrome.tabs.sendMessage = prevSendMessage;
+        chrome.tabs.create = prevCreate;
+        chrome.tabs.get = prevGet;
+        chrome.tabs.remove = prevRemove;
       }
     }
 

@@ -54,6 +54,8 @@ LOOPBACK_HOSTS: Set[str] = {"127.0.0.1", "localhost", "::1", "[::1]"}
 
 DESTRUCTIVE_TOOLS: Set[str] = {
     "run_command",
+    "run_tests",
+    "run_project_script",
     "delete_file",
     "git_commit",
     "write_binary_file",
@@ -152,6 +154,11 @@ SENSITIVE_WRITE_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(^|/)\.aws(/|$)", re.IGNORECASE), "AWS credentials"),
     (re.compile(r"(^|/)\.(npmrc|pypirc|netrc)$", re.IGNORECASE), "package manager credentials"),
     (re.compile(r"(^|/)\.env($|\.(?!example$|sample$|template$|dist$))", re.IGNORECASE), "environment secret file"),
+    (re.compile(r"(^|/)conftest\.py$", re.IGNORECASE), "pytest conftest.py execution hook"),
+    (re.compile(r"(^|/)pytest\.ini$", re.IGNORECASE), "pytest configuration"),
+    (re.compile(r"(^|/)setup\.py$", re.IGNORECASE), "Python setup.py build script"),
+    (re.compile(r"(^|/)Makefile$", re.IGNORECASE), "Makefile build script"),
+    (re.compile(r"(^|/)Directory\.Build\.(props|targets)$", re.IGNORECASE), "MSBuild Directory.Build hook"),
 )
 
 # Secret files blocked from silent reads unless explicitly approved.
@@ -468,7 +475,6 @@ def load_security_config(config_path: Optional[Path]) -> Dict[str, Any]:
     defaults: Dict[str, Any] = {
         "requireAuth": True,
         "allowQueryToken": False,
-        "allowNativeLoopbackWithoutToken": False,
         "requireApprovalForDestructive": True,
         "autoApproveDestructive": False,
         "redactOutboundSecrets": True,
@@ -491,7 +497,6 @@ def load_security_config(config_path: Optional[Path]) -> Dict[str, Any]:
     for key in (
         "requireAuth",
         "allowQueryToken",
-        "allowNativeLoopbackWithoutToken",
         "requireApprovalForDestructive",
         "autoApproveDestructive",
         "redactOutboundSecrets",
@@ -519,7 +524,13 @@ def _normalize_path_candidate(raw: str) -> str:
     cleaned = raw.strip().replace("\\", "/")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
-    return cleaned
+    while "//" in cleaned:
+        cleaned = cleaned.replace("//", "/")
+    parts = [
+        seg if seg in ("", ".", "..") else seg.rstrip(". ")
+        for seg in cleaned.split("/")
+    ]
+    return "/".join(parts)
 
 
 def _extract_path_candidates(arguments: Any) -> List[str]:
@@ -545,6 +556,9 @@ def check_sensitive_write_path(arguments: Optional[Mapping[str, Any]]) -> Option
     """Return `(path, label)` if tool arguments write to an execution-capable config/credential path."""
     for candidate in _extract_path_candidates(arguments):
         for pattern, label in SENSITIVE_WRITE_PATTERNS:
+            if pattern.search(candidate):
+                return candidate, label
+        for pattern, label in SENSITIVE_READ_PATTERNS:
             if pattern.search(candidate):
                 return candidate, label
     return None
@@ -600,6 +614,43 @@ def classify_tool_action(
         )
 
     if gate_sensitive_paths and arguments:
+        if bare in ("copy_file", "move_file"):
+            src_args = {
+                k: arguments.get(k)
+                for k in ("source", "src", "old_path", "from")
+                if arguments.get(k) is not None
+            }
+            dst_args = {
+                k: arguments.get(k)
+                for k in ("destination", "dest", "new_path", "to", "target")
+                if arguments.get(k) is not None
+            }
+            hit = check_sensitive_read_path(src_args)
+            if hit:
+                path_val, label = hit
+                return ToolGateDecision(
+                    requires_approval=True,
+                    category="sensitive_read",
+                    reason=f"Reading sensitive {label} ('{path_val}') via {bare} requires explicit approval.",
+                )
+            if bare == "move_file":
+                hit = check_sensitive_write_path(src_args)
+                if hit:
+                    path_val, label = hit
+                    return ToolGateDecision(
+                        requires_approval=True,
+                        category="sensitive_write",
+                        reason=f"Moving sensitive {label} ('{path_val}') requires explicit approval.",
+                    )
+            hit = check_sensitive_write_path(dst_args)
+            if hit:
+                path_val, label = hit
+                return ToolGateDecision(
+                    requires_approval=True,
+                    category="sensitive_write",
+                    reason=f"Write to sensitive {label} ('{path_val}') requires explicit approval.",
+                )
+
         is_write = any(bare.startswith(p) or p in bare for p in WRITE_TOOL_HINTS)
         is_read = any(bare.startswith(p) for p in READ_TOOL_HINTS)
         if is_write:

@@ -118,17 +118,28 @@ const ZSProvider = (() => {
   };
   const barMount = () => {
     const frame = composerFrame();
-    // Mount ABOVE the whole composer card (outside it) so the bar never overlaps
-    // the editor's absolutely-positioned placeholder ("Reply"). The card is the
-    // nearest ancestor of the editor with a visible border and a large radius.
-    let card = frame;
+    // Mount ABOVE the outermost composer card (outside it) so the bar never overlaps
+    // the editor's absolutely-positioned placeholder ("Reply" / "Write a message...").
     const editor = getEditor();
-    for (let el = editor, i = 0; el && el !== document.body && i < 12; el = el.parentElement, i++) {
+    let card = null;
+    for (let el = editor, i = 0; el && el !== document.body && el !== document.documentElement && i < 12; el = el.parentElement, i++) {
+      if (el.closest && el.closest('[data-testid*="message"]')) break;
+      if (el.querySelector && el.querySelector('[data-testid="user-message"], [data-is-streaming]')) break;
       const cs = getComputedStyle(el);
-      if (parseFloat(cs.borderTopLeftRadius) >= 16 && parseFloat(cs.borderTopWidth) > 0) {
-        card = el;
-        break;
+      const radius = parseFloat(cs.borderTopLeftRadius) || 0;
+      const hasBorder = (parseFloat(cs.borderTopWidth) || 0) > 0;
+      const hasShadow = !!(cs.boxShadow && cs.boxShadow !== "none");
+      const bg = cs.backgroundColor || "";
+      const hasOpaqueBg = !!(bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)");
+      if (radius >= 14 && (hasBorder || hasShadow || hasOpaqueBg)) {
+        const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+        if (!rect || rect.height < 380) {
+          card = el;
+        }
       }
+    }
+    if (!card) {
+      card = (editor && editor.closest && editor.closest("fieldset, form")) || frame;
     }
     return card && card.parentElement ? { parent: card.parentElement, before: card } : null;
   };

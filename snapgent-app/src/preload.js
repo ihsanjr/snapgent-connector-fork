@@ -1,54 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Page preload for the AI site view. Loads canonical scripts from snapgent-extension/
-// in dev mode (or staged extension/ inside packaged builds) so there is a single source of truth.
+// Sandboxed, context-isolated preload for the AI site BrowserView.
+// Loads canonical extension scripts from the main process via zs:get-extension-bundle
+// (snapgent-extension/ or staged extension/) so untrusted remote page scripts never
+// see window.chrome or Node APIs.
 const { ipcRenderer, webFrame } = require("electron");
-const fs = require("fs");
-const path = require("path");
 
-function resolveExtensionRoot() {
-  const staged = path.join(__dirname, "..", "extension");
-  if (fs.existsSync(path.join(staged, "core", "main.js"))) return staged;
-  const canonical = path.resolve(__dirname, "..", "..", "snapgent-extension");
-  if (fs.existsSync(path.join(canonical, "core", "main.js"))) return canonical;
-  return staged;
-}
-
-const EXT = resolveExtensionRoot();
-const VERSION = "3.9.11";
-
-// hostname -> provider file (mirrors snapgent-extension/manifest.json)
-const PROVIDERS = {
-  "chat.deepseek.com": "deepseek",
-  "chatgpt.com": "chatgpt",
-  "chat.openai.com": "chatgpt",
-  "claude.ai": "claude",
-  "gemini.google.com": "gemini",
-  "www.kimi.ai": "kimi",
-  "kimi.ai": "kimi",
-  "chat.z.ai": "glm",
-  "chat.qwen.ai": "qwen",
-  "arena.ai": "arena",
-  "www.meta.ai": "meta",
-  "meta.ai": "meta",
-  "ptero.pro": "ptero",
-  "grok.com": "grok",
-  "chat.mistral.ai": "mistral",
-};
-const MAIN_WORLD = {
-  "chatgpt.com": "chatgpt-cm",
-  "chat.openai.com": "chatgpt-cm",
-  "chat.qwen.ai": "qwen-net",
-};
-
-const host = location.hostname;
-const provider = PROVIDERS[host];
+const VERSION = "3.10.1";
 const isTop = window.top === window;
 
-function read(rel) {
-  try { return fs.readFileSync(path.join(EXT, rel), "utf-8"); } catch { return null; }
-}
-
-if (provider && isTop && location.protocol === "https:") {
+if (isTop && location.protocol === "https:") {
   try {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
@@ -81,28 +41,45 @@ if (provider && isTop && location.protocol === "https:") {
     },
   };
   const chromeShim = Object.freeze({ runtime: Object.freeze(runtime), storage: Object.freeze({ local: Object.freeze(local) }) });
+  // Attached strictly to the preload isolated world; page MAIN world cannot read window.chrome.
   Object.defineProperty(window, "chrome", { value: chromeShim, writable: false, configurable: false });
 
   ipcRenderer.on("zs:push", (_e, msg) => {
     for (const fn of [...listeners]) { try { fn(msg, {}, () => {}); } catch {} }
   });
 
-  const mainName = MAIN_WORLD[host];
-  if (mainName) {
-    const code = read(`providers/${mainName}.js`);
-    if (code) webFrame.executeJavaScript(code).catch(() => {});
-  }
-
-  // Same content-script injection order as snapgent-extension/manifest.json
   async function inject() {
-    const css = read("overlay.css");
-    if (css) { try { webFrame.insertCSS(css); } catch {} }
-    for (const rel of ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", `providers/${provider}.js`, "core/main.js"]) {
-      const code = read(rel);
-      if (!code) { console.error("[snapgent] missing", rel); return; }
-      try { await webFrame.executeJavaScript(code); } catch (e) { console.error("[snapgent] inject failed", rel, e); return; }
+    let bundle;
+    try {
+      bundle = await ipcRenderer.invoke("zs:get-extension-bundle");
+    } catch (e) {
+      console.error("[snapgent] failed to load extension bundle", e);
+      return;
+    }
+    if (!bundle) return;
+
+    if (bundle.css) {
+      try { webFrame.insertCSS(bundle.css); } catch {}
+    }
+    for (const s of bundle.mainWorldScripts || []) {
+      try {
+        await webFrame.executeJavaScript(s.code + `\n//# sourceURL=snapgent-main/${s.rel}`);
+      } catch (e) {
+        console.error("[snapgent] main-world inject failed", s.rel, e);
+      }
+    }
+    // Same content-script injection order as snapgent-extension/manifest.json:
+    // core/config.js, core/antislop-data.js, core/parser.js, core/guard.js, providers/<id>.js, core/main.js
+    for (const s of bundle.isolatedScripts || []) {
+      try {
+        (0, eval)(s.code + `\n//# sourceURL=snapgent-ext/${s.rel}`);
+      } catch (e) {
+        console.error("[snapgent] isolated inject failed", s.rel, e);
+        return;
+      }
     }
   }
+
   const run = () => setTimeout(inject, 300);
   if (document.readyState === "complete" || document.readyState === "interactive") run();
   else window.addEventListener("DOMContentLoaded", run, { once: true });

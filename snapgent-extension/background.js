@@ -27,6 +27,25 @@ const BRIDGE_TOKEN_STORAGE_KEY = "zs_bridge_token";
 const BRIDGE_APPROVER_TOKEN_STORAGE_KEY = "zs_bridge_approver_token";
 const PROFILE_ID_STORAGE_KEY = "zs_profile_id";
 const NATIVE_HOST_NAME = "com.snapgent.bridge";
+const EXT_CAPABILITIES = ["browser_chat_pure_inference", "subagent_editor_wait"];
+let windowFocused = true;
+
+function sendClientHello() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    const extVer = chrome && chrome.runtime && typeof chrome.runtime.getManifest === "function"
+      ? chrome.runtime.getManifest().version
+      : "";
+    ws.send(JSON.stringify({
+      type: "client_hello",
+      client_type: "extension",
+      client_version: extVer,
+      profile_id: profileId || "default",
+      focused: windowFocused,
+      capabilities: EXT_CAPABILITIES,
+    }));
+  } catch (_) {}
+}
 
 // Chat sites where a snapgentV3 provider content script runs. Status pushes go
 // to every tab matching these. Add the new provider's URL pattern here (and in
@@ -373,17 +392,7 @@ function connect() {
     reconnectDelay = RECONNECT_MIN;
     lastMessageAt = Date.now();
     log("connected to bridge");
-    try {
-      const extVer = chrome && chrome.runtime && typeof chrome.runtime.getManifest === "function"
-        ? chrome.runtime.getManifest().version
-        : "";
-      ws.send(JSON.stringify({
-        type: "client_hello",
-        client_type: "extension",
-        client_version: extVer,
-        profile_id: profileId || "default",
-      }));
-    } catch (_) {}
+    sendClientHello();
     startHeartbeat();
     broadcastStatus();
   };
@@ -1733,8 +1742,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "get_gateway_metrics": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
         const r = await fetchGatewayMetrics();
         sendResponse(r);
+        break;
+      }
+      case "get_gateway_api_key": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
+        const token = String(bridgeToken || "").trim();
+        sendResponse({ ok: Boolean(token), token });
         break;
       }
       case "zs-subagent-done": {
@@ -1862,6 +1884,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "restart_mcp": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
         const r = await send({ type: "restart_mcp" }, 30000);
         sendResponse(r);
         break;
@@ -1873,6 +1899,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "update_ai_provider": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
         const r = await send({
           type: "update_ai_provider",
           provider_id: msg.provider_id,
@@ -1884,6 +1914,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "chat_completion": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
         const timeout = (msg.timeout || 120000) + 10000;
         const r = await send({
           type: "chat_completion",
@@ -1901,6 +1935,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "add_server": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
         const r = await send({
           type: "add_server", server_id: msg.server_id,
           command: msg.command, args: msg.args, env: msg.env,
@@ -1909,6 +1947,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "remove_server": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
         const r = await send({ type: "remove_server", server_id: msg.server_id }, 15000);
         sendResponse(r);
         break;
@@ -1964,5 +2006,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // Wake/keepalive hooks.
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
+
+if (chrome.windows && chrome.windows.onFocusChanged && typeof chrome.windows.onFocusChanged.addListener === "function") {
+  chrome.windows.onFocusChanged.addListener((winId) => {
+    const noneId = typeof chrome.windows.WINDOW_ID_NONE === "number" ? chrome.windows.WINDOW_ID_NONE : -1;
+    const focusedNow = winId !== noneId;
+    if (focusedNow !== windowFocused) {
+      windowFocused = focusedNow;
+      sendClientHello();
+    }
+  });
+}
 
 connect();

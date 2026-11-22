@@ -447,4 +447,19 @@ ok("mobile textarea text can be read", P.editorText() === "");
   withChat([a, out]);
   ok("the trailing turn is not settled even when an earlier one is",
     P.__test.turnSettled(out) === false);
+
+  // Guest banner / login chrome / sr-only / dialog overlays inside or around a
+  // container must never leak into extracted reply text.
+  const polluted = el("div", {}, [
+    el("p", {}, ["Real reply line"]),
+    el("button", {}, ["Log in"]),
+    el("aside", {}, ["Sign up for free"]),
+    el("div", { attrs: { role: "dialog" } }, ["Masuk untuk pengalaman ChatGPT"]),
+    el("div", { attrs: { "data-testid": "login-upsell" } }, ["Try Plus free"]),
+    el("div", { attrs: { "aria-hidden": "true" } }, ["Hidden chrome"]),
+    el("span", { class: "sr-only" }, ["Screen reader hint"]),
+  ]);
+  const cleaned = P.textWithout(polluted).trim();
+  ok("textWithout strips guest login, dialog, upsell, button, aria-hidden, and sr-only chrome",
+    cleaned === "Real reply line");
 }
