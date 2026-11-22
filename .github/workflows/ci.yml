@@ -26,9 +26,42 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Syntax-check extension scripts
+        run: |
+          node --check snapgent-extension/background.js
+          node --check snapgent-extension/popup.js
+          node --check snapgent-extension/core/main.js
       - name: Run extension unit tests
         run: |
           for f in snapgent-extension/test-*.js; do
             echo "Running $f..."
             node "$f"
           done
+
+  test-vscode-companion:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Syntax-check and test VS Code Companion
+        run: |
+          node --check snapgent-vscode/extension.js
+          node snapgent-vscode/test-extension.js
+
+  test-standalone-app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Syntax-check and test Snapgent standalone app
+        run: |
+          node --check snapgent-app/src/main.js
+          node --check snapgent-app/src/preload.js
+          node --check snapgent-app/src/toolbar.js
+          node --check snapgent-app/src/toolbar-preload.js
+          node --check snapgent-app/scripts/sync-assets.js
+          node snapgent-app/test-app.js

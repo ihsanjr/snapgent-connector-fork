@@ -1,4 +1,4 @@
-﻿# Local-only folders
+# Local-only folders
 Compressed/
 Deprecated/
 ExtensionPresentation/
@@ -9,6 +9,11 @@ config.json
 .snapgent/skills/trufflehog/
 
 # Build output and local backups
+bridge.exe
+vscode_mcp.exe
+native_host_launcher.bat
+snapgent-app/extension/
+snapgent-app/mcp/
 routergent/
 dist_tmp/
 build_tmp/

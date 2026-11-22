@@ -199,14 +199,17 @@ const ZSProvider = (() => {
   // block <span> with NO newline text node, so plain textContent collapses the
   // block onto one line (breaks multi-line Lua). Rebuild it by joining the code
   // element's line children with "\n".
+  const BLOCK_TAGS = /^(?:P|DIV|PRE|LI|UL|OL|BLOCKQUOTE|H[1-6]|TABLE|TR|SECTION|ARTICLE|HR)$/;
   function textWithout(root, excludeSel) {
     if (!root) return "";
     const skip = ".zs-chip, " + S.reasoning + (excludeSel ? ", " + excludeSel : "");
     let t = "";
+    const breakLine = () => { if (t && !t.endsWith("\n")) t += "\n"; };
     const walk = (n) => {
       if (n.nodeType === 3) { t += n.nodeValue; return; }
       if (n.nodeType !== 1) return;
       if (n.matches && n.matches(skip)) return;
+      if (n.tagName === "BR") { t += "\n"; return; }
       // A ```json fence renders as the INTERACTIVE JSON-VIEWER widget (a
       // .ur-code-block with a JSON/Tree/Raw toolbar and a collapsible tree), NOT
       // a <pre>. In its Tree view it injects a ▶/▼ expander glyph BEFORE every
@@ -225,11 +228,16 @@ const ZSProvider = (() => {
         // command-shaped viewers to Raw; the widget then renders a real <pre> and
         // the branch below reads the complete JSON.
         ensureRawView(n);
+        breakLine();
         t += cleanJsonViewer(n.textContent || "");
+        breakLine();
         return;
       }
-      if (n.tagName === "PRE") { t += preText(n); return; }
+      if (n.tagName === "PRE") { breakLine(); t += preText(n); breakLine(); return; }
+      const isBlock = BLOCK_TAGS.test(n.tagName);
+      if (isBlock) breakLine();
       for (const c of n.childNodes) walk(c);
+      if (isBlock) breakLine();
     };
     walk(root);
     return t;
@@ -246,7 +254,7 @@ const ZSProvider = (() => {
     try {
       if (_rawSwitched.has(wrap)) return;
       const txt = wrap.textContent || "";
-      if (!/"(?:command|tool)"\s*:/.test(txt)) return;
+      if (!/"(?:command|tool)"\s*:/.test(txt) && !(/"name"\s*:/.test(txt) && /"arguments"\s*:/.test(txt))) return;
       const btn = [...wrap.querySelectorAll('button,[role="tab"]')].find(
         (b) => (b.textContent || "").trim().toLowerCase() === "raw"
       );
@@ -259,11 +267,13 @@ const ZSProvider = (() => {
   // Strip the JSON-viewer widget's chrome so only the JSON object is left:
   // remove the tree-expander triangles (▶ ▼ ► ◀ ▲ ▾ …) that Meta interleaves
   // between JSON tokens, then drop the leading "JSONTreeRaw" toolbar text that
-  // precedes the first "{". Trailing toolbar/Copy chrome after the JSON is
+  // precedes the first "{" or "[". Trailing toolbar/Copy chrome after the JSON is
   // harmless - the core's brace-matched extractor stops at the closing brace.
   function cleanJsonViewer(text) {
     const t = text.replace(/[▲▴▶▸►▼▾◀◂]/g, "");
-    const i = t.indexOf("{");
+    const objIdx = t.indexOf("{");
+    const arrIdx = t.indexOf("[");
+    const i = objIdx >= 0 && arrIdx >= 0 ? Math.min(objIdx, arrIdx) : Math.max(objIdx, arrIdx);
     return i > 0 ? t.slice(i) : t;
   }
   // Rebuild a <pre>'s source: join the code element's per-line block children

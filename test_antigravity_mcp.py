@@ -127,5 +127,9 @@ def run_tests():
         client.close()
 
 
+def test_antigravity_mcp_smoke():
+    run_tests()
+
+
 if __name__ == "__main__":
     run_tests()

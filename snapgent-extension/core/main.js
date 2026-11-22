@@ -777,7 +777,7 @@
         }
         await sleep(250); continue;                              // button not ready yet
       }
-      if (ZSParse.hasToolSignature(r)) {
+      if (ZSParse.hasToolSignature(r) && !(A.subagent && A.subagent.allowTools === false)) {
         const calls = ZSParse.parseToolCalls(r);
         if (calls.length) { finalizeDiag("tool"); return { kind: "tool", calls, item: d.item }; }
         // A half-written command + the site's "Continue" button means the command
@@ -830,45 +830,47 @@
       // unambiguous - unlike the guards below it needs no known-tool gate, which
       // matters because the degenerate form seen in the wild carries no tool name
       // at all (a bare tool_calls opener followed by prose).
-      if (ZSParse.DSML_RE.test(r)) {
-        diag("cmd.dsml", { len: r.length });
-        return { kind: "parse_error", reason: "dsml", raw: r, item: d.item };
-      }
-      // Malformed execute_luau: the model wrote the ###END_LUA### closer but
-      // FORGOT the ###LUA### opener, so hasToolSignature missed it and the block
-      // never ran (seen on Gemini). Don't silently treat it as a final answer -
-      // nudge a rewrite instead of leaving the user stuck on a dead turn.
-      if (ZSParse.LUA_END_RE.test(r) && !ZSParse.LUA_START_RE.test(r) && !r.includes(ZSParse.START_M)) {
-        return { kind: "parse_error", reason: "luaOpener", raw: r, item: d.item };
-      }
-      // Malformed command: the model emitted a tool's RAW ARGUMENTS as a bare JSON
-      // object (e.g. {"datamodel_type":...,"edits":[...],"file_path":...}) instead of
-      // the required {"command":...,"params":...} envelope - it treated the tool as a
-      // real callable function (seen on Gemini). Those argument keys never appear in a
-      // normal prose answer, so nudge a rewrite rather than ending the turn silently.
-      if (/"(?:datamodel_type|edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
-          !/"command"\s*:/.test(r)) {
-        return { kind: "parse_error", reason: "envelope", raw: r, item: d.item };
-      }
-      // Malformed command, function-calling flavour: the model named a REAL tool
-      // but under the WRONG KEY - {"toolName": "get_studio_state", "studio_id": …}
-      // instead of {"command": …, "params": {…}}. It reads as a deliberate call,
-      // yet hasToolSignature never fires (no "command" key, no markers) and the
-      // argument keys are the tool's own, so neither guard above catches it: the
-      // turn finalized as a plain-text answer and the loop ENDED with the user
-      // watching a dead agent (seen live on ChatGPT, long session, 2026-08).
-      // GATED on the value being a tool we actually have - same reasoning as the
-      // toolNameFromText gate above, so prose that merely mentions a tool name in
-      // some JSON example is never looped on.
-      const wrongKey = /"(?:toolName|tool_name|tool|name|function|action)"\s*:\s*"([A-Za-z0-9_.\/-]+)"/.exec(r);
-      if (wrongKey && !/"command"\s*:/.test(r)) {
-        const wk = wrongKey[1];
-        const hit = knownTool(wk);
-        // Log the miss too: the gate depends on how the bridge ADVERTISES names
-        // (they can be prefixed per server on a collision), so a silent no-match
-        // is exactly the case that is impossible to diagnose after the fact.
-        diag("cmd.wrongKey", { name: wk, known: hit, catalogue: A.toolNames.size });
-        if (hit) return { kind: "parse_error", reason: "toolKey", raw: r, item: d.item };
+      if (!(A.subagent && A.subagent.allowTools === false)) {
+        if (ZSParse.DSML_RE.test(r)) {
+          diag("cmd.dsml", { len: r.length });
+          return { kind: "parse_error", reason: "dsml", raw: r, item: d.item };
+        }
+        // Malformed execute_luau: the model wrote the ###END_LUA### closer but
+        // FORGOT the ###LUA### opener, so hasToolSignature missed it and the block
+        // never ran (seen on Gemini). Don't silently treat it as a final answer -
+        // nudge a rewrite instead of leaving the user stuck on a dead turn.
+        if (ZSParse.LUA_END_RE.test(r) && !ZSParse.LUA_START_RE.test(r) && !r.includes(ZSParse.START_M)) {
+          return { kind: "parse_error", reason: "luaOpener", raw: r, item: d.item };
+        }
+        // Malformed command: the model emitted a tool's RAW ARGUMENTS as a bare JSON
+        // object (e.g. {"datamodel_type":...,"edits":[...],"file_path":...}) instead of
+        // the required {"command":...,"params":...} envelope - it treated the tool as a
+        // real callable function (seen on Gemini). Those argument keys never appear in a
+        // normal prose answer, so nudge a rewrite rather than ending the turn silently.
+        if (/"(?:datamodel_type|edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
+            !/"command"\s*:/.test(r)) {
+          return { kind: "parse_error", reason: "envelope", raw: r, item: d.item };
+        }
+        // Malformed command, function-calling flavour: the model named a REAL tool
+        // but under the WRONG KEY - {"toolName": "get_studio_state", "studio_id": …}
+        // instead of {"command": …, "params": {…}}. It reads as a deliberate call,
+        // yet hasToolSignature never fires (no "command" key, no markers) and the
+        // argument keys are the tool's own, so neither guard above catches it: the
+        // turn finalized as a plain-text answer and the loop ENDED with the user
+        // watching a dead agent (seen live on ChatGPT, long session, 2026-08).
+        // GATED on the value being a tool we actually have - same reasoning as the
+        // toolNameFromText gate above, so prose that merely mentions a tool name in
+        // some JSON example is never looped on.
+        const wrongKey = /"(?:toolName|tool_name|tool|name|function|action)"\s*:\s*"([A-Za-z0-9_.\/-]+)"/.exec(r);
+        if (wrongKey && !/"command"\s*:/.test(r)) {
+          const wk = wrongKey[1];
+          const hit = knownTool(wk);
+          // Log the miss too: the gate depends on how the bridge ADVERTISES names
+          // (they can be prefixed per server on a collision), so a silent no-match
+          // is exactly the case that is impossible to diagnose after the fact.
+          diag("cmd.wrongKey", { name: wk, known: hit, catalogue: A.toolNames.size });
+          if (hit) return { kind: "parse_error", reason: "toolKey", raw: r, item: d.item };
+        }
       }
       // NOTE: a site "server busy / something went wrong" notice is deliberately
       // NOT special-cased. It falls through to kind:"text" below and simply ENDS
@@ -1306,9 +1308,9 @@
       args.datamodel_type = "Client";
     const timeout = name === "execute_luau" ? 20000 : 120000;
     // Hard watchdog: even if the background worker never answers, the loop
-    // gets a definitive result and continues.
+    // gets a definitive result and continues (includes up to 60s out-of-DOM approval wait).
     const hardCap = new Promise((res) =>
-      setTimeout(() => res({ ok: false, kind: "timeout", error: "no response from the extension worker" }), timeout + 30000));
+      setTimeout(() => res({ ok: false, kind: "timeout", error: "no response from the extension worker" }), timeout + 75000));
     // Stop watcher: a blocking tool (e.g. wait_job_finished) would otherwise keep
     // the loop awaiting the bridge for up to minutes, leaving the input locked and
     // the Stop button stuck. When the user halts (A.stop), abandon the wait within
@@ -1379,6 +1381,31 @@
       }
       const text = r.text && r.text.length ? r.text : "(tool returned an empty result)";
       return `Output of '${name}':\n${text}`;
+    }
+    if (r.kind === "emergency_stopped") {
+      ui.banner("warn", "Emergency stop active", "Clear emergency stop in popup or Companion to run tools.");
+      return `ERROR: ${r.error || "Emergency stop is active on the Snapgent bridge."}`;
+    }
+    if (
+      r.kind === "approval_denied" ||
+      r.kind === "approval_timeout" ||
+      r.kind === "no_approver_ui" ||
+      r.kind === "approval_required" ||
+      r.requires_approval
+    ) {
+      const targetLabel = `${r.server || selectedTargetId}/${r.tool || bareName}`;
+      const title =
+        r.kind === "no_approver_ui"
+          ? "No approval UI connected"
+          : r.kind === "approval_timeout"
+            ? "Approval timed out"
+            : "High-impact action blocked";
+      const detail =
+        r.kind === "no_approver_ui"
+          ? `Open Antigravity/VS Code Companion or pair popup via Native Messaging to approve ${targetLabel}.`
+          : `${targetLabel} requires out-of-DOM approval in IDE Companion or the Snapgent popup.`;
+      ui.banner("warn", title, detail);
+      return `ERROR: ${r.error || `Out-of-DOM approval was not granted for '${targetLabel}'. Do NOT repeat this call without asking the user first.`}`;
     }
     // Orphaned content script - a page reload is the only cure, so say exactly
     // that instead of blaming the bridge (see bg / isContextInvalidated).
@@ -5105,13 +5132,15 @@
 
   async function runSubagentTask(msg) {
     if (!msg || !msg.subagentId || A.subagent) return;
+    const allowTools = msg.allowTools !== false;
     A.subagent = {
       subagentId: msg.subagentId,
       targetServer: msg.targetServer || "vscode",
+      allowTools,
     };
     A.lastFinalText = "";
     try {
-      if (msg.targetServer && typeof msg.targetServer === "string") {
+      if (allowTools && msg.targetServer && typeof msg.targetServer === "string") {
         selectedTargetId = msg.targetServer;
       }
       const t0 = Date.now();
@@ -5121,9 +5150,11 @@
       if (!P.chatIsEmpty()) {
         throw new Error("Subagent chat input was not ready within 25s.");
       }
-      await ensureTools(true);
-      if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") {
-        await loadWorkspaceSkills();
+      if (allowTools) {
+        await ensureTools(true);
+        if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") {
+          await loadWorkspaceSkills();
+        }
       }
       const modeState = P.ensureMode ? await P.ensureMode() : { ready: true };
       if (modeState && modeState.ready === false) {
@@ -5138,15 +5169,18 @@
       A.bootBaselineId = P.lastAssistantId ? P.lastAssistantId() : null;
       A.started = true;
       ui.setStarted(true);
-      const combinedPrompt =
-        systemPrompt() +
-        "\n\n----------------------------------------\n" +
-        "[SUBAGENT MODE - IMMEDIATE EXECUTION]\n" +
-        "You are running as a background subagent delegated by a parent AI session. " +
-        "Do NOT run list_commands or reply with 'I'm ready'. Execute the delegated task below " +
-        "immediately using available commands if needed, and end with a clear, self-contained " +
-        "summary of your findings or work.\n\n" +
-        `Task:\n${msg.task}`;
+      const combinedPrompt = allowTools
+        ? (
+            systemPrompt() +
+            "\n\n----------------------------------------\n" +
+            "[SUBAGENT MODE - IMMEDIATE EXECUTION]\n" +
+            "You are running as a background subagent delegated by a parent AI session. " +
+            "Do NOT run list_commands or reply with 'I'm ready'. Execute the delegated task below " +
+            "immediately using available commands if needed, and end with a clear, self-contained " +
+            "summary of your findings or work.\n\n" +
+            `Task:\n${msg.task}`
+          )
+        : String(msg.task || "");
       const base = await submitAndGetBase(combinedPrompt);
       bg({ type: "zs-subagent-submitted", subagentId: msg.subagentId }).catch(() => {});
       await agentLoop(base);

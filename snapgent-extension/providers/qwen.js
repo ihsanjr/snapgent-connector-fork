@@ -224,22 +224,28 @@ const ZSProvider = (() => {
   // sibling divs with no inter-line text nodes, so plain textContent collapses
   // the whole block onto one line. Uses codeText() so a DISPOSED block still
   // yields its full source from the dataset cache (see the cache section above).
+  const BLOCK_TAGS = /^(?:P|DIV|PRE|LI|UL|OL|BLOCKQUOTE|H[1-6]|TABLE|TR|SECTION|ARTICLE|HR)$/;
   function textWithout(root, excludeSel) {
     if (!root) return "";
     const _t0 = (self.performance || Date).now(); // [TRACE]
     const skip = ".zs-chip" + (excludeSel ? ", " + excludeSel : "");
     let t = "";
     let _nodes = 0; // [TRACE]
+    const breakLine = () => { if (t && !t.endsWith("\n")) t += "\n"; };
     const walk = (n) => {
       _nodes++; // [TRACE]
       if (n.nodeType === 3) { t += n.nodeValue; return; }
       if (n.nodeType !== 1) return;
       if (n.matches && n.matches(skip)) return;
+      if (n.tagName === "BR") { t += "\n"; return; }
       if (n.matches && n.matches(S.codeWrap)) {
         const code = codeText(n);
-        if (code) { t += "\n" + code; return; }
+        if (code) { breakLine(); t += code; breakLine(); return; }
       }
+      const isBlock = BLOCK_TAGS.test(n.tagName);
+      if (isBlock) breakLine();
       for (const c of n.childNodes) walk(c);
+      if (isBlock) breakLine();
     };
     walk(root);
     // [TRACE] Only log a genuinely expensive walk so the normal path stays quiet.

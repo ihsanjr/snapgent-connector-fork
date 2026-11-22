@@ -21,7 +21,12 @@ if (typeof importScripts === "function" && typeof ZSGuard === "undefined") {
 }
 
 const PORT = 17613;
-const URL = `ws://127.0.0.1:${PORT}`;
+const BASE_WS_URL = `ws://127.0.0.1:${PORT}`;
+const WS_SUBPROTOCOL = "snapgent.v1";
+const BRIDGE_TOKEN_STORAGE_KEY = "zs_bridge_token";
+const BRIDGE_APPROVER_TOKEN_STORAGE_KEY = "zs_bridge_approver_token";
+const PROFILE_ID_STORAGE_KEY = "zs_profile_id";
+const NATIVE_HOST_NAME = "com.snapgent.bridge";
 
 // Chat sites where a snapgentV3 provider content script runs. Status pushes go
 // to every tab matching these. Add the new provider's URL pattern here (and in
@@ -131,6 +136,19 @@ const CONNECT_WAIT_MS = 2500;
 
 let ws = null;
 let connected = false;
+let bridgeToken = "";
+let approverToken = "";
+let profileId = "";
+let canApprove = false;
+let bridgeTokenLoaded = false;
+let authNeeded = false;
+let authHalted = false; // terminal 401/403 received; stop automatic retries until re-paired
+let authErrorCode = "";
+let nativeRetryAfter401 = false;
+let emergencyStopped = false;
+let nativePairAttempted = false;
+let authBootPromise = null;
+const pendingApprovals = new Map(); // approval_id -> request payload
 let reconnectDelay = RECONNECT_MIN;
 let reconnectTimer = null;
 let heartbeatTimer = null;
@@ -165,14 +183,180 @@ function log(...a) {
   console.log("[zs-bg]", ...a);
 }
 
+function encodeBase64Url(str) {
+  try {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  } catch (_) {
+    if (typeof Buffer !== "undefined") {
+      return Buffer.from(str, "utf8").toString("base64url");
+    }
+    return "";
+  }
+}
+
+function activeWsToken() {
+  return (approverToken || bridgeToken || "").trim();
+}
+
+function buildBridgeWsUrl() {
+  // Never place credentials in WebSocket query strings; credentials travel via Sec-WebSocket-Protocol.
+  return BASE_WS_URL;
+}
+
+function buildBridgeWsSubprotocols(tokenOverride) {
+  const tok = typeof tokenOverride === "string" ? tokenOverride.trim() : activeWsToken();
+  if (!tok) return [WS_SUBPROTOCOL];
+  if (/^[A-Za-z0-9._-]+$/.test(tok)) {
+    return [WS_SUBPROTOCOL, `snapgent-auth.${tok}`];
+  }
+  const encoded = encodeBase64Url(tok);
+  return encoded ? [WS_SUBPROTOCOL, `snapgent-auth-b64.${encoded}`] : [WS_SUBPROTOCOL];
+}
+
+function updateActionBadge() {
+  try {
+    if (!chrome || !chrome.action || typeof chrome.action.setBadgeText !== "function") return;
+    const count = pendingApprovals.size;
+    chrome.action.setBadgeText({ text: count > 0 ? String(count) : "" });
+    if (count > 0 && typeof chrome.action.setBadgeBackgroundColor === "function") {
+      chrome.action.setBadgeBackgroundColor({ color: "#d9534f" });
+    }
+  } catch (_) {}
+}
+
+function ensureProfileId(storedId) {
+  if (typeof storedId === "string" && storedId.trim()) return storedId.trim();
+  const gen = `prof-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    if (chrome && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === "function") {
+      chrome.storage.local.set({ [PROFILE_ID_STORAGE_KEY]: gen });
+    }
+  } catch (_) {}
+  return gen;
+}
+
+function loadStoredBridgeToken() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome || !chrome.storage || !chrome.storage.local || typeof chrome.storage.local.get !== "function") {
+        profileId = ensureProfileId(profileId);
+        bridgeTokenLoaded = true;
+        resolve(activeWsToken());
+        return;
+      }
+      chrome.storage.local.get(
+        [BRIDGE_TOKEN_STORAGE_KEY, BRIDGE_APPROVER_TOKEN_STORAGE_KEY, PROFILE_ID_STORAGE_KEY],
+        (items) => {
+          const stored = items && typeof items[BRIDGE_TOKEN_STORAGE_KEY] === "string"
+            ? items[BRIDGE_TOKEN_STORAGE_KEY].trim()
+            : "";
+          const storedApprover = items && typeof items[BRIDGE_APPROVER_TOKEN_STORAGE_KEY] === "string"
+            ? items[BRIDGE_APPROVER_TOKEN_STORAGE_KEY].trim()
+            : "";
+          profileId = ensureProfileId(items && items[PROFILE_ID_STORAGE_KEY]);
+          if (stored) bridgeToken = stored;
+          if (storedApprover) approverToken = storedApprover;
+          if (bridgeToken || approverToken) authNeeded = false;
+          bridgeTokenLoaded = true;
+          resolve(activeWsToken());
+        }
+      );
+    } catch (_) {
+      profileId = ensureProfileId(profileId);
+      bridgeTokenLoaded = true;
+      resolve(activeWsToken());
+    }
+  });
+}
+
+function saveBridgeToken(token, nextApproverToken) {
+  const cleaned = typeof token === "string" ? token.trim() : "";
+  bridgeToken = cleaned;
+  if (typeof nextApproverToken === "string") {
+    approverToken = nextApproverToken.trim();
+  } else if (!cleaned) {
+    approverToken = "";
+  }
+  authNeeded = !activeWsToken();
+  authHalted = false;
+  authErrorCode = "";
+  try {
+    if (chrome && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === "function") {
+      chrome.storage.local.set({
+        [BRIDGE_TOKEN_STORAGE_KEY]: bridgeToken,
+        [BRIDGE_APPROVER_TOKEN_STORAGE_KEY]: approverToken,
+      });
+    }
+  } catch (_) {}
+}
+
+function tryNativeHostToken() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome || !chrome.runtime || typeof chrome.runtime.sendNativeMessage !== "function") {
+        resolve({ ok: false, error: "Chrome Native Messaging API not available (reload extension to grant permission)." });
+        return;
+      }
+      chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { type: "get_auth_token" }, (resp) => {
+        if (chrome.runtime.lastError || !resp || !resp.ok || (!resp.token && !resp.approver_token)) {
+          resolve({
+            ok: false,
+            error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || (resp && resp.error) || "Native host unavailable. Run start.bat or bridge.py --install-native-host.",
+          });
+          return;
+        }
+        const prevWsTok = activeWsToken();
+        saveBridgeToken(resp.token || "", resp.approver_token || "");
+        const changed = activeWsToken() !== prevWsTok;
+        resolve({
+          ok: true,
+          token: resp.token || "",
+          hasApproverToken: Boolean(resp.approver_token),
+          changed,
+        });
+      });
+    } catch (e) {
+      resolve({ ok: false, error: String((e && e.message) || e) });
+    }
+  });
+}
+
 // ── WebSocket lifecycle ─────────────────────────────────────────────────
 function connect() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
+  if (authBootPromise) {
+    return;
+  }
   clearTimeout(reconnectTimer);
+  if (!bridgeTokenLoaded) {
+    authBootPromise = loadStoredBridgeToken()
+      .then(async () => {
+        if (!activeWsToken() && !nativePairAttempted) {
+          nativePairAttempted = true;
+          await tryNativeHostToken();
+        }
+      })
+      .finally(() => {
+        authBootPromise = null;
+        connect();
+      });
+    return;
+  }
+  if (!activeWsToken()) {
+    authNeeded = true;
+    authHalted = true;
+    authErrorCode = authErrorCode || "missing_token";
+    broadcastStatus();
+    return;
+  }
+  let openedThisAttempt = false;
   try {
-    ws = new WebSocket(URL);
+    ws = new WebSocket(buildBridgeWsUrl(), buildBridgeWsSubprotocols());
   } catch (e) {
     log("WebSocket ctor failed", e);
     scheduleReconnect();
@@ -180,10 +364,26 @@ function connect() {
   }
 
   ws.onopen = () => {
+    openedThisAttempt = true;
     connected = true;
+    authNeeded = false;
+    authHalted = false;
+    authErrorCode = "";
+    nativeRetryAfter401 = false;
     reconnectDelay = RECONNECT_MIN;
     lastMessageAt = Date.now();
     log("connected to bridge");
+    try {
+      const extVer = chrome && chrome.runtime && typeof chrome.runtime.getManifest === "function"
+        ? chrome.runtime.getManifest().version
+        : "";
+      ws.send(JSON.stringify({
+        type: "client_hello",
+        client_type: "extension",
+        client_version: extVer,
+        profile_id: profileId || "default",
+      }));
+    } catch (_) {}
     startHeartbeat();
     broadcastStatus();
   };
@@ -200,8 +400,14 @@ function connect() {
   };
 
   ws.onclose = () => {
+    if (!openedThisAttempt && !activeWsToken()) {
+      authNeeded = true;
+    }
+    const neverOpened = !openedThisAttempt;
     connected = false;
+    canApprove = false;
     mcpAlive = false;
+    emergencyStopped = false;
     studioConnected = null;
     studioApp = null;
     studioProc = null;
@@ -210,10 +416,48 @@ function connect() {
     routingCache = null;
     gatewayUrl = null;
     bridgeVersion = null;
+    pendingApprovals.clear();
+    updateActionBadge();
     stopHeartbeat();
     failAllPending("bridge connection closed");
     broadcastStatus();
-    scheduleReconnect();
+    if (!neverOpened) {
+      authHalted = false;
+      scheduleReconnect();
+      return;
+    }
+    // A WebSocket handshake failure hides the HTTP status, so distinguish
+    // "bridge offline" from terminal 401/403 auth/origin rejection via HTTP.
+    probeAuthStatus().then(async (probe) => {
+      if (probe.status === 401) {
+        if (!nativeRetryAfter401) {
+          nativeRetryAfter401 = true;
+          const refreshed = await tryNativeHostToken();
+          if (refreshed.ok && refreshed.changed) {
+            reconnectDelay = RECONNECT_MIN;
+            connect();
+            return;
+          }
+        }
+        // Terminal auth rejection: halt blind reconnect storms until user or Native Messaging re-pairs.
+        authHalted = true;
+        authNeeded = true;
+        authErrorCode = probe.code || "invalid_token";
+        broadcastStatus();
+        return;
+      }
+      if (probe.status === 403) {
+        authHalted = true;
+        authNeeded = true;
+        authErrorCode = probe.code || "forbidden_origin";
+        broadcastStatus();
+        return;
+      }
+      authHalted = false;
+      authErrorCode = "";
+      broadcastStatus();
+      scheduleReconnect();
+    });
   };
 
   ws.onerror = () => {
@@ -222,8 +466,39 @@ function connect() {
   };
 }
 
+// Inspect HTTP response from the bridge port to detect terminal 401/403 errors cleanly.
+async function probeAuthStatus() {
+  if (typeof fetch !== "function") return { status: 0, code: "" };
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 1500) : null;
+  try {
+    const tok = activeWsToken();
+    const res = await fetch(`${BASE_WS_URL.replace(/^ws/i, "http")}/`, {
+      method: "GET",
+      credentials: "omit",
+      cache: "no-store",
+      headers: {
+        "X-Snapgent-Probe": "1",
+        ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+      },
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
+    const code = res.headers && typeof res.headers.get === "function"
+      ? String(res.headers.get("X-Snapgent-Auth-Error") || "").trim()
+      : "";
+    return { status: res.status, code };
+  } catch (_) {
+    return { status: 0, code: "" };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function scheduleReconnect() {
   clearTimeout(reconnectTimer);
+  if (authHalted) {
+    return;
+  }
   reconnectTimer = setTimeout(connect, reconnectDelay);
   reconnectDelay = Math.min(reconnectDelay * 1.7, RECONNECT_MAX);
 }
@@ -378,11 +653,68 @@ function handleBridgeMessage(msg) {
   if (msg.type === "connected") {
     bridgeVersion = typeof msg.bridge_version === "string" ? msg.bridge_version : null;
     mcpAlive = !!msg.mcp_alive;
+    emergencyStopped = !!msg.emergency_stopped;
+    if (typeof msg.can_approve === "boolean") canApprove = msg.can_approve;
+    if (Array.isArray(msg.pending_approvals)) {
+      pendingApprovals.clear();
+      for (const item of msg.pending_approvals) {
+        if (item && item.approval_id) pendingApprovals.set(item.approval_id, item);
+      }
+      updateActionBadge();
+    }
     if (Array.isArray(msg.tools)) toolsCache = msg.tools;
     if (Array.isArray(msg.servers)) serversCache = msg.servers;
     if (Array.isArray(msg.ai_providers)) aiProvidersCache = msg.ai_providers;
     if (msg.routing && typeof msg.routing === "object") routingCache = msg.routing;
     if (typeof msg.gateway_url === "string") gatewayUrl = msg.gateway_url;
+    broadcastStatus();
+    return;
+  }
+  if (msg.type === "client_hello_ack") {
+    if (typeof msg.can_approve === "boolean") canApprove = msg.can_approve;
+    if (Array.isArray(msg.pending_approvals)) {
+      pendingApprovals.clear();
+      for (const item of msg.pending_approvals) {
+        if (item && item.approval_id) pendingApprovals.set(item.approval_id, item);
+      }
+      updateActionBadge();
+    }
+    broadcastStatus();
+    return;
+  }
+  if (msg.type === "approval_request") {
+    if (msg.approval_id) {
+      pendingApprovals.set(msg.approval_id, {
+        approval_id: msg.approval_id,
+        server: msg.server || "mcp",
+        tool: msg.tool || "tool",
+        category: msg.category || "gated",
+        reason: msg.reason || "",
+        args_hash: msg.args_hash || "",
+        arguments_preview: msg.arguments_preview || "{}",
+        requester: msg.requester || "",
+        timeout_seconds: msg.timeout_seconds || 60,
+      });
+      updateActionBadge();
+      broadcastStatus();
+    }
+    return;
+  }
+  if (msg.type === "approval_resolved") {
+    if (msg.approval_id) {
+      pendingApprovals.delete(msg.approval_id);
+      updateActionBadge();
+      broadcastStatus();
+    }
+    return;
+  }
+  if (msg.type === "approval_decision_ack") {
+    resolvePending(msg.id, { ok: !!msg.ok, approval_id: msg.approval_id, approved: !!msg.approved, error: msg.error });
+    return;
+  }
+  if (msg.type === "emergency_stop_ack") {
+    emergencyStopped = !!msg.emergency_stopped;
+    resolvePending(msg.id, { ok: !!msg.ok, emergency_stopped: emergencyStopped });
     broadcastStatus();
     return;
   }
@@ -406,7 +738,14 @@ function handleBridgeMessage(msg) {
   if (msg.type === "tool_result") {
     resolvePending(msg.id, msg.ok
       ? { ok: true, text: msg.text, images: msg.images || [] }
-      : { ok: false, kind: msg.kind, error: msg.error });
+      : {
+          ok: false,
+          kind: msg.kind,
+          requires_approval: !!msg.requires_approval,
+          server: msg.server,
+          tool: msg.tool,
+          error: msg.error,
+        });
     return;
   }
   if (msg.type === "mcp_status") {
@@ -445,7 +784,7 @@ function handleBridgeMessage(msg) {
     broadcastStatus();
     return;
   }
-  if (msg.type === "chat_completion_result" || msg.type === "gateway_subagent_result" || msg.type === "insomnia_control_result") {
+  if (msg.type === "chat_completion_result" || msg.type === "gateway_subagent_result" || msg.type === "gateway_subagents_result" || msg.type === "insomnia_control_result") {
     resolvePending(msg.id, msg);
     return;
   }
@@ -620,9 +959,12 @@ async function fetchGatewayMetrics() {
   const ctrl = typeof AbortController === "function" ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
   try {
+    const gwTok = (bridgeToken || approverToken || "").trim();
+    const fetchHeaders = gwTok ? { Authorization: `Bearer ${gwTok}` } : undefined;
     const res = await fetch(metricsUrl, {
       method: "GET",
       credentials: "omit",
+      ...(fetchHeaders ? { headers: fetchHeaders } : {}),
       ...(ctrl ? { signal: ctrl.signal } : {}),
     });
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
@@ -635,15 +977,51 @@ async function fetchGatewayMetrics() {
   }
 }
 
-function statusObj() {
-  return { type: "zs-status", connected, mcpAlive, bridgeVersion, studio: studioConnected, studioApp, studioProc, tools: toolsCache.length, servers: serversCache, aiProviders: aiProvidersCache, routing: routingCache, gatewayUrl, activeSubagents: subagentSessions.size, subagents: listActiveSubagents(), browserCooldowns: listBrowserCooldowns() };
+function statusObj(forContentTab = false) {
+  return {
+    type: "zs-status",
+    connected,
+    canApprove,
+    mcpAlive,
+    bridgeVersion,
+    studio: studioConnected,
+    studioApp,
+    studioProc,
+    tools: toolsCache.length,
+    servers: serversCache,
+    aiProviders: aiProvidersCache,
+    routing: routingCache,
+    gatewayUrl,
+    activeSubagents: subagentSessions.size,
+    subagents: listActiveSubagents(),
+    browserCooldowns: listBrowserCooldowns(),
+    hasBridgeToken: Boolean(activeWsToken()),
+    authNeeded,
+    authHalted,
+    authErrorCode,
+    emergencyStopped,
+    pendingApprovalCount: pendingApprovals.size,
+    pendingApprovals: forContentTab ? [] : [...pendingApprovals.values()],
+  };
 }
 
 function broadcastStatus() {
-  chrome.runtime.sendMessage(statusObj()).catch(() => {});
-  chrome.tabs.query({ url: PROVIDER_URLS }, (tabs) => {
-    for (const t of tabs) chrome.tabs.sendMessage(t.id, statusObj()).catch(() => {});
-  });
+  try {
+    const p = chrome.runtime.sendMessage(statusObj(false));
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch (_) {}
+  const tabPayload = statusObj(true);
+  try {
+    chrome.tabs.query({ url: PROVIDER_URLS }, (tabs) => {
+      if ((chrome.runtime && chrome.runtime.lastError) || !Array.isArray(tabs)) return;
+      for (const t of tabs) {
+        try {
+          const tp = chrome.tabs.sendMessage(t.id, tabPayload);
+          if (tp && typeof tp.catch === "function") tp.catch(() => {});
+        } catch (_) {}
+      }
+    });
+  } catch (_) {}
 }
 
 // ── messages from content.js / popup.js ─────────────────────────────────
@@ -1240,6 +1618,42 @@ async function spawnSubagentBatch(msg, sender) {
     });
   }
 
+  const allGateway = connected && normalized.every((entry) => isGatewayApiProvider(entry.provider, entry.model));
+  if (allGateway && !msg.force_browser) {
+    const gwBatch = await send(
+      {
+        type: "gateway_subagents",
+        tasks: normalized.map((entry) => ({
+          task: entry.task,
+          provider: entry.provider,
+          model: entry.model,
+          target_server: entry.target_server,
+          allow_tools: entry.allow_tools,
+          timeout: Math.round(entry.timeout_ms / 1000),
+        })),
+        provider: defaultProvider,
+        model: msg.model,
+        target_server: msg.target_server || "vscode",
+        allow_tools: msg.allow_tools !== false,
+        timeout: defaultTimeout,
+      },
+      defaultTimeout + 15000
+    );
+    if (gwBatch && Array.isArray(gwBatch.results) && gwBatch.results.length === normalized.length) {
+      return {
+        ok: Boolean(gwBatch.ok),
+        succeeded: gwBatch.succeeded,
+        failed: gwBatch.failed,
+        results: gwBatch.results.map((r, idx) => ({
+          index: typeof r.index === "number" ? r.index : idx,
+          provider: r.provider || normalized[idx].provider,
+          ...r,
+        })),
+        via: "gateway",
+      };
+    }
+  }
+
   const results = await Promise.all(
     normalized.map((entry, index) =>
       spawnSubagentTab(entry, sender).then((r) => ({ index, provider: entry.provider, ...r }))
@@ -1334,8 +1748,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "status":
-        if (!connected) connect(); // self-heal after a worker wake-up
-        sendResponse(statusObj());
+        if (!connected && !authHalted) connect(); // self-heal after a worker wake-up
+        sendResponse(statusObj(Boolean(sender && sender.tab)));
         break;
       // Liveness probe for the content script. Without this case a
       // bg({type:"ping"}) falls through to `default:` and answers
@@ -1364,11 +1778,86 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "call_tool": {
-        const timeout = (msg.timeout || 120000) + 10000;
+        const timeout = (msg.timeout || 120000) + 70000;
         const r = await send(
-          { type: "call_tool", name: msg.name, arguments: msg.arguments, timeout: msg.timeout, server: msg.server },
+          {
+            type: "call_tool",
+            name: msg.name,
+            arguments: msg.arguments,
+            timeout: msg.timeout,
+            server: msg.server,
+          },
           timeout
         );
+        sendResponse(r);
+        break;
+      }
+      case "approval_decision": {
+        // Strictly reject approval decisions originating from untrusted web page tabs.
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Approval decisions must originate from the privileged extension popup or IDE Companion." });
+          break;
+        }
+        const r = await send({
+          type: "approval_decision",
+          approval_id: msg.approval_id,
+          args_hash: msg.args_hash,
+          approved: !!msg.approved,
+        }, FAST_TIMEOUT);
+        if (r && r.ok && msg.approval_id) {
+          pendingApprovals.delete(msg.approval_id);
+          updateActionBadge();
+          broadcastStatus();
+        }
+        sendResponse(r);
+        break;
+      }
+      case "set_bridge_token": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Token updates are restricted to the privileged extension popup." });
+          break;
+        }
+        saveBridgeToken(msg.token, "");
+        if (ws) {
+          try { ws.close(); } catch (_) {}
+          ws = null;
+        }
+        connected = false;
+        authHalted = false;
+        nativeRetryAfter401 = false;
+        reconnectDelay = RECONNECT_MIN;
+        connect();
+        sendResponse({ ok: true, hasBridgeToken: Boolean(activeWsToken()) });
+        break;
+      }
+      case "pair_native_token": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Native pairing is restricted to the privileged extension popup." });
+          break;
+        }
+        const paired = await tryNativeHostToken();
+        if (paired.ok) {
+          if (ws) {
+            try { ws.close(); } catch (_) {}
+            ws = null;
+          }
+          connected = false;
+          authHalted = false;
+          nativeRetryAfter401 = false;
+          reconnectDelay = RECONNECT_MIN;
+          connect();
+        }
+        sendResponse(paired);
+        break;
+      }
+      case "emergency_stop": {
+        const active = msg.active !== false;
+        if (!active && sender && sender.tab) {
+          sendResponse({ ok: false, error: "Clearing emergency stop is restricted to privileged UI." });
+          break;
+        }
+        if (active) cancelAllSubagents(msg.reason || "Emergency stop activated.");
+        const r = await send({ type: active ? "emergency_stop" : "clear_emergency_stop", active, reason: msg.reason || "" }, FAST_TIMEOUT);
         sendResponse(r);
         break;
       }
@@ -1450,14 +1939,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "reconnect":
+        authHalted = false;
+        authErrorCode = "";
+        nativeRetryAfter401 = false;
         reconnectDelay = RECONNECT_MIN;
-        connect();
+        if (!activeWsToken()) {
+          tryNativeHostToken().finally(() => connect());
+        } else {
+          connect();
+        }
         sendResponse({ ok: true });
         break;
       default:
         sendResponse({ ok: false, error: "unknown message" });
     }
-  })();
+  })().catch((err) => {
+    try {
+      sendResponse({ ok: false, error: String((err && err.message) || err) });
+    } catch (_) {}
+  });
   return true; // async sendResponse
 });
 

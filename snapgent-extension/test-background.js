@@ -74,10 +74,10 @@ const internals = new Function(
   "chrome",
   "WebSocket",
   "ZSGuard",
-  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, subagentSessions, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
+  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
 )(global.chrome, global.WebSocket, ZSGuard);
 
-const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, subagentSessions } = internals;
+const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions } = internals;
 
 (async () => {
   // ── 1. Nothing connected: the request never left ─────────────────────────
@@ -419,21 +419,71 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
     );
 
     let fetchedUrl = null;
-    global.fetch = async (url) => {
+    let fetchedOpts = null;
+    global.fetch = async (url, opts) => {
       fetchedUrl = url;
+      fetchedOpts = opts;
       return {
         ok: true,
         status: 200,
         json: async () => ({ total_requests: 7, total_rate_limits: 1, tool_cache_hits: 3, tool_cache_misses: 1 }),
       };
     };
+    saveBridgeToken("ext-pair-token-42", "ext-approver-99");
+    ok(
+      "buildBridgeWsUrl never puts credentials in WebSocket query string",
+      buildBridgeWsUrl() === "ws://127.0.0.1:17613"
+    );
+    const subprotos = buildBridgeWsSubprotocols();
+    ok(
+      "buildBridgeWsSubprotocols prefers approver token over Sec-WebSocket-Protocol",
+      Array.isArray(subprotos) && subprotos[0] === "snapgent.v1" && subprotos[1] === "snapgent-auth.ext-approver-99"
+    );
+    const b64Subprotos = buildBridgeWsSubprotocols("abc+123/=");
+    ok(
+      "buildBridgeWsSubprotocols encodes non-tchar tokens safely via snapgent-auth-b64",
+      Array.isArray(b64Subprotos) && b64Subprotos[1].startsWith("snapgent-auth-b64.")
+    );
+    // Out-of-DOM approval isolation: pending approvals are hidden from untrusted content tabs,
+    // and content tabs cannot submit approval_decision frames.
+    handleBridgeMessage({
+      type: "approval_request",
+      approval_id: "appr-test-1",
+      server: "vscode",
+      tool: "run_command",
+      category: "destructive_tool",
+      reason: "High impact",
+      args_hash: "deadbeef",
+      arguments_preview: '{"command":"echo hi"}',
+    });
+    ok(
+      "pending approvals appear in popup statusObj(false) and are stripped from content tab statusObj(true)",
+      statusObj(false).pendingApprovals.length === 1 && statusObj(true).pendingApprovals.length === 0
+    );
+    const tabApprovalAttempt = await new Promise((resolve) => {
+      handler({ type: "approval_decision", approval_id: "appr-test-1", approved: true }, { tab: { id: 99 } }, resolve);
+    });
+    ok(
+      "untrusted web tab cannot submit approval_decision messages",
+      tabApprovalAttempt && tabApprovalAttempt.ok === false
+    );
+    handleBridgeMessage({ type: "approval_resolved", approval_id: "appr-test-1", approved: false });
+    ok(
+      "approval_resolved dismisses pending approval cleanly",
+      pendingApprovals.size === 0
+    );
+    const mainJsSrc = fs.readFileSync(__dirname + "/core/main.js", "utf8");
+    ok("core/main.js no longer uses blocking window.confirm()", !/window\.confirm\s*\(/.test(mainJsSrc));
     internals.setGatewayUrl("http://127.0.0.1:17614/v1");
     const okMetrics = await fetchGatewayMetrics();
     global.fetch = origFetch;
     internals.setGatewayUrl(null);
+    saveBridgeToken("", "");
     ok(
-      "fetchGatewayMetrics resolves /metrics on localhost and returns parsed payload",
-      fetchedUrl === "http://127.0.0.1:17614/metrics" && okMetrics && okMetrics.ok === true && okMetrics.metrics && okMetrics.metrics.total_requests === 7
+      "fetchGatewayMetrics resolves /metrics on localhost with Bearer token and returns parsed payload",
+      fetchedUrl === "http://127.0.0.1:17614/metrics"
+        && fetchedOpts && fetchedOpts.headers && fetchedOpts.headers.Authorization === "Bearer ext-pair-token-42"
+        && okMetrics && okMetrics.ok === true && okMetrics.metrics && okMetrics.metrics.total_requests === 7
     );
 
     // Priority 4: zs-subagent-progress live relay to parentTabId.

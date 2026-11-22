@@ -183,15 +183,74 @@ function renderGatewayMetrics(metrics) {
   }
 }
 
+function sendBg(payload, cb) {
+  try {
+    chrome.runtime.sendMessage(payload, (res) => {
+      if (chrome.runtime && chrome.runtime.lastError) return;
+      if (typeof cb === "function") cb(res);
+    });
+  } catch (_) {}
+}
+
 function refreshMetrics(connected, gatewayUrl) {
   if (!connected || !gatewayUrl) {
     renderGatewayMetrics(null);
     return;
   }
-  chrome.runtime.sendMessage({ type: "get_gateway_metrics" }, (res) => {
+  sendBg({ type: "get_gateway_metrics" }, (res) => {
     if (res && res.ok && res.metrics) renderGatewayMetrics(res.metrics);
     else renderGatewayMetrics(null);
   });
+}
+
+function renderPendingApprovals(approvals) {
+  const card = document.getElementById("approvalsCard");
+  const countEl = document.getElementById("approvalsCount");
+  const listEl = document.getElementById("approvalsList");
+  if (!card || !listEl) return;
+  const items = Array.isArray(approvals) ? approvals : [];
+  card.hidden = items.length === 0;
+  if (countEl) countEl.textContent = String(items.length);
+  listEl.textContent = "";
+  for (const item of items) {
+    const box = document.createElement("div");
+    box.className = "approval-item";
+
+    const title = document.createElement("div");
+    title.className = "approval-title";
+    title.textContent = `${item.server || "mcp"}/${item.tool || "tool"} (${item.category || "gated"})`;
+
+    const reason = document.createElement("div");
+    reason.className = "approval-reason";
+    reason.textContent = item.reason || "High-impact action requires approval.";
+
+    const args = document.createElement("div");
+    args.className = "approval-args";
+    args.textContent = item.arguments_preview || "{}";
+
+    const actions = document.createElement("div");
+    actions.className = "approval-actions";
+
+    const approveBtn = document.createElement("button");
+    approveBtn.className = "approval-approve";
+    approveBtn.type = "button";
+    approveBtn.dataset.approvalAction = "approve";
+    approveBtn.dataset.approvalId = item.approval_id || "";
+    approveBtn.dataset.argsHash = item.args_hash || "";
+    approveBtn.textContent = "Approve";
+
+    const denyBtn = document.createElement("button");
+    denyBtn.className = "danger approval-deny";
+    denyBtn.type = "button";
+    denyBtn.dataset.approvalAction = "deny";
+    denyBtn.dataset.approvalId = item.approval_id || "";
+    denyBtn.dataset.argsHash = item.args_hash || "";
+    denyBtn.textContent = "Deny";
+
+    actions.append(approveBtn, denyBtn);
+    box.append(title, reason, args, actions);
+    listEl.appendChild(box);
+  }
 }
 
 function render(s) {
@@ -208,10 +267,39 @@ function render(s) {
   const dot = document.getElementById("dot");
   dot.className = "dot " + (!s.connected ? "bad" : ok ? "ok" : "warn");
   state.textContent = s.connected
-    ? (ok ? "Connected"
+    ? (s.emergencyStopped ? "Emergency Stopped"
+        : ok ? (s.canApprove ? "Connected (Approver)" : "Connected (Caller-only)")
         : studioOff ? "No Studio"
         : "Open Studio")
-    : "Bridge offline";
+    : (s.authErrorCode === "forbidden_origin"
+        ? "Reload Extension Required"
+        : (s.authNeeded || s.authHalted) ? "Pairing Required" : "Bridge offline");
+  const authCard = document.getElementById("authCard");
+  if (authCard && !authCard.dataset.manual) {
+    authCard.hidden = !(!s.connected && (!s.hasBridgeToken || s.authNeeded || s.authHalted));
+  }
+  const authMsg = document.getElementById("authMsg");
+  if (authMsg) {
+    if (s.connected) {
+      authMsg.textContent = "";
+      delete authMsg.dataset.userAction;
+    } else if (s.authErrorCode && !authMsg.dataset.userAction) {
+      if (s.authErrorCode === "forbidden_origin") {
+        authMsg.textContent = "Extension ID mismatch. Reload snapgentV3 in chrome://extensions to apply the pinned key.";
+      } else if (s.authErrorCode === "query_token_deprecated") {
+        authMsg.textContent = "Reload extension to use subprotocol auth.";
+      } else if (s.authHalted) {
+        authMsg.textContent = "Auto-reconnect paused after 401. Click Auto Pair or paste token.";
+      }
+    }
+  }
+  renderPendingApprovals(s.pendingApprovals || []);
+  const emStopBtn = document.getElementById("emergencyStop");
+  if (emStopBtn) {
+    emStopBtn.hidden = !s.connected;
+    emStopBtn.textContent = s.emergencyStopped ? "▶ Clear Emergency Stop" : "■ Emergency Stop";
+    emStopBtn.dataset.active = s.emergencyStopped ? "1" : "0";
+  }
   const ver = document.getElementById("ver");
   const extVer = chrome.runtime.getManifest().version;
   ver.textContent = !s.connected ? `ext v${extVer}`
@@ -248,7 +336,7 @@ function render(s) {
 }
 
 function refresh() {
-  chrome.runtime.sendMessage({ type: "status" }, (s) => {
+  sendBg({ type: "status" }, (s) => {
     if (!s) return;
     render(s);
     refreshMetrics(s.connected, s.gatewayUrl);
@@ -256,15 +344,32 @@ function refresh() {
 }
 
 document.getElementById("reconnect").addEventListener("click", () => {
-  chrome.runtime.sendMessage({ type: "reconnect" }, () => setTimeout(refresh, 600));
+  sendBg({ type: "reconnect" }, () => setTimeout(refresh, 600));
 });
 document.getElementById("restart").addEventListener("click", (e) => {
   e.target.textContent = "Restarting\u2026";
-  chrome.runtime.sendMessage({ type: "restart_mcp" }, () => {
+  sendBg({ type: "restart_mcp" }, () => {
     e.target.textContent = "\u27f3 Restart";
     setTimeout(refresh, 600);
   });
 });
+const approvalsListEl = document.getElementById("approvalsList");
+if (approvalsListEl) {
+  approvalsListEl.addEventListener("click", (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest("button[data-approval-action]") : null;
+    if (!btn) return;
+    const approvalId = btn.dataset.approvalId;
+    const argsHash = btn.dataset.argsHash || "";
+    const approved = btn.dataset.approvalAction === "approve";
+    if (!approvalId) return;
+    btn.disabled = true;
+    sendBg(
+      { type: "approval_decision", approval_id: approvalId, args_hash: argsHash, approved },
+      () => setTimeout(refresh, 150)
+    );
+  });
+}
+
 const subagentsListEl = document.getElementById("subagentsList");
 if (subagentsListEl) {
   subagentsListEl.addEventListener("click", (e) => {
@@ -274,10 +379,10 @@ if (subagentsListEl) {
     const action = btn.dataset.action;
     if (!subagentId) return;
     if (action === "focus") {
-      chrome.runtime.sendMessage({ type: "focus_subagent_tab", subagentId });
+      sendBg({ type: "focus_subagent_tab", subagentId });
     } else if (action === "cancel") {
       btn.disabled = true;
-      chrome.runtime.sendMessage({ type: "cancel_subagent", subagentId, reason: "Cancelled from popup." }, () => {
+      sendBg({ type: "cancel_subagent", subagentId, reason: "Cancelled from popup." }, () => {
         setTimeout(refresh, 200);
       });
     }
@@ -287,7 +392,7 @@ if (subagentsListEl) {
 const clearCooldownsBtn = document.getElementById("clearCooldowns");
 if (clearCooldownsBtn) {
   clearCooldownsBtn.addEventListener("click", () => {
-    chrome.runtime.sendMessage({ type: "clear_browser_cooldowns" }, () => {
+    sendBg({ type: "clear_browser_cooldowns" }, () => {
       setTimeout(refresh, 150);
     });
   });
@@ -297,19 +402,81 @@ const cancelSubagentsBtn = document.getElementById("cancelSubagents");
 if (cancelSubagentsBtn) {
   cancelSubagentsBtn.addEventListener("click", () => {
     cancelSubagentsBtn.textContent = "Cancelling\u2026";
-    chrome.runtime.sendMessage({ type: "cancel_all_subagents", reason: "Cancelled from popup." }, () => {
+    sendBg({ type: "cancel_all_subagents", reason: "Cancelled from popup." }, () => {
       setTimeout(refresh, 250);
     });
   });
 }
+const pairToggleBtn = document.getElementById("pairToggle");
+if (pairToggleBtn) {
+  pairToggleBtn.addEventListener("click", () => {
+    const card = document.getElementById("authCard");
+    if (!card) return;
+    card.dataset.manual = "1";
+    card.hidden = !card.hidden;
+  });
+}
+
+const saveTokenBtn = document.getElementById("saveTokenBtn");
+if (saveTokenBtn) {
+  saveTokenBtn.addEventListener("click", () => {
+    const input = document.getElementById("tokenInput");
+    const msgEl = document.getElementById("authMsg");
+    const token = input ? input.value.trim() : "";
+    if (!token) {
+      if (msgEl) msgEl.textContent = "Enter the token from ~/.snapgent/auth-token.";
+      return;
+    }
+    sendBg({ type: "set_bridge_token", token }, () => {
+      if (input) input.value = "";
+      if (msgEl) {
+        msgEl.dataset.userAction = "1";
+        msgEl.textContent = "Token saved; reconnecting…";
+      }
+      setTimeout(refresh, 500);
+    });
+  });
+}
+
+const pairNativeBtn = document.getElementById("pairNativeBtn");
+if (pairNativeBtn) {
+  pairNativeBtn.addEventListener("click", () => {
+    const msgEl = document.getElementById("authMsg");
+    sendBg({ type: "pair_native_token" }, (res) => {
+      if (msgEl) msgEl.dataset.userAction = "1";
+      if (res && res.ok) {
+        if (msgEl) msgEl.textContent = res.hasApproverToken ? "Paired as Approver UI via Native Messaging." : "Paired via Native Messaging host.";
+        setTimeout(refresh, 500);
+      } else if (msgEl) {
+        msgEl.textContent = (res && res.error) || "Native host not installed; run start.bat or paste token manually.";
+      }
+    });
+  });
+}
+
+const emStopBtn = document.getElementById("emergencyStop");
+if (emStopBtn) {
+  emStopBtn.addEventListener("click", () => {
+    const isStopped = emStopBtn.dataset.active === "1";
+    sendBg(
+      { type: "emergency_stop", active: !isStopped, reason: "Toggled from extension popup." },
+      () => setTimeout(refresh, 250)
+    );
+  });
+}
+
 document.getElementById("settings").addEventListener("click", () => {
   // Tries the in-page panel on an already-open supported AI tab first, so
   // opening it doesn't require a conversation to already be started there.
   chrome.tabs.query({}, (tabs) => {
+    if ((chrome.runtime && chrome.runtime.lastError) || !Array.isArray(tabs)) return;
     const active = tabs.find((t) => t.active && t.url && SUPPORTED_HOSTS.some((h) => t.url.includes(h)));
     const anySupported = active || tabs.find((t) => t.url && SUPPORTED_HOSTS.some((h) => t.url.includes(h)));
     if (anySupported) {
-      chrome.tabs.sendMessage(anySupported.id, { type: "zs-open-menu" });
+      try {
+        const p = chrome.tabs.sendMessage(anySupported.id, { type: "zs-open-menu" });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
       chrome.tabs.update(anySupported.id, { active: true });
     } else {
       chrome.tabs.create({ url: DEFAULT_AI_URL });

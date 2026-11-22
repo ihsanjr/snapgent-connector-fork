@@ -256,6 +256,28 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await server.stop()
 
+    def test_load_config_skips_disabled_mcp_servers(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cfg_path = Path(temp_dir) / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "vscode": {"command": "py", "args": ["vscode_mcp.py"], "enabled": True},
+                            "roblox": {"command": "StudioMCP.exe", "args": ["--stdio"], "enabled": False},
+                            "antigravity": {"command": "py", "args": ["antigravity_mcp.py"]},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manager = bridge.Bridge()
+            with patch.object(bridge, "CONFIG_PATH", cfg_path):
+                loaded = manager.load_config()
+            self.assertIn("vscode", loaded)
+            self.assertIn("antigravity", loaded)
+            self.assertNotIn("roblox", loaded)
+
     def test_duplicate_tool_names_are_server_qualified(self):
         first = bridge.MCPServer("roblox", {})
         second = bridge.MCPServer("effectcraft", {})

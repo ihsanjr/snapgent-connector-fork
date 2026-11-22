@@ -113,16 +113,33 @@ Prefer not to load an extension or run the bridge yourself? **Snapgent App** is 
 
 **Build from source**
 
-The source is in [`snapgent-app/`](snapgent-app). It carries its own copy of the extension code (`snapgent-app/extension`), separate from `snapgent-extension/`.
+The source is in [`snapgent-app/`](snapgent-app). It loads canonical extension scripts directly from `snapgent-extension/` in development and launches the canonical `bridge.py` / `bridge.exe` spine with an ephemeral per-launch auth token (`npm run predist` stages `snapgent-extension/` automatically for `electron-builder`).
 
 ```
 cd snapgent-app
 npm install
 npm start        # run in development
-npm run dist     # build the Windows installer into dist/
+npm run dist     # sync canonical extension assets & build the Windows installer into dist/
 ```
 
-`snapgent-app/bin/vscode_mcp.exe` is not stored in Git. Build it from `snapgent-app/mcp/vscode_mcp.py` with PyInstaller (see `vscode_mcp.spec`) and place it in `snapgent-app/bin/` before running `npm run dist`.
+Prebuilt Windows binaries (`bridge.exe`, `vscode_mcp.exe`) are built automatically via GitHub Actions Releases (`.github/workflows/release.yml`) rather than committed in Git. Place `bridge.exe` and `vscode_mcp.exe` in `snapgent-app/bin/` before running `npm run dist`.
+
+---
+
+## Localhost Security, Zero-Copy-Paste Pairing & Out-of-DOM Approvals
+
+Both the WebSocket bridge (`127.0.0.1:17613`) and the OpenAI-compatible HTTP gateway (`127.0.0.1:17614`) enforce loopback `Host` checks (blocking DNS rebinding), strict pinned-extension `Origin` checks (no wildcard CORS), and split bearer credentials:
+
+1. **Split Caller vs. Approver Tokens:**
+   - **Caller / Gateway Token (`~/.snapgent/auth-token`, `SNAPGENT_AUTH_TOKEN`):** Used by external OpenAI `:17614` clients and `snapgent_mcp.py`. Cannot resolve tool approvals.
+   - **Approver UI Token (`~/.snapgent/approver-token`, `SNAPGENT_APPROVER_TOKEN`):** Used exclusively by trusted first-party UIs (`snapgent-vscode` / Antigravity Companion, `snapgent-app`, and the pinned Chrome/Edge extension via Native Messaging).
+   - WebSocket connections pass tokens over `Sec-WebSocket-Protocol` (`snapgent.v1`), never `?token=` URL query strings. Rotate both credentials anytime with `python bridge.py --rotate-tokens`.
+2. **Zero-Copy-Paste Multi-Profile Extension Auto-Pairing:**
+   - `snapgent-extension/manifest.json` pins a deterministic RSA `"key"` (`hachhoppoapibmblfedbhgnmjoehcjih`) and requires `"nativeMessaging"`.
+   - `start.bat`, `Linux_Start.sh`, and `MacOS_Start.command` automatically run `--install-native-host` (supported directly inside compiled `bridge.exe` with no Python needed), so every Chrome/Edge/Brave profile pairs silently. If upgrading an unpacked extension from `< 3.10.0`, reload it once in `chrome://extensions`.
+3. **Server-Authoritative Out-of-DOM Approvals & Sensitive Path Guardrails:**
+   - High-impact tools (`run_command`, `delete_file`, `git_commit`, `write_binary_file`, non-read-only irreversible app tools), writes to execution-capable config paths (`.git/hooks/*`, `.vscode/*`, `package.json`, `.github/workflows/*`, `~/.snapgent/*`), and reads of secret files (`.env*`, SSH keys, `~/.snapgent/auth-token`) pause in a server-side `approval_id` queue bound to tool arguments.
+   - Approvals are prompted strictly outside the web chat DOM—inside Antigravity/VS Code Companion, Snapgent App, or the privileged extension popup—and dismissed across all other UIs the instant one resolves. Common secrets are redacted before leaving the bridge.
 
 ---
 

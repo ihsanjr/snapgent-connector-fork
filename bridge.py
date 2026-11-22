@@ -2,17 +2,21 @@
 """Cross-platform local WebSocket bridge for Snapgent MCP servers."""
 
 import asyncio
+import inspect
 import json
 import logging
 import os
 import re
+import secrets
 import signal
 import socket
 import subprocess
 import sys
 import time
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 try:
     import websockets
@@ -20,6 +24,24 @@ except ImportError:
     websockets = None
 
 from ai_gateway import AIGateway, start_http_gateway
+from native_host import install_native_host, run_native_host_loop
+from snapgent_security import (
+    DEFAULT_APPROVER_TOKEN_PATH,
+    DEFAULT_TOKEN_PATH,
+    PINNED_EXTENSION_ID,
+    WS_SUBPROTOCOL,
+    classify_tool_action,
+    compute_args_hash,
+    ensure_approver_token,
+    ensure_auth_token,
+    extract_token_with_source,
+    is_allowed_host,
+    is_allowed_origin,
+    load_security_config,
+    redact_secrets,
+    rotate_tokens,
+    verify_ws_credential,
+)
 
 
 if getattr(sys, "frozen", False):
@@ -33,10 +55,12 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("ZS_BRIDGE_PORT", "17613"))
 HTTP_PORT = int(os.environ.get("ZS_GATEWAY_PORT", str(PORT + 1)))
 MCP_PROTOCOL_VERSION = "2024-11-05"
-BRIDGE_VERSION = "3.9.7"
+BRIDGE_VERSION = "3.10.0"
 MAX_LOG_CHARS = 1000
 MAX_CONCURRENT_REQUESTS = 32
 BIG_PAYLOAD_THREAD_BYTES = 256 * 1024
+REJECT_LOG_WINDOW_S = 300.0
+_QUIET_STDOUT = False
 
 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
@@ -49,7 +73,8 @@ logging.basicConfig(
 
 def log(message: str) -> None:
     logging.info(message)
-    print(message, flush=True)
+    if not _QUIET_STDOUT:
+        print(message, flush=True)
 
 
 def _json_line(value: Any) -> str:
@@ -305,19 +330,488 @@ class MCPServer:
 
 
 class Bridge:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        auth_token: Optional[str] = None,
+        token_path: Optional[Path] = None,
+        approver_token: Optional[str] = None,
+        approver_token_path: Optional[Path] = None,
+    ) -> None:
         self.servers: Dict[str, MCPServer] = {}
         self.clients = set()
+        self._client_meta: Dict[Any, Dict[str, Any]] = {}
         self._client_lock = asyncio.Lock()
         self._catalog: List[Dict[str, Any]] = []
         self._last_studio: Optional[bool] = None
         self._browser_pending: Dict[str, asyncio.Future] = {}
         self._browser_pending_clients: Dict[str, Any] = {}
-        self._insomnia_cmd = Path(os.environ.get("INSOMNIA_WIN_CMD", r"C:\Users\ENKIU\Documents\Insomnia-Windows\insomnia.cmd"))
+        self._pending_approvals: Dict[str, Dict[str, Any]] = {}
+        self._insomnia_cmd = Path(
+            os.environ.get(
+                "INSOMNIA_WIN_CMD",
+                str(Path.home() / "Documents" / "Insomnia-Windows" / "insomnia.cmd"),
+            )
+        )
         self._insomnia_auto_enabled = True
         self._insomnia_active_refs = 0
         self._insomnia_lock = asyncio.Lock()
-        self.gateway = AIGateway(CONFIG_PATH, logger=log, browser_executor=self.execute_browser_chat)
+        self.token_path = token_path or DEFAULT_TOKEN_PATH
+        if approver_token_path is not None:
+            self.approver_token_path = approver_token_path
+        elif token_path is not None:
+            self.approver_token_path = Path(token_path).with_name("approver-token")
+        else:
+            self.approver_token_path = DEFAULT_APPROVER_TOKEN_PATH
+        self.auth_token = ensure_auth_token(token_path=self.token_path, explicit_token=auth_token)
+        self.approver_token = ensure_approver_token(
+            token_path=self.approver_token_path,
+            explicit_token=approver_token,
+            caller_token=self.auth_token,
+        )
+        # key -> [window_start_monotonic, muted_count]; see _log_ws_rejection.
+        self._reject_log: Dict[str, List[float]] = {}
+        self.security = load_security_config(CONFIG_PATH)
+        self.emergency_stopped = False
+        self.gateway = AIGateway(
+            CONFIG_PATH,
+            logger=log,
+            browser_executor=self.execute_browser_chat,
+            approval_requester=self.request_tool_approval,
+        )
+
+    def _reject_ws_http(
+        self,
+        connection: Any,
+        status: HTTPStatus,
+        message: str,
+        is_modern: bool,
+        auth_error: Optional[str] = None,
+        cors_origin: Optional[str] = None,
+    ) -> Any:
+        body = (message + "\n").encode("utf-8")
+        extra: List[Tuple[str, str]] = []
+        if auth_error:
+            extra.append(("X-Snapgent-Auth-Error", auth_error))
+        if cors_origin:
+            extra.append(("Access-Control-Allow-Origin", cors_origin))
+            extra.append(("Vary", "Origin"))
+            extra.append(("Access-Control-Expose-Headers", "X-Snapgent-Auth-Error"))
+        if is_modern and hasattr(connection, "respond"):
+            resp = connection.respond(status, message + "\n")
+            for k, v in extra:
+                resp.headers[k] = v
+            return resp
+        return (status, [("Content-Type", "text/plain; charset=utf-8"), *extra], body)
+
+    def select_subprotocol(self, _connection: Any, client_subprotocols: Any) -> Optional[str]:
+        """Accept `snapgent.v1` and never echo back secret `snapgent-auth.*` subprotocols."""
+        if client_subprotocols and WS_SUBPROTOCOL in client_subprotocols:
+            return WS_SUBPROTOCOL
+        return None
+
+    def _log_ws_rejection(self, reason: str, origin: str, user_agent: str) -> None:
+        """Log a rejected upgrade once per client per window.
+
+        Unpaired clients retry every few seconds, so logging every attempt buries
+        the log. The first rejection names the client (Origin / User-Agent) so the
+        user can tell which copy needs pairing; repeats are counted and reported
+        when the window rolls over.
+        """
+        if origin.startswith("chrome-extension://"):
+            ext_id = origin[len("chrome-extension://") :].strip("/")
+            hint = (
+                "reload unpacked extension to enable Native Messaging"
+                if ext_id == PINNED_EXTENSION_ID
+                else f"unpinned extension ID {ext_id} (reload updated extension so ID matches {PINNED_EXTENSION_ID})"
+            )
+            client = f"browser extension {ext_id} ({hint})"
+        elif origin:
+            client = f"origin {origin}"
+        else:
+            client = f"local client ua={user_agent[:60] or 'none'} (legacy IDE extension? upgrade to latest snapgent-companion VSIX)"
+        key = f"{reason}|{client}"
+        now = time.monotonic()
+        entry = self._reject_log.get(key)
+        if entry is not None and now - entry[0] < REJECT_LOG_WINDOW_S:
+            entry[1] += 1
+            return
+        muted = int(entry[1]) if entry else 0
+        if len(self._reject_log) > 256:
+            self._reject_log.clear()
+        self._reject_log[key] = [now, 0]
+        note = f", {muted} repeats muted" if muted else ""
+        log(f"[security] {reason} from {client}{note}; muting repeats for {int(REJECT_LOG_WINDOW_S)}s")
+
+    def process_request(self, arg1: Any, arg2: Any) -> Any:
+        """Enforce loopback Host, strict Origin, and split token auth before WS upgrade.
+
+        Compatible with both websockets >= 13/14 `(connection, request)` and legacy
+        `(path, request_headers)` signatures.
+        """
+        self.security = load_security_config(CONFIG_PATH)
+        is_modern = hasattr(arg2, "headers") and hasattr(arg2, "path")
+        if is_modern:
+            connection = arg1
+            raw_path = str(arg2.path or "/")
+            headers = dict(arg2.headers.items())
+        else:
+            connection = None
+            raw_path = str(arg1 or "/")
+            headers = dict(arg2.items()) if hasattr(arg2, "items") else {}
+
+        norm_headers = {str(k).lower(): str(v) for k, v in headers.items()}
+        host_hdr = norm_headers.get("host", "").strip()
+        if not is_allowed_host(host_hdr, allow_empty=False):
+            self._log_ws_rejection(
+                f"rejected WebSocket upgrade with non-loopback Host {host_hdr!r}",
+                norm_headers.get("origin", "").strip(),
+                norm_headers.get("user-agent", ""),
+            )
+            return self._reject_ws_http(
+                connection,
+                HTTPStatus.FORBIDDEN,
+                "Forbidden Host (loopback only)",
+                is_modern,
+                auth_error="forbidden_host",
+            )
+
+        origin = norm_headers.get("origin", "").strip()
+        if not is_allowed_origin(
+            origin,
+            allowed_origins=self.security.get("allowedOrigins"),
+            allowed_extension_ids=self.security.get("allowedExtensionIds"),
+            allow_empty=True,
+        ):
+            self._log_ws_rejection("rejected WebSocket upgrade from forbidden Origin", origin, norm_headers.get("user-agent", ""))
+            return self._reject_ws_http(
+                connection,
+                HTTPStatus.FORBIDDEN,
+                "Forbidden Origin",
+                is_modern,
+                auth_error="forbidden_origin",
+            )
+
+        cors_origin = origin if origin else None
+        if self.security.get("requireAuth", True):
+            query = urlsplit(raw_path).query
+            allow_query = bool(self.security.get("allowQueryToken", False))
+            candidate, source = extract_token_with_source(norm_headers, query, allow_query=allow_query)
+            if source == "query_disallowed":
+                self._log_ws_rejection(
+                    "rejected WebSocket upgrade using deprecated ?token= URL",
+                    origin,
+                    norm_headers.get("user-agent", ""),
+                )
+                return self._reject_ws_http(
+                    connection,
+                    HTTPStatus.UNAUTHORIZED,
+                    "Unauthorized: ?token= query string is disabled; use Sec-WebSocket-Protocol or Authorization header",
+                    is_modern,
+                    auth_error="query_token_deprecated",
+                    cors_origin=cors_origin,
+                )
+            role, ok = verify_ws_credential(candidate, self.auth_token, self.approver_token)
+            if not ok:
+                err_code = "invalid_token" if candidate else "missing_token"
+                is_http_probe = (
+                    norm_headers.get("upgrade", "").lower() != "websocket"
+                    and norm_headers.get("x-snapgent-probe") == "1"
+                )
+                if not is_http_probe:
+                    self._log_ws_rejection(
+                        "rejected unauthenticated WebSocket upgrade"
+                        + (" (wrong token)" if candidate else " (no token)"),
+                        origin,
+                        norm_headers.get("user-agent", ""),
+                    )
+                return self._reject_ws_http(
+                    connection,
+                    HTTPStatus.UNAUTHORIZED,
+                    "Unauthorized: provide a valid Snapgent token via Native Messaging or Sec-WebSocket-Protocol",
+                    is_modern,
+                    auth_error=err_code,
+                    cors_origin=cors_origin,
+                )
+            if connection is not None:
+                connection._snapgent_role = role
+                connection._snapgent_can_approve = role == "approver"
+                connection._snapgent_origin = origin
+        elif connection is not None:
+            connection._snapgent_role = "caller"
+            connection._snapgent_can_approve = False
+            connection._snapgent_origin = origin
+        return None
+
+    async def set_emergency_stop(self, active: bool, reason: str = "") -> None:
+        self.emergency_stopped = bool(active)
+        if self.emergency_stopped:
+            log(f"[security] emergency stop activated: {reason or 'manual'}")
+            await self.broadcast({"type": "cancel_subagents", "reason": reason or "Emergency stop activated."})
+            # Also cancel any pending tool approvals immediately.
+            for approval_id in list(self._pending_approvals):
+                await self._cancel_pending_approval(approval_id, reason="emergency_stop")
+        else:
+            log("[security] emergency stop cleared")
+        await self.broadcast(self._connected_message())
+
+    async def _broadcast_approvers(self, message: Dict[str, Any]) -> None:
+        async with self._client_lock:
+            targets = [
+                ws
+                for ws in self.clients
+                if self._client_meta.get(ws, {}).get("can_approve")
+            ]
+        if not targets:
+            return
+        await asyncio.gather(
+            *(self._send_client(ws, message) for ws in targets),
+            return_exceptions=True,
+        )
+
+    def _get_prioritized_approvers(self) -> List[Tuple[Any, Dict[str, Any]]]:
+        """Return connected approver UIs ordered by priority (IDE/App first, then active extension)."""
+        priority_map = {"vscode": 0, "antigravity": 0, "snapgent-app": 1, "extension": 2}
+        items = [
+            (ws, meta)
+            for ws, meta in self._client_meta.items()
+            if ws in self.clients and meta.get("can_approve")
+        ]
+        items.sort(
+            key=lambda pair: (
+                priority_map.get(str(pair[1].get("client_type") or ""), 3),
+                0 if pair[1].get("focused") else 1,
+                -float(pair[1].get("last_active_at") or 0.0),
+            )
+        )
+        return items
+
+    def _serialize_pending_approvals(self) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        now = time.monotonic()
+        for entry in self._pending_approvals.values():
+            rem = max(0, int(entry["deadline"] - now))
+            out.append(
+                {
+                    "approval_id": entry["approval_id"],
+                    "server": entry["server_id"],
+                    "tool": entry["tool_name"],
+                    "category": entry["category"],
+                    "reason": entry["reason"],
+                    "args_hash": entry["args_hash"],
+                    "arguments_preview": entry["arguments_preview"],
+                    "requester": entry["requester"],
+                    "remaining_seconds": rem,
+                }
+            )
+        return out
+
+    async def _cancel_pending_approval(self, approval_id: str, reason: str = "cancelled") -> None:
+        entry = self._pending_approvals.pop(approval_id, None)
+        if not entry:
+            return
+        fut = entry.get("future")
+        if fut and not fut.done():
+            fut.set_result({"approved": False, "kind": f"approval_{reason}", "resolved_by": "bridge", "reason": reason})
+        await self._broadcast_approvers(
+            {
+                "type": "approval_resolved",
+                "approval_id": approval_id,
+                "approved": False,
+                "reason": reason,
+                "resolved_by": "bridge",
+            }
+        )
+
+    async def _cancel_approvals_for_ws(self, websocket: Any) -> None:
+        ids = [
+            aid
+            for aid, entry in list(self._pending_approvals.items())
+            if entry.get("requester_ws") is websocket
+        ]
+        for aid in ids:
+            await self._cancel_pending_approval(aid, reason="caller_disconnected")
+
+    async def request_tool_approval(
+        self,
+        server_id: str,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        category: str,
+        reason: str,
+        requester_label: str = "",
+        requester_ws: Any = None,
+        timeout_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Hold a gated tool call in a server-authoritative queue until an authenticated UI decides."""
+        approvers = self._get_prioritized_approvers()
+        if not approvers:
+            log(f"[security] blocked gated tool '{server_id}/{tool_name}' ({category}): no approver UI connected")
+            return {
+                "approved": False,
+                "kind": "no_approver_ui",
+                "error": (
+                    f"{reason} No authenticated approval UI (Antigravity/VS Code Companion, Snapgent App, "
+                    "or Native Messaging-paired extension popup) is currently connected."
+                ),
+            }
+
+        approval_id = secrets.token_urlsafe(18)
+        args_hash = compute_args_hash(arguments)
+        raw_preview = json.dumps(arguments or {}, ensure_ascii=False, sort_keys=True)
+        if self.security.get("redactOutboundSecrets", True):
+            raw_preview = redact_secrets(raw_preview)
+        arguments_preview = raw_preview[:500]
+        wait_timeout = float(
+            timeout_s if timeout_s is not None else self.security.get("approvalTimeoutSeconds", 60)
+        )
+        wait_timeout = max(1.0, min(wait_timeout, 300.0))
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        primary_client_id = approvers[0][1]["client_id"]
+        entry = {
+            "approval_id": approval_id,
+            "server_id": server_id,
+            "tool_name": tool_name,
+            "category": category,
+            "reason": reason,
+            "args_hash": args_hash,
+            "arguments_preview": arguments_preview,
+            "requester": requester_label or "local",
+            "requester_ws": requester_ws,
+            "future": fut,
+            "deadline": time.monotonic() + wait_timeout,
+        }
+        self._pending_approvals[approval_id] = entry
+
+        log(
+            f"[security] awaiting out-of-DOM approval {approval_id[:8]} for "
+            f"{server_id}/{tool_name} ({category}, primary={primary_client_id})"
+        )
+        await self._broadcast_approvers(
+            {
+                "type": "approval_request",
+                "approval_id": approval_id,
+                "server": server_id,
+                "tool": tool_name,
+                "category": category,
+                "reason": reason,
+                "args_hash": args_hash,
+                "arguments_preview": arguments_preview,
+                "requester": entry["requester"],
+                "timeout_seconds": int(wait_timeout),
+                "primary_client_id": primary_client_id,
+            }
+        )
+
+        try:
+            res = await asyncio.wait_for(fut, timeout=wait_timeout)
+        except asyncio.TimeoutError:
+            await self._cancel_pending_approval(approval_id, reason="timeout")
+            log(f"[security] approval {approval_id[:8]} timed out for {server_id}/{tool_name}")
+            return {
+                "approved": False,
+                "kind": "approval_timeout",
+                "error": f"Approval request for '{server_id}/{tool_name}' timed out after {int(wait_timeout)}s.",
+            }
+        except asyncio.CancelledError:
+            await self._cancel_pending_approval(approval_id, reason="cancelled")
+            raise
+
+        if res.get("approved"):
+            log(f"[security] approval {approval_id[:8]} GRANTED by {res.get('resolved_by')} for {server_id}/{tool_name}")
+            return {"approved": True, "kind": "approved", "resolved_by": res.get("resolved_by", "")}
+
+        kind = str(res.get("kind") or "approval_denied")
+        log(f"[security] approval {approval_id[:8]} DENIED ({kind}) for {server_id}/{tool_name}")
+        return {
+            "approved": False,
+            "kind": kind,
+            "error": (
+                f"User declined approval for '{server_id}/{tool_name}' ({reason}). "
+                "Do NOT repeat this call without asking the user first."
+            ),
+        }
+
+    async def resolve_tool_approval(self, websocket: Any, request: Dict[str, Any]) -> None:
+        request_id = request.get("id")
+        meta = self._client_meta.get(websocket, {})
+        if not meta.get("can_approve"):
+            log(
+                f"[security] rejected approval_decision from non-approver client "
+                f"{meta.get('client_id', 'unknown')} (role={meta.get('role')})"
+            )
+            await self._send_client(
+                websocket,
+                {
+                    "type": "approval_decision_ack",
+                    "id": request_id,
+                    "ok": False,
+                    "error": "Client is not authorized to resolve approvals (approver token required).",
+                },
+            )
+            return
+
+        approval_id = str(request.get("approval_id") or "").strip()
+        entry = self._pending_approvals.get(approval_id)
+        if not entry:
+            await self._send_client(
+                websocket,
+                {
+                    "type": "approval_decision_ack",
+                    "id": request_id,
+                    "ok": False,
+                    "approval_id": approval_id,
+                    "error": "Approval request not found, expired, or already resolved.",
+                },
+            )
+            return
+
+        provided_hash = request.get("args_hash")
+        if provided_hash is not None and str(provided_hash).strip() != entry["args_hash"]:
+            await self._send_client(
+                websocket,
+                {
+                    "type": "approval_decision_ack",
+                    "id": request_id,
+                    "ok": False,
+                    "approval_id": approval_id,
+                    "error": "Approval args_hash mismatch.",
+                },
+            )
+            return
+
+        self._pending_approvals.pop(approval_id, None)
+        approved = bool(request.get("approved", False))
+        resolver_id = str(meta.get("client_id") or "ui")
+        fut = entry.get("future")
+        if fut and not fut.done():
+            fut.set_result(
+                {
+                    "approved": approved,
+                    "kind": "approved" if approved else "approval_denied",
+                    "resolved_by": resolver_id,
+                }
+            )
+        await self._broadcast_approvers(
+            {
+                "type": "approval_resolved",
+                "approval_id": approval_id,
+                "approved": approved,
+                "resolved_by": resolver_id,
+                "client_type": meta.get("client_type", "unknown"),
+            }
+        )
+        await self._send_client(
+            websocket,
+            {
+                "type": "approval_decision_ack",
+                "id": request_id,
+                "ok": True,
+                "approval_id": approval_id,
+                "approved": approved,
+            },
+        )
 
     def load_config(self) -> Dict[str, Dict[str, Any]]:
         if not CONFIG_PATH.exists():
@@ -334,10 +828,12 @@ class Bridge:
             for server_id, value in servers.items()
             if isinstance(server_id, str)
             and isinstance(value, dict)
+            and value.get("enabled", True) is not False
             and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", server_id)
         }
 
     async def start_servers(self) -> None:
+        self.security = load_security_config(CONFIG_PATH)
         self.gateway.config_path = CONFIG_PATH
         self.gateway.reload()
         config = self.load_config()
@@ -402,8 +898,10 @@ class Bridge:
         total = len(self._catalog)
         log(f"ready {total} tools available ({len(self.servers)} MCP server(s))")
 
-    def _connected_message(self) -> Dict[str, Any]:
-        return {
+    def _connected_message(self, websocket: Any = None) -> Dict[str, Any]:
+        meta = self._client_meta.get(websocket, {}) if websocket is not None else {}
+        can_approve = bool(meta.get("can_approve", False))
+        payload: Dict[str, Any] = {
             "type": "connected",
             "bridge_version": BRIDGE_VERSION,
             "mcp_alive": any(server.alive for server in self.servers.values()),
@@ -412,7 +910,17 @@ class Bridge:
             "ai_providers": self.gateway.list_providers(),
             "routing": self.gateway.routing,
             "gateway_url": f"http://{HOST}:{HTTP_PORT}/v1",
+            "emergency_stopped": self.emergency_stopped,
+            "auth_required": bool(self.security.get("requireAuth", True)),
+            "pinned_extension_id": PINNED_EXTENSION_ID,
         }
+        if websocket is not None:
+            payload["role"] = meta.get("role", "caller")
+            payload["can_approve"] = can_approve
+            payload["client_id"] = meta.get("client_id", "")
+            if can_approve:
+                payload["pending_approvals"] = self._serialize_pending_approvals()
+        return payload
 
     async def broadcast(self, message: Dict[str, Any]) -> None:
         async with self._client_lock:
@@ -440,16 +948,35 @@ class Bridge:
             log(f"send to client failed: {type(error).__name__}: {str(error)[:200]}")
 
     async def handle_client(self, websocket: Any, _path: Optional[str] = None) -> None:
+        role = str(getattr(websocket, "_snapgent_role", "caller"))
+        can_approve = bool(getattr(websocket, "_snapgent_can_approve", False))
+        origin = str(getattr(websocket, "_snapgent_origin", "") or "")
+        inferred_type = "extension" if origin.startswith(("chrome-extension://", "edge-extension://", "moz-extension://")) else "unknown"
+        now = time.monotonic()
+        meta = {
+            "client_id": f"{inferred_type}-{secrets.token_hex(4)}",
+            "role": role,
+            "can_approve": can_approve,
+            "client_type": inferred_type,
+            "client_version": "",
+            "profile_id": "",
+            "focused": False,
+            "origin": origin,
+            "connected_at": now,
+            "last_active_at": now,
+        }
         async with self._client_lock:
             self.clients.add(websocket)
-        log("extension connected")
-        await self._send_client(websocket, self._connected_message())
+            self._client_meta[websocket] = meta
+        log(f"client connected ({meta['client_id']}, role={role}, can_approve={can_approve})")
+        await self._send_client(websocket, self._connected_message(websocket))
         pending: set = set()
         limiter = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
         async def _run(request: Dict[str, Any]) -> None:
             async with limiter:
                 try:
+                    meta["last_active_at"] = time.monotonic()
                     await self._handle_request(websocket, request)
                 except asyncio.CancelledError:
                     raise
@@ -483,25 +1010,54 @@ class Bridge:
                 pending.add(task)
                 task.add_done_callback(pending.discard)
         finally:
+            await self._cancel_approvals_for_ws(websocket)
             for task in list(pending):
                 task.cancel()
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
             async with self._client_lock:
                 self.clients.discard(websocket)
+                self._client_meta.pop(websocket, None)
             for req_id, req_client in list(self._browser_pending_clients.items()):
                 if req_client is websocket:
                     self._browser_pending_clients.pop(req_id, None)
                     fut = self._browser_pending.pop(req_id, None)
                     if fut and not fut.done():
                         fut.set_result({"ok": False, "error": "Snapgent browser extension disconnected before replying."})
-            log("extension disconnected")
+            log(f"client disconnected ({meta['client_id']})")
 
     async def _handle_request(self, websocket: Any, request: Dict[str, Any]) -> None:
         request_id = request.get("id")
         kind = request.get("type")
         if kind == "ping":
             await self._send_client(websocket, {"type": "pong", "id": request_id})
+        elif kind == "client_hello":
+            meta = self._client_meta.get(websocket)
+            if meta is not None:
+                ctype = str(request.get("client_type") or "").strip().lower()
+                if ctype in ("extension", "vscode", "antigravity", "snapgent-app"):
+                    meta["client_type"] = ctype
+                if isinstance(request.get("client_version"), str):
+                    meta["client_version"] = request["client_version"].strip()[:40]
+                if isinstance(request.get("profile_id"), str):
+                    meta["profile_id"] = request["profile_id"].strip()[:64]
+                if "focused" in request:
+                    meta["focused"] = bool(request.get("focused"))
+                meta["last_active_at"] = time.monotonic()
+            await self._send_client(
+                websocket,
+                {
+                    "type": "client_hello_ack",
+                    "id": request_id,
+                    "ok": True,
+                    "role": (meta or {}).get("role", "caller"),
+                    "can_approve": bool((meta or {}).get("can_approve", False)),
+                    "client_id": (meta or {}).get("client_id", ""),
+                    "pending_approvals": self._serialize_pending_approvals() if (meta or {}).get("can_approve") else [],
+                },
+            )
+        elif kind == "approval_decision":
+            await self.resolve_tool_approval(websocket, request)
         elif kind == "studio_status":
             studio, studio_app, studio_proc = await self._studio_status()
             await self._send_client(
@@ -551,6 +1107,56 @@ class Bridge:
                 "id": request_id,
                 "ok": True,
             })
+        elif kind == "emergency_stop":
+            active = bool(request.get("active", True))
+            meta = self._client_meta.get(websocket, {})
+            if not active and self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {
+                        "type": "emergency_stop_ack",
+                        "id": request_id,
+                        "ok": False,
+                        "emergency_stopped": self.emergency_stopped,
+                        "error": "Clearing emergency stop requires an authenticated approver UI.",
+                    },
+                )
+                return
+            reason = str(request.get("reason") or "Emergency stop triggered.")
+            await self.set_emergency_stop(active, reason)
+            await self._send_client(
+                websocket,
+                {
+                    "type": "emergency_stop_ack",
+                    "id": request_id,
+                    "ok": True,
+                    "emergency_stopped": self.emergency_stopped,
+                },
+            )
+        elif kind == "clear_emergency_stop":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {
+                        "type": "emergency_stop_ack",
+                        "id": request_id,
+                        "ok": False,
+                        "emergency_stopped": self.emergency_stopped,
+                        "error": "Clearing emergency stop requires an authenticated approver UI.",
+                    },
+                )
+                return
+            await self.set_emergency_stop(False, "")
+            await self._send_client(
+                websocket,
+                {
+                    "type": "emergency_stop_ack",
+                    "id": request_id,
+                    "ok": True,
+                    "emergency_stopped": self.emergency_stopped,
+                },
+            )
         elif kind == "run_terminal":
             command_text = str(request.get("command") or "").strip()
             if command_text:
@@ -656,11 +1262,40 @@ class Bridge:
                     model=request.get("model"),
                     allow_tools=request.get("allow_tools", True) is not False,
                     timeout=timeout_s,
+                    approved_destructive=False,
+                    check_stopped=lambda: self.emergency_stopped,
                 )
             finally:
                 if acquired:
                     await self._insomnia_release()
             await self._send_client(websocket, {"type": "gateway_subagent_result", "id": request_id, **res})
+        elif kind == "gateway_subagents":
+            tasks = request.get("tasks")
+            if not isinstance(tasks, list) or not tasks:
+                await self._send_client(
+                    websocket,
+                    {"type": "gateway_subagents_result", "id": request_id, "ok": False, "error": "tasks array is required.", "results": []},
+                )
+                return
+            timeout_s = max(15.0, min(float(request.get("timeout", 180000)) / 1000.0, 600.0))
+            keep_awake = bool(request.get("keep_awake", True))
+            acquired = await self._insomnia_acquire(int(timeout_s) + 30) if keep_awake else False
+            try:
+                res = await self.gateway.run_subagent_batch(
+                    tasks=tasks,
+                    target_server=str(request.get("target_server") or "vscode"),
+                    mcp_servers=self.servers,
+                    provider=request.get("provider"),
+                    model=request.get("model"),
+                    allow_tools=request.get("allow_tools", True) is not False,
+                    timeout=timeout_s,
+                    approved_destructive=False,
+                    check_stopped=lambda: self.emergency_stopped,
+                )
+            finally:
+                if acquired:
+                    await self._insomnia_release()
+            await self._send_client(websocket, {"type": "gateway_subagents_result", "id": request_id, **res})
         elif kind == "insomnia_control":
             action = str(request.get("action") or "status").strip().lower()
             seconds = int(request.get("seconds") or 600)
@@ -742,7 +1377,7 @@ class Bridge:
             if self._insomnia_active_refs == 1:
                 res = await self._run_insomnia_cmd("start", seconds)
                 if not res.get("ok"):
-                    log.debug("Insomnia auto-start skipped/failed: %s", res.get("error"))
+                    log(f"[insomnia] auto-start skipped/failed: {res.get('error')}")
             return True
 
     async def _insomnia_release(self) -> None:
@@ -754,7 +1389,7 @@ class Bridge:
             if self._insomnia_active_refs == 0:
                 res = await self._run_insomnia_cmd("end")
                 if not res.get("ok"):
-                    log.debug("Insomnia auto-end skipped/failed: %s", res.get("error"))
+                    log(f"[insomnia] auto-end skipped/failed: {res.get('error')}")
 
     async def execute_browser_chat(
         self,
@@ -763,8 +1398,31 @@ class Bridge:
         timeout: float = 180.0,
     ) -> Dict[str, Any]:
         async with self._client_lock:
-            client = next(iter(self.clients), None)
+            ext_candidates = [
+                (ws, self._client_meta.get(ws, {}))
+                for ws in self.clients
+                if self._client_meta.get(ws, {}).get("client_type") == "extension"
+                or str(self._client_meta.get(ws, {}).get("origin", "")).startswith(
+                    ("chrome-extension://", "edge-extension://", "moz-extension://")
+                )
+            ]
+            if ext_candidates:
+                ext_candidates.sort(
+                    key=lambda pair: (
+                        0 if pair[1].get("focused") else 1,
+                        -float(pair[1].get("last_active_at") or 0.0),
+                    )
+                )
+                client = ext_candidates[0][0]
+            else:
+                non_ide = [
+                    ws
+                    for ws in self.clients
+                    if self._client_meta.get(ws, {}).get("client_type") not in ("vscode", "antigravity")
+                ]
+                client = non_ide[0] if non_ide else next(iter(self.clients), None)
         if client is None:
+            log(f"[browser_chat] !! rejected provider={provider}: no browser extension connected")
             return {"ok": False, "error": "No Snapgent browser extension is connected to the bridge."}
 
         parts: List[str] = []
@@ -780,6 +1438,39 @@ class Bridge:
             else:
                 text = str(content or "")
             text = text.strip()
+            tool_calls = m.get("tool_calls")
+            if role == "assistant" and isinstance(tool_calls, list) and tool_calls:
+                tc_lines: List[str] = []
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    tc_id = str(tc.get("id") or "")
+                    tc_name = str(fn.get("name") or tc.get("name") or "")
+                    tc_args = fn.get("arguments")
+                    if isinstance(tc_args, str):
+                        try:
+                            tc_args_obj = json.loads(tc_args) if tc_args.strip() else {}
+                        except json.JSONDecodeError:
+                            tc_args_obj = {"_raw": tc_args}
+                    elif isinstance(tc_args, dict):
+                        tc_args_obj = tc_args
+                    else:
+                        tc_args_obj = {}
+                    tc_payload = {"id": tc_id, "name": tc_name, "arguments": tc_args_obj}
+                    tc_lines.append(f"<tool_call>{json.dumps(tc_payload, ensure_ascii=False)}</tool_call>")
+                tc_block = "\n".join(tc_lines)
+                text = f"{text}\n{tc_block}".strip() if text else tc_block
+            elif role == "tool":
+                tc_id = str(m.get("tool_call_id") or "").strip()
+                t_name = str(m.get("name") or "").strip()
+                header_bits = ["TOOL_RESULT"]
+                if t_name:
+                    header_bits.append(f"name={t_name}")
+                if tc_id:
+                    header_bits.append(f"tool_call_id={tc_id}")
+                parts.append(f"[{' '.join(header_bits)}]\n{text or '(empty tool output)'}")
+                continue
             if not text:
                 continue
             if len(messages) == 1 and role == "user":
@@ -788,7 +1479,10 @@ class Bridge:
                 parts.append(f"[{role.upper()}]\n{text}")
         prompt = "\n\n".join(parts).strip()
         if not prompt:
+            log(f"[browser_chat] !! rejected provider={provider}: empty prompt in messages")
             return {"ok": False, "error": "Empty prompt in messages."}
+        if self.security.get("redactOutboundSecrets", True):
+            prompt = redact_secrets(prompt)
 
         req_id = f"bchat_{int(time.time() * 1000)}_{len(self._browser_pending) + 1}"
         loop = asyncio.get_running_loop()
@@ -797,6 +1491,12 @@ class Bridge:
         self._browser_pending_clients[req_id] = client
 
         timeout_ms = int(max(30.0, min(timeout, 600.0)) * 1000)
+        started_at = time.monotonic()
+        client_label = self._client_meta.get(client, {}).get("client_id", "extension")
+        log(
+            f"[browser_chat] -> start id={req_id} provider={provider} client={client_label} "
+            f"msgs={len(messages)} prompt_chars={len(prompt)} timeout_ms={timeout_ms}"
+        )
         await self._send_client(
             client,
             {
@@ -805,6 +1505,7 @@ class Bridge:
                 "provider": provider,
                 "task": prompt,
                 "timeout": timeout_ms,
+                "allow_tools": False,
             },
         )
         try:
@@ -812,16 +1513,27 @@ class Bridge:
         except asyncio.TimeoutError:
             self._browser_pending.pop(req_id, None)
             self._browser_pending_clients.pop(req_id, None)
+            dur_ms = int((time.monotonic() - started_at) * 1000)
+            log(f"[browser_chat] <- timeout id={req_id} provider={provider} duration_ms={dur_ms}")
             return {"ok": False, "error": f"Browser provider '{provider}' timed out."}
+        dur_ms = int((time.monotonic() - started_at) * 1000)
         if isinstance(res, dict) and res.get("ok"):
+            used_provider = str(res.get("provider") or provider)
+            content_out = str(res.get("result") or res.get("content") or "")
+            log(
+                f"[browser_chat] <- ok id={req_id} provider={used_provider} "
+                f"duration_ms={dur_ms} reply_chars={len(content_out)}"
+            )
             return {
                 "ok": True,
-                "provider": str(res.get("provider") or provider),
-                "content": str(res.get("result") or res.get("content") or ""),
+                "provider": used_provider,
+                "content": content_out,
             }
+        err_out = str((res.get("error") if isinstance(res, dict) else None) or "Browser execution failed.")
+        log(f"[browser_chat] <- error id={req_id} provider={provider} duration_ms={dur_ms} error={err_out[:240]}")
         return {
             "ok": False,
-            "error": str((res.get("error") if isinstance(res, dict) else None) or "Browser execution failed."),
+            "error": err_out,
         }
 
     async def _call_tool(self, websocket: Any, request: Dict[str, Any]) -> None:
@@ -873,6 +1585,71 @@ class Bridge:
                 },
             )
             return
+        if self.emergency_stopped:
+            await self._send_client(
+                websocket,
+                {
+                    "type": "tool_result",
+                    "id": request_id,
+                    "ok": False,
+                    "kind": "emergency_stopped",
+                    "error": "Emergency stop is active on the Snapgent bridge. Clear emergency stop before executing tools.",
+                },
+            )
+            return
+        self.security = load_security_config(CONFIG_PATH)
+        decision = classify_tool_action(
+            server.server_id,
+            tool_name,
+            arguments,
+            extra_destructive=self.security.get("extraDestructiveTools"),
+            gate_sensitive_paths=bool(self.security.get("gateSensitivePaths", True)),
+        )
+        # Never trust caller-supplied `"approved": true`. High-impact tools and
+        # sensitive config/secret paths must be resolved out-of-DOM by an
+        # authenticated approver UI via a server-issued approval_id.
+        if (
+            self.security.get("requireApprovalForDestructive", True)
+            and not self.security.get("autoApproveDestructive", False)
+            and decision.requires_approval
+        ):
+            meta = self._client_meta.get(websocket, {})
+            req_label = str(meta.get("client_id") or meta.get("client_type") or "ws-client")
+            await self.broadcast(
+                {
+                    "type": "tool_approval_required",
+                    "id": request_id,
+                    "server": server.server_id,
+                    "tool": tool_name,
+                    "name": name,
+                    "category": decision.category,
+                    "reason": decision.reason,
+                }
+            )
+            approval = await self.request_tool_approval(
+                server_id=server.server_id,
+                tool_name=tool_name,
+                arguments=arguments,
+                category=decision.category,
+                reason=decision.reason,
+                requester_label=req_label,
+                requester_ws=websocket,
+            )
+            if not approval.get("approved"):
+                await self._send_client(
+                    websocket,
+                    {
+                        "type": "tool_result",
+                        "id": request_id,
+                        "ok": False,
+                        "kind": approval.get("kind", "approval_denied"),
+                        "requires_approval": True,
+                        "server": server.server_id,
+                        "tool": tool_name,
+                        "error": approval.get("error") or decision.reason,
+                    },
+                )
+                return
         started_at = asyncio.get_running_loop().time()
         await self.broadcast(
             {
@@ -904,6 +1681,8 @@ class Bridge:
             if not text_parts and structured is not None:
                 text_parts.append(json.dumps(structured, ensure_ascii=False))
             text = "\n".join(text_parts)
+            if self.security.get("redactOutboundSecrets", True) and text:
+                text = redact_secrets(text)
             is_err = bool(result.get("isError"))
             if is_err:
                 await self._send_client(
@@ -1086,22 +1865,35 @@ async def run() -> None:
             f"'{sys.executable} -m pip install websockets'."
         )
     bridge = Bridge()
+    serve_kwargs: Dict[str, Any] = {
+        "process_request": bridge.process_request,
+        "reuse_address": True,
+        "max_size": 128 * 1024 * 1024,
+        "max_queue": 256,
+        "ping_interval": 20,
+        "ping_timeout": 90,
+    }
+    try:
+        if "select_subprotocol" in inspect.signature(websockets.serve).parameters:
+            serve_kwargs["select_subprotocol"] = bridge.select_subprotocol
+        else:
+            serve_kwargs["subprotocols"] = [WS_SUBPROTOCOL]
+    except (TypeError, ValueError):
+        serve_kwargs["select_subprotocol"] = bridge.select_subprotocol
     server = await websockets.serve(
         bridge.handle_client,
         HOST,
         PORT,
-        reuse_address=True,
-        max_size=128 * 1024 * 1024,
-        max_queue=256,
-        ping_interval=20,
-        ping_timeout=90,
+        **serve_kwargs,
     )
     log(f"snapgent bridge v{BRIDGE_VERSION}")
-    log(f"listening on ws://{HOST}:{PORT} - load the extension and open a supported AI chat")
+    log(f"listening on ws://{HOST}:{PORT} (auth: {'required' if bridge.security.get('requireAuth', True) else 'disabled'}, pinned ext: {PINNED_EXTENSION_ID})")
+    log(f"caller token file: {bridge.token_path} | approver token file: {bridge.approver_token_path}")
+    log("browser extension auto-pairs via Native Messaging (run `--install-native-host` once if needed)")
     http_server = None
     try:
-        http_server = await start_http_gateway(bridge, HOST, HTTP_PORT)
-        log(f"AI gateway listening on http://{HOST}:{HTTP_PORT}/v1")
+        http_server = await start_http_gateway(bridge, HOST, HTTP_PORT, auth_token=bridge.auth_token)
+        log(f"AI gateway listening on http://{HOST}:{HTTP_PORT}/v1 (authenticated, non-wildcard CORS)")
     except OSError as error:
         log(f"AI gateway HTTP server disabled (port {HTTP_PORT} unavailable): {error}")
     loop = asyncio.get_running_loop()
@@ -1177,7 +1969,46 @@ async def _monitor_servers(bridge: Bridge) -> None:
             await bridge.broadcast(bridge._connected_message())
 
 
+def _is_native_host_invocation(argv: List[str]) -> bool:
+    if "--native-host" in argv:
+        return True
+    return any(
+        arg.startswith(("chrome-extension://", "edge-extension://", "moz-extension://"))
+        for arg in argv
+    )
+
+
 if __name__ == "__main__":
+    cli_args = sys.argv[1:]
+    if _is_native_host_invocation(cli_args):
+        _QUIET_STDOUT = True
+        raise SystemExit(run_native_host_loop())
+    if "--install-native-host" in cli_args:
+        idx = cli_args.index("--install-native-host")
+        ext_id = None
+        if idx + 1 < len(cli_args) and not cli_args[idx + 1].startswith("-"):
+            ext_id = cli_args[idx + 1]
+        manifest_path = install_native_host(extension_id=ext_id)
+        tok = ensure_auth_token(DEFAULT_TOKEN_PATH)
+        ensure_approver_token(DEFAULT_APPROVER_TOKEN_PATH, caller_token=tok)
+        print(f"Installed Native Messaging host manifest: {manifest_path}")
+        print(f"Pinned extension ID: {PINNED_EXTENSION_ID}")
+        raise SystemExit(0)
+    if "--print-token" in cli_args:
+        print(ensure_auth_token(DEFAULT_TOKEN_PATH))
+        raise SystemExit(0)
+    if "--print-approver-token" in cli_args:
+        tok = ensure_auth_token(DEFAULT_TOKEN_PATH)
+        print(ensure_approver_token(DEFAULT_APPROVER_TOKEN_PATH, caller_token=tok))
+        raise SystemExit(0)
+    if "--print-extension-id" in cli_args:
+        print(PINNED_EXTENSION_ID)
+        raise SystemExit(0)
+    if "--rotate-tokens" in cli_args:
+        rotate_tokens(DEFAULT_TOKEN_PATH, DEFAULT_APPROVER_TOKEN_PATH)
+        print(f"Rotated Snapgent caller and approver tokens in {DEFAULT_TOKEN_PATH.parent}.")
+        print("Restart bridge.py / bridge.exe and update any external :17614 API keys.")
+        raise SystemExit(0)
     try:
         asyncio.run(run())
     except (OSError, RuntimeError, ValueError) as error:
