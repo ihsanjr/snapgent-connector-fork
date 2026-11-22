@@ -1,49 +1,114 @@
-# Local-only folders
+# ==============================================================================
+# 1. Secrets, Tokens & Local Configuration (NEVER commit to public repo)
+# ==============================================================================
+config.json
+config.local.json
+*.local.json
+.env
+.env.*
+!.env.example
+auth-token
+approver-token
+.snapgent/auth-token
+.snapgent/approver-token
+.snapgent/*.token
+.snapgent/tokens/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ==============================================================================
+# 2. Local Agent Skills & AI Session Artifacts
+# ==============================================================================
+.snapgent/skills/security-audit/
+.snapgent/skills/trufflehog/
+.snapgent/skills/llm-council/
+council-report-*.html
+council-transcript-*.md
+
+# ==============================================================================
+# 3. Logs, Diagnostics & Local Dev Tools
+# ==============================================================================
+logs/
+*.log
+devtools/
+probe.py
+
+# ==============================================================================
+# 4. Python Runtime, Virtualenvs & Test Caches
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ==============================================================================
+# 5. Node.js, Electron & VS Code Extension Dependencies / Staged Assets
+# ==============================================================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+snapgent-app/extension/
+snapgent-app/mcp/
+snapgent-app/out/
+snapgent-app/release/
+
+# ==============================================================================
+# 6. Build Outputs, Packaging Artifacts & Local Backups
+# ==============================================================================
+build/
+dist/
+build_tmp/
+dist_tmp/
+build-fix/
+dist-fix/
+build_v394/
+dist_v394/
+bridge.exe
+vscode_mcp.exe
+native_host_launcher.bat
+*.zip
+*.vsix
+*.tgz
+*.spec
+!bridge.spec
+!vscode_mcp.spec
+*.bak
+*.bak-*
+*.old
+*.pre-fix
+*.orig
+*.tmp
+*.swp
+*.swo
+*~
+
+# ==============================================================================
+# 7. Private / Local-Only Working Folders
+# ==============================================================================
 Compressed/
 Deprecated/
 ExtensionPresentation/
 herdodp/
 presentation/
-config.json
-.snapgent/skills/security-audit/
-.snapgent/skills/trufflehog/
-
-# Build output and local backups
-bridge.exe
-vscode_mcp.exe
-native_host_launcher.bat
-snapgent-app/extension/
-snapgent-app/mcp/
 routergent/
-dist_tmp/
-build_tmp/
-dist_v394/
-build_v394/
-bridge.exe.bak
-bridge.exe.pre-fix
-bridge.py.bak
-dist-fix/
-build-fix/
-vscode_mcp.exe.old
-config.json.bak-*
 
-# Zip files & VSIX packages
-*.zip
-*.vsix
-
-# Local dev / diagnostic tools
-probe.py
-logs/
-devtools/
-
-# System files
+# ==============================================================================
+# 8. Editor / IDE & Operating System Files
+# ==============================================================================
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
 desktop.ini
-__pycache__/
-*.bak
-build/
-dist/
-*.spec
-!bridge.spec
-!vscode_mcp.spec
