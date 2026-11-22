@@ -18,6 +18,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 from snapgent_security import (
     classify_tool_action,
@@ -32,6 +33,7 @@ from snapgent_security import (
 
 
 ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+SAFE_ENV_NAME_RE = re.compile(r"^[A-Z0-9_]+$")
 PROVIDER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 DEFAULT_BROWSER_PROVIDERS = (
     "claude",
@@ -70,11 +72,34 @@ DEFAULT_MAX_BROWSER_CONCURRENCY = 3
 DEFAULT_MAX_GATEWAY_DEPTH = 2
 
 
-def _resolve_env(value: str) -> str:
-    """Replace ${ENV_VAR} tokens with environment variable values."""
+def _is_allowed_env_var(name: str) -> bool:
+    """Allow ${VAR} expansion only for *_API_KEY / *_TOKEN env vars, never SNAPGENT_*."""
+    if not name or name.upper().startswith("SNAPGENT_"):
+        return False
+    return bool(SAFE_ENV_NAME_RE.fullmatch(name)) and (
+        name.endswith("_API_KEY") or name.endswith("_TOKEN")
+    )
+
+
+def _resolve_env_api_key(value: str) -> str:
+    """Replace ${ENV_VAR} tokens with environment variable values from an explicit allowlist."""
     if not isinstance(value, str) or "${" not in value:
         return value
-    return ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), value)
+    return ENV_PATTERN.sub(
+        lambda m: os.environ.get(m.group(1), "") if _is_allowed_env_var(m.group(1)) else "",
+        value,
+    )
+
+
+def _validate_base_url(url: str) -> str:
+    """Require a literal http:// or https:// baseUrl with a netloc and no ${...} expansion."""
+    cleaned = str(url or "").strip().rstrip("/")
+    if not cleaned or "${" in cleaned:
+        raise ValueError("baseUrl must be a literal http:// or https:// URL without ${...} variables.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("baseUrl must use http:// or https:// scheme with a valid host.")
+    return cleaned
 
 
 def _http_post_json(
@@ -376,27 +401,6 @@ def _parse_browser_tool_calls(
             spans_to_strip.append(match.span())
 
     if not parsed_calls:
-        for match in FENCED_TOOL_CALL_RE.finditer(content):
-            calls = _try_extract_call(match.group(1))
-            if calls:
-                parsed_calls.extend(calls)
-                spans_to_strip.append(match.span())
-
-    if not parsed_calls:
-        calls = _try_extract_call(content)
-        if calls:
-            parsed_calls.extend(calls)
-            spans_to_strip.append((0, len(content)))
-
-    if not parsed_calls:
-        unclosed = UNCLOSED_TOOL_CALL_TAG_RE.search(content)
-        if unclosed:
-            calls = _try_extract_call(unclosed.group(1))
-            if calls:
-                parsed_calls.extend(calls)
-                spans_to_strip.append(unclosed.span())
-
-    if not parsed_calls:
         return content, []
 
     cleaned_parts: List[str] = []
@@ -480,6 +484,11 @@ class AIGateway:
                     continue
                 base_url = str(cfg.get("baseUrl") or "").strip().rstrip("/")
                 if not base_url:
+                    continue
+                try:
+                    base_url = _validate_base_url(base_url)
+                except ValueError as err:
+                    self._log(f"[gateway] skipping provider '{pid}' with invalid baseUrl: {err}")
                     continue
                 models = [str(m) for m in cfg.get("models", []) if isinstance(m, str) and m.strip()]
                 default_model = str(cfg.get("defaultModel") or (models[0] if models else "")).strip()
@@ -585,12 +594,12 @@ class AIGateway:
         """Return sanitized provider metadata (never exposing raw API keys)."""
         result = []
         for pid, cfg in self.providers.items():
-            resolved_key = _resolve_env(cfg.get("apiKey", ""))
+            resolved_key = _resolve_env_api_key(cfg.get("apiKey", ""))
             result.append(
                 {
                     "id": pid,
                     "type": cfg["type"],
-                    "baseUrl": _resolve_env(cfg["baseUrl"]),
+                    "baseUrl": cfg["baseUrl"],
                     "models": list(cfg["models"]),
                     "defaultModel": cfg["defaultModel"],
                     "enabled": cfg["enabled"],
@@ -837,9 +846,9 @@ class AIGateway:
             }
         for pid, mname in candidates:
             cfg = self.providers[pid]
-            base_url = _resolve_env(cfg["baseUrl"]).rstrip("/")
+            base_url = _validate_base_url(cfg["baseUrl"]).rstrip("/")
             url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
-            api_key = _resolve_env(cfg.get("apiKey", ""))
+            api_key = _resolve_env_api_key(cfg.get("apiKey", ""))
             headers = {
                 "Content-Type": "application/json",
                 "Accept": "application/json",
@@ -848,7 +857,7 @@ class AIGateway:
                 headers["Authorization"] = f"Bearer {api_key}"
             for hk, hv in (cfg.get("headers") or {}).items():
                 if isinstance(hk, str) and isinstance(hv, str):
-                    headers[hk] = _resolve_env(hv)
+                    headers[hk] = _resolve_env_api_key(hv)
 
             payload: Dict[str, Any] = {
                 "model": mname,
@@ -1244,9 +1253,7 @@ class AIGateway:
             else:
                 if not isinstance(provider_config, dict):
                     raise RuntimeError("Provider configuration object is required.")
-                base_url = str(provider_config.get("baseUrl") or "").strip()
-                if not base_url:
-                    raise RuntimeError("Provider baseUrl is required.")
+                base_url = _validate_base_url(str(provider_config.get("baseUrl") or ""))
                 providers[provider_id] = {
                     "type": str(provider_config.get("type") or "openai").strip().lower(),
                     "baseUrl": base_url,
@@ -1375,14 +1382,6 @@ async def start_http_gateway(
                 candidate, source = extract_token_with_source(headers, query_string, allow_query=allow_query)
                 is_approver_req = bool(expected_approver) and verify_token(candidate, expected_approver)
                 is_valid = is_approver_req or verify_token(candidate, expected_caller)
-                if (
-                    not is_valid
-                    and source != "query_disallowed"
-                    and bool(sec.get("allowNativeLoopbackWithoutToken", False))
-                    and not origin
-                    and not any(k.startswith("sec-fetch-") for k in headers)
-                ):
-                    is_valid = True
                 if not is_valid:
                     auth_code = "query_token_deprecated" if source == "query_disallowed" else (
                         "invalid_token" if candidate else "missing_token"
@@ -1497,6 +1496,11 @@ async def start_http_gateway(
                 return
 
             if method == "POST" and path == "/v1/subagents/batch":
+                if getattr(bridge, "emergency_stopped", False):
+                    err_stop = {"error": {"message": "Snapgent emergency stop is active.", "type": "emergency_stopped"}}
+                    writer.write(_http_response(503, "Service Unavailable", json.dumps(err_stop).encode("utf-8"), cors_origin=cors_origin))
+                    await writer.drain()
+                    return
                 try:
                     req_json = json.loads(body_bytes.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
@@ -1509,7 +1513,7 @@ async def start_http_gateway(
                     await writer.drain()
                     return
                 # Never allow external :17614 callers to self-assert destructive approval;
-                # cancel pending approvals automatically if the HTTP caller disconnects.
+                # default allow_tools to False and cancel approvals automatically on disconnect.
                 batch_task = asyncio.create_task(
                     bridge.gateway.run_subagent_batch(
                         tasks=tasks,
@@ -1517,7 +1521,7 @@ async def start_http_gateway(
                         mcp_servers=getattr(bridge, "servers", None) or {},
                         provider=req_json.get("provider"),
                         model=req_json.get("model"),
-                        allow_tools=req_json.get("allow_tools", True) is not False,
+                        allow_tools=bool(req_json.get("allow_tools", False)),
                         timeout=max(10.0, min(float(req_json.get("timeout", 180.0)), 600.0)),
                         approved_destructive=False,
                         check_stopped=lambda: bool(getattr(bridge, "emergency_stopped", False)),

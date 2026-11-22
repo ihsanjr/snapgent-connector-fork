@@ -1734,16 +1734,19 @@
         }
         if (res.kind === "text") {
           // Gemini image output: save each image into the workspace through the
-          // bridge's write_binary_file tool. A failure is logged, never fatal.
-          for (let i = 0; res.images && i < res.images.length; i++) {
-            const img = res.images[i];
-            const ext = /jpe?g/.test(img.mimeType || "") ? "jpg" : "png";
-            const path = "gemini-output/gemini_" + Date.now() + "_" + (i + 1) + "." + ext;
-            try {
-              const w = await bg({ type: "call_tool", name: "write_binary_file", server: "vscode", arguments: { path: path, content_base64: img.data }, timeout: 30000 });
-              diag("images.saved", { path: path, ok: !!(w && w.ok), error: w && w.error });
-            } catch (e) {
-              diag("images.saveError", { msg: String((e && e.message) || e) });
+          // bridge's write_binary_file tool (never during pure-inference subagents).
+          const saveGenImages = !(A.subagent && A.subagent.allowTools === false);
+          if (saveGenImages) {
+            for (let i = 0; res.images && i < res.images.length; i++) {
+              const img = res.images[i];
+              const ext = /jpe?g/.test(img.mimeType || "") ? "jpg" : "png";
+              const path = "gemini-output/gemini_" + Date.now() + "_" + (i + 1) + "." + ext;
+              try {
+                const w = await bg({ type: "call_tool", name: "write_binary_file", server: "vscode", arguments: { path: path, content_base64: img.data }, timeout: 30000 });
+                diag("images.saved", { path: path, ok: !!(w && w.ok), error: w && w.error });
+              } catch (e) {
+                diag("images.saveError", { msg: String((e && e.message) || e) });
+              }
             }
           }
           A.lastFinalText = res.text || "";
@@ -2399,6 +2402,12 @@
     saveSysCount();
   }
 
+  function isSysTurn(item, text) {
+    const t = typeof text === "string" ? text : (item ? item.textContent || "" : "");
+    if (t.includes(ZS.SYS_MARKER)) return true;
+    return !!(item && P.isUserItem(item) && typeof ZS.isSystemPrompt === "function" && ZS.isSystemPrompt(t));
+  }
+
   // Lower bound read straight from what is on screen (see above).
   function sinceLastSysInDom() {
     const items = P.allItems();
@@ -2408,7 +2417,7 @@
       const txt = P.classifyText(it, ".zs-chip");
       // The bootstrap turn and every rider both carry the marker - either one
       // means the rules were fully stated here, so stop counting.
-      if (txt.includes(ZS.SYS_MARKER)) break;
+      if (isSysTurn(it, txt)) break;
       if (!P.isUserItem(it)) continue;
       if (ZSParse.isInjectedFeedback(txt)) results++;
       else users++;
@@ -2484,9 +2493,9 @@
   // ════════════════════════════════════════════════════════════════════════
   async function startSession(opts = {}) {
     if (A.running || A.starting) return;
-    // "Start session" is allowed ONLY on a blank conversation. Opening an
-    // EXISTING conversation must never trigger the bootstrap.
-    if (!P.chatIsEmpty() && !A.started) {
+    // "Start session" is allowed on a blank conversation, or when explicitly
+    // triggered on an existing conversation via "▶︎ Start here" (allowExisting).
+    if (!P.chatIsEmpty() && !A.started && !(opts && opts.allowExisting)) {
       ui.toast("Use an empty chat.");
       return;
     }
@@ -2881,7 +2890,7 @@
       }
 
       // 1. System-prompt bootstrap turn → animated while starting, gear when done.
-      if (txt.includes(ZS.SYS_MARKER)) {
+      if (isSysTurn(item, txt)) {
         const phase = A.starting ? "run" : "sys";
         if (item.dataset.zs !== "sys" || item.dataset.zphase !== phase || chipGone) {
           this.chip(item, { label: "Starting Up", category: "tool", phase, cls: "sys", whole: true });
@@ -3420,6 +3429,7 @@
     function onActionClick() {
       const kind = actionBtn.dataset.kind;
       if (kind === "start" || kind === "start-degraded") startSession();
+      else if (kind === "start-existing" || kind === "start-existing-degraded") startSession({ allowExisting: true });
     }
 
     // ── Custom prompt (persisted) ───────────────────────────────────────────
@@ -3899,6 +3909,10 @@
         indicator = `<span class="zs-spin"></span>`;
         msg = `Starting…`;
         label = "Starting…"; kind = "starting"; disabled = true;
+      } else if (A.subagent && A.subagent.allowTools === false) {
+        toneClass = "starting";
+        indicator = `<span class="zs-spin"></span>`;
+        msg = `<b>Gateway</b> · running prompt…`;
       } else if (A.started && selectedTargetId !== "roblox") {
         const server = (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
         const tools = activeTools().length || (server && server.tools) || 0;
@@ -3979,8 +3993,8 @@
             ? `Run <b>start.bat</b>`
             : (selectedTargetId === "vscode" || selectedTargetId === "antigravity") && (bridgeOk || vscodeWorkspaceMissing)
               ? workspaceProbePending
-                ? `Checking <b>VS Code workspace</b>…`
-                : `Open a <b>folder in VS Code</b>`
+                ? `Checking <b>${targetNameHtml()} workspace</b>…`
+                : `Open a <b>folder in ${targetNameHtml()}</b>`
               : `<b>${targetNameHtml()} unavailable</b>`;
           label = `▶︎ Start`; kind = "start"; disabled = true;
         } else if (bridgeOk && ((selectedTargetId !== "vscode" && selectedTargetId !== "antigravity") || workspaceReady)) {
@@ -4015,8 +4029,34 @@
         }
         if (selectedTargetId === "roblox") disabled = !bridgeOk && !addonOk;
       } else {
-        toneClass = "noagent";
-        msg = `No agent. Open a new chat.`;
+        const ideTarget = selectedTargetId === "vscode" || selectedTargetId === "antigravity";
+        const targetReady = selectedTargetId === "roblox"
+          ? bridgeOk
+          : (bridgeOk && (!ideTarget || workspaceReady));
+        if (targetReady) {
+          toneClass = "noagent";
+          msg = `No agent in this chat`;
+          label = `▶︎ Start here`;
+          kind = "start-existing";
+          disabled = false;
+        } else if (selectedTargetId === "roblox" && addonOk) {
+          toneClass = "warn";
+          warn = true;
+          msg = `No agent · Studio offline`;
+          label = `▶︎ Start here (offline)`;
+          kind = "start-existing-degraded";
+          disabled = false;
+        } else {
+          toneClass = "noagent";
+          msg = !A.bridge.connected
+            ? `No agent · run <b>start.bat</b>`
+            : ideTarget && bridgeOk && !workspaceReady
+              ? `No agent · open folder`
+              : `No agent in this chat`;
+          label = `▶︎ Start here`;
+          kind = "start-existing";
+          disabled = true;
+        }
       }
       // Parked on visibility: the loop is alive but deliberately frozen because
       // this tab is not the foreground tab of its window. Say so explicitly -
@@ -4104,9 +4144,12 @@
         // and made the bridge look unreachable. Backoff grows after a failure and
         // success resets it to the floor.
         const probeFloor = workspaceReady === false && workspaceProbeFails > 0
-          ? Math.min(5000 * Math.pow(2, Math.min(workspaceProbeFails, 5)), 300000)
-          : 30000;
-        if ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && serverConnected && !workspaceProbePending &&
+          ? Math.min(15000 * Math.pow(2, Math.min(workspaceProbeFails, 4)), 300000)
+          : 120000;
+        const shouldProbeWorkspace = !A.started && !A.running && !A.subagent &&
+          (!document.hidden || workspaceProbeAt === 0);
+        if ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && serverConnected &&
+            shouldProbeWorkspace && !workspaceProbePending &&
             Date.now() - workspaceProbeAt >= probeFloor) {
           workspaceProbeAt = Date.now();
           workspaceProbePending = true;
@@ -5144,11 +5187,14 @@
         selectedTargetId = msg.targetServer;
       }
       const t0 = Date.now();
-      while (Date.now() - t0 < 25000 && !P.chatIsEmpty()) {
+      while (Date.now() - t0 < 25000 && (!P.chatIsEmpty() || !P.getEditor())) {
         await sleep(300);
       }
+      if (!P.getEditor()) {
+        throw new Error(`${P.displayName} input box did not mount within 25s (check login state).`);
+      }
       if (!P.chatIsEmpty()) {
-        throw new Error("Subagent chat input was not ready within 25s.");
+        throw new Error("Subagent chat was not empty within 25s.");
       }
       if (allowTools) {
         await ensureTools(true);
@@ -5156,7 +5202,9 @@
           await loadWorkspaceSkills();
         }
       }
-      const modeState = P.ensureMode ? await P.ensureMode() : { ready: true };
+      const modeState = P.ensureComposerReady
+        ? await P.ensureComposerReady("subagent")
+        : { ready: true };
       if (modeState && modeState.ready === false) {
         throw new Error(`${P.displayName} mode not ready for subagent.`);
       }
@@ -5167,8 +5215,13 @@
       A.stop = false;
       A.toolCallsSinceReminder = 0;
       A.bootBaselineId = P.lastAssistantId ? P.lastAssistantId() : null;
-      A.started = true;
-      ui.setStarted(true);
+      if (allowTools) {
+        A.started = true;
+        ui.setStarted(true);
+      } else {
+        A.started = false;
+        ui.setStarted(false);
+      }
       const combinedPrompt = allowTools
         ? (
             systemPrompt() +
@@ -5182,8 +5235,10 @@
           )
         : String(msg.task || "");
       const base = await submitAndGetBase(combinedPrompt);
+      if (allowTools) rememberSession(P.conversationKey());
       bg({ type: "zs-subagent-submitted", subagentId: msg.subagentId }).catch(() => {});
       await agentLoop(base);
+      if (allowTools) rememberSession(P.conversationKey());
       const finalText = String(A.lastFinalText || "").trim();
       await bg({
         type: "zs-subagent-done",
@@ -5204,6 +5259,8 @@
       });
     } finally {
       A.subagent = null;
+      syncSessionState();
+      ui.updateStartGate();
     }
   }
 
@@ -5281,7 +5338,7 @@
   function domHasZsSignal() {
     for (const it of P.allItems()) {
       const txt = it.textContent || "";
-      if (txt.includes(ZS.SYS_MARKER)) return true;
+      if (isSysTurn(it, txt)) return true;
       if (/(^|\n)\s*Output of '[^']+':/.test(txt) || txt.includes("(System note:")) return true;
       // Deliberately NO bare command-shape test here. An assistant turn that
       // merely CONTAINS {"command":...} / ###LUA### is NOT proof of a session:
@@ -5342,7 +5399,7 @@
         A.loopKey = null;    // resets A.running / cover / lock, then state recomputes
       }
     }
-    if (A.starting || A.injecting || A.running) return;
+    if (A.starting || A.injecting || A.running || A.subagent) return;
     const path = P.conversationKey();
     const markerInDom = domHasZsSignal();
     if (markerInDom) rememberSession(path);
@@ -5413,7 +5470,7 @@
     for (const item of items) {
       if (item.classList.contains("zs-hidden")) continue;
       const txt = P.classifyText(item, ".zs-chip");
-      if (txt.includes(ZS.SYS_MARKER) ||
+      if (isSysTurn(item, txt) ||
           (P.isUserItem(item) && ZSParse.isInjectedFeedback(txt))) {
         item.classList.add("zs-hidden");
       }

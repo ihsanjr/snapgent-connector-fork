@@ -39,11 +39,14 @@ ok("main.js authenticates WS via Sec-WebSocket-Protocol (no ?token= URL)", /snap
 ok("main.js handles approval_request via native Electron dialog", /approval_request/.test(mainSrc) && /showMessageBox/.test(mainSrc));
 ok("main.js enforces allow-listed PROVIDER_HOSTS", /PROVIDER_HOSTS\.has/.test(mainSrc));
 
-// 4. preload.js falls back to canonical snapgent-extension and includes antislop-data + guard.
+// 4. SA-04 isolation: BrowserView runs contextIsolation: true and sandbox: true, serving scripts via IPC bundle.
 const preloadSrc = fs.readFileSync(path.join(appDir, "src", "preload.js"), "utf8");
-ok("preload.js resolves canonical snapgent-extension", /snapgent-extension/.test(preloadSrc));
+ok("main.js enables contextIsolation and sandbox on BrowserView", /contextIsolation:\s*true[\s\S]{0,80}sandbox:\s*true/.test(mainSrc));
+ok("main.js exposes zs:get-extension-bundle gated by trustedSender", /ipcMain\.handle\("zs:get-extension-bundle"[\s\S]{0,80}trustedSender\(e\)/.test(mainSrc));
+ok("preload.js uses no direct fs or path modules (sandbox-safe)", !/require\(["']fs["']\)/.test(preloadSrc) && !/require\(["']path["']\)/.test(preloadSrc));
+ok("preload.js loads canonical snapgent-extension scripts over IPC", /zs:get-extension-bundle/.test(preloadSrc) && /snapgent-extension/.test(preloadSrc));
 ok(
-  "preload.js injects core/antislop-data.js and core/guard.js",
+  "preload.js documents core/antislop-data.js and core/guard.js injection order",
   preloadSrc.includes("core/antislop-data.js") && preloadSrc.includes("core/guard.js")
 );
 

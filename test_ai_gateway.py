@@ -117,7 +117,7 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                 "primary": {
                     "type": "openai",
                     "baseUrl": f"http://127.0.0.1:{self.mock_port}/v1",
-                    "apiKey": "${TEST_GW_KEY}",
+                    "apiKey": "${TEST_GW_API_KEY}",
                     "models": ["model-a"],
                     "defaultModel": "model-a",
                     "enabled": True,
@@ -146,7 +146,7 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_fallback_chain_and_browser_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = self._make_config(Path(tmp))
-            os.environ["TEST_GW_KEY"] = "secret-123"
+            os.environ["TEST_GW_API_KEY"] = "secret-123"
             gw = ai_gateway.AIGateway(cfg_path)
 
             # Primary fails with 503 -> automatically falls back to backup.
@@ -462,6 +462,30 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("<tool_call>", cleaned)
         self.assertIn("I’ll check", cleaned)
 
+        # Un-tagged bare JSON, ```json prose fences, and unclosed <tool_call> tags must NOT execute tools (SA-07).
+        prose_only = (
+            "Here is an example of the JSON format you could inspect:\n"
+            "```json\n"
+            '{"name": "build_files_list", "arguments": {"path": "app"}}\n'
+            "```\n"
+            '{"name": "core_unknowns_show", "arguments": {}}\n'
+            "<tool_call>{\"name\": \"snapgent_get_snapgent_status\", \"arguments\": {}}"
+        )
+        prose_clean, prose_calls = ai_gateway._parse_browser_tool_calls(prose_only, tools)
+        self.assertEqual(prose_calls, [])
+        self.assertEqual(prose_clean, prose_only)
+
+        # SA-03: _resolve_env_api_key only expands *_API_KEY / *_TOKEN excluding SNAPGENT_*, and _validate_base_url rejects bad schemes.
+        os.environ["SNAPGENT_AUTH_TOKEN"] = "do-not-leak"
+        os.environ["TEST_SAFE_TOKEN"] = "safe-tok"
+        self.assertEqual(ai_gateway._resolve_env_api_key("${TEST_SAFE_TOKEN}"), "safe-tok")
+        self.assertEqual(ai_gateway._resolve_env_api_key("${SNAPGENT_AUTH_TOKEN}"), "")
+        self.assertEqual(ai_gateway._resolve_env_api_key("${PATH}"), "")
+        with self.assertRaises(ValueError):
+            ai_gateway._validate_base_url("file:///etc/passwd")
+        with self.assertRaises(ValueError):
+            ai_gateway._validate_base_url("https://example.com/${TEST_SAFE_TOKEN}")
+
         # Cross-provider rendered DOM artifacts inside <tool_call> (ChatGPT jsonCopy code, Gemini json prefix, Meta JSONTreeRaw▶)
         cross_provider_reply = (
             "<tool_call>\n"
@@ -528,7 +552,8 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
             fake_bridge = SimpleNamespace(
                 gateway=gw,
                 auth_token="test-token",
-                security={"requireAuth": True, "allowNativeLoopbackWithoutToken": True},
+                emergency_stopped=False,
+                security={"requireAuth": True},
             )
             server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
             port = server.sockets[0].getsockname()[1]
@@ -543,12 +568,12 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                 }
             ]
             try:
-                def _post_raw(payload, headers=None):
+                def _post_raw(payload, headers=None, path="/v1/chat/completions"):
                     hdrs = {"Content-Type": "application/json"}
                     if headers:
                         hdrs.update(headers)
                     req = urllib.request.Request(
-                        f"http://127.0.0.1:{port}/v1/chat/completions",
+                        f"http://127.0.0.1:{port}{path}",
                         data=json.dumps(payload).encode("utf-8"),
                         headers=hdrs,
                         method="POST",
@@ -559,8 +584,21 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                     except urllib.error.HTTPError as err:
                         return err.code, err.read().decode("utf-8")
 
-                # 1. Native loopback client (no Origin, no Sec-Fetch-*, no Authorization) succeeds when allowNativeLoopbackWithoutToken=True,
-                #    and browser `<tool_call>` is translated into OpenAI `tool_calls` with finish_reason="tool_calls".
+                # 1. SA-05 strict Bearer auth: unauthenticated native loopback AND placeholder Bearer key are rejected (401).
+                st_unauth, _ = await asyncio.to_thread(
+                    _post_raw,
+                    {"model": "browser/gemini", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                self.assertEqual(st_unauth, 401)
+                st_placeholder, _ = await asyncio.to_thread(
+                    _post_raw,
+                    {"model": "browser/gemini", "messages": [{"role": "user", "content": "hi"}]},
+                    {"Authorization": "Bearer placeholder-key"},
+                )
+                self.assertEqual(st_placeholder, 401)
+
+                # 2. Valid Bearer token succeeds and translates browser <tool_call> to OpenAI tool_calls.
+                auth_hdr = {"Authorization": "Bearer test-token"}
                 st1, raw1 = await asyncio.to_thread(
                     _post_raw,
                     {
@@ -568,6 +606,7 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                         "messages": [{"role": "user", "content": "Build hello app"}],
                         "tools": tools_spec,
                     },
+                    auth_hdr,
                 )
                 self.assertEqual(st1, 200)
                 data1 = json.loads(raw1)
@@ -578,21 +617,6 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(tcs[0]["function"]["name"], "build_files_list")
                 self.assertEqual(json.loads(tcs[0]["function"]["arguments"]), {"path": "app"})
                 self.assertIn("OPENAI FUNCTION-CALLING BRIDGE", seen_messages[0][0]["content"])
-
-                # 2. Native loopback client sending a placeholder Bearer key (as OpenAI SDKs do)
-                #    also succeeds when allowNativeLoopbackWithoutToken=True, while browser Sec-Fetch-*
-                #    requests without a valid token are still rejected with 401.
-                st_placeholder, raw_placeholder = await asyncio.to_thread(
-                    _post_raw,
-                    {
-                        "model": "browser/gemini",
-                        "messages": [{"role": "user", "content": "Build hello app"}],
-                        "tools": tools_spec,
-                    },
-                    {"Authorization": "Bearer placeholder-key"},
-                )
-                self.assertEqual(st_placeholder, 200)
-                self.assertEqual(json.loads(raw_placeholder)["choices"][0]["finish_reason"], "tool_calls")
 
                 st_browser_unauth, _ = await asyncio.to_thread(
                     _post_raw,
@@ -610,11 +634,33 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                         "messages": [{"role": "user", "content": "Build hello app via stream"}],
                         "tools": tools_spec,
                     },
+                    auth_hdr,
                 )
                 self.assertEqual(st_sse, 200)
                 self.assertIn('"tool_calls"', raw_sse)
                 self.assertIn('"finish_reason": "tool_calls"', raw_sse)
                 self.assertIn("data: [DONE]", raw_sse)
+
+                # 4. SA-05 & SA-08: /v1/subagents/batch defaults allow_tools=False and returns 503 under emergency stop.
+                fake_bridge.emergency_stopped = True
+                st_batch_stop, _ = await asyncio.to_thread(
+                    _post_raw,
+                    {"tasks": ["one"], "provider": "browser/gemini"},
+                    auth_hdr,
+                    "/v1/subagents/batch",
+                )
+                self.assertEqual(st_batch_stop, 503)
+                fake_bridge.emergency_stopped = False
+
+                seen_messages.clear()
+                st_batch_ok, raw_batch = await asyncio.to_thread(
+                    _post_raw,
+                    {"tasks": ["hello"], "provider": "browser/gemini"},
+                    auth_hdr,
+                    "/v1/subagents/batch",
+                )
+                self.assertEqual(st_batch_ok, 200)
+                self.assertTrue(json.loads(raw_batch)["ok"])
             finally:
                 server.close()
                 await server.wait_closed()

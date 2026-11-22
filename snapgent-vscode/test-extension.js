@@ -88,3 +88,17 @@ ok("normalizeToolList handles strings, objects, and ignores invalid entries", no
 // Manifest commands check
 const cmds = (pkg.contributes && pkg.contributes.commands || []).map((c) => c.command);
 ok("package.json registers copyAuthToken and clearEmergencyStop commands", cmds.includes("snapgent.copyAuthToken") && cmds.includes("snapgent.clearEmergencyStop"));
+
+// SA-01 & SA-09: Webview CSP nonce, single-quote escape, run_terminal modal prompt, skill containment
+const sidebar = new ext.SnapgentSidebarProvider();
+const html = sidebar._getHtml();
+const cspMatch = html.match(/Content-Security-Policy" content="([^"]+)"/);
+const nonceMatch = cspMatch && cspMatch[1].match(/script-src 'nonce-([^']+)'/);
+ok(
+  "webview HTML enforces strict nonce CSP matching script tag",
+  Boolean(nonceMatch) && html.includes(`<script nonce="${nonceMatch[1]}">`) && html.includes("default-src 'none'")
+);
+const extSrc = fs.readFileSync(path.join(__dirname, "extension.js"), "utf8");
+ok("escapeHtml escapes single quotes", /\.replace\(\/'\/g,\s*'&#39;'\)/.test(extSrc));
+ok("run_terminal prompts with modal warning confirmation", /showWarningMessage[\s\S]{0,200}modal:\s*true/.test(extSrc));
+ok("openSkillFile confines opened paths inside .snapgent/skills", /\.snapgent', 'skills'[\s\S]{0,250}startsWith\(prefix\)/.test(extSrc));

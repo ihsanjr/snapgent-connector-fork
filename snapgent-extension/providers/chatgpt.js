@@ -253,6 +253,13 @@ const ZSProvider = (() => {
       if (n.nodeType === 3) { t += n.nodeValue; return; }
       if (n.nodeType !== 1) return;
       if (excludeSel && n.matches && n.matches(excludeSel)) return;
+      if (n.tagName === "BUTTON" || n.tagName === "ASIDE") return;
+      if (n.getAttribute) {
+        if (n.getAttribute("aria-hidden") === "true" || n.getAttribute("role") === "dialog") return;
+        const tid = n.getAttribute("data-testid") || "";
+        if (/(?:login|signup|upsell|auth)/i.test(tid)) return;
+      }
+      if (n.classList && n.classList.contains("sr-only")) return;
       if (n.tagName === "BR") { t += "\n"; return; }
       // The editor's TRUE document, published by the MAIN-world tap. This is the
       // only complete source for a long block - take it and skip the subtree.
