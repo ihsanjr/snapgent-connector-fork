@@ -42,17 +42,23 @@ const ZSProvider = (() => {
   };
   const bodyOf = (item) => item && item.querySelector(S.reply);
 
+  const BLOCK_TAGS = /^(?:P|DIV|PRE|LI|UL|OL|BLOCKQUOTE|H[1-6]|TABLE|TR|SECTION|ARTICLE|HR)$/;
   function textWithout(root, excludeSel) {
     if (!root) return "";
     const skip = [".zs-chip", S.thinking, excludeSel].filter(Boolean).join(",");
     let text = "";
+    const breakLine = () => { if (text && !text.endsWith("\n")) text += "\n"; };
     const visit = (node) => {
       if (node.nodeType === Node.TEXT_NODE) {
         text += node.nodeValue || "";
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE || node.matches(skip)) return;
+      if (node.tagName === "BR") { text += "\n"; return; }
+      const isBlock = BLOCK_TAGS.test(node.tagName);
+      if (isBlock) breakLine();
       for (const child of node.childNodes) visit(child);
+      if (isBlock) breakLine();
     };
     visit(root);
     return text;

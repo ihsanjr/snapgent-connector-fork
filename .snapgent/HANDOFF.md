@@ -140,3 +140,48 @@ Tujuan: satu basis kode `.vsix` yang mengintegrasikan SnapgentV3 di dalam IDE (V
 - `node --check snapgent-extension/background.js` -> PASS
 - `python -m py_compile bridge.py` -> PASS
 - Artefak VSIX: `snapgent-vscode/snapgent-companion-0.4.0.vsix` (6 files, 17.34 KB)
+
+---
+
+# [LATEST] LLM Council Hardening & Consolidation Pass
+
+## A. Security & Localhost Trust Boundary (`snapgent_security.py`, `bridge.py`, `ai_gateway.py`, `native_host.py`)
+- Added shared `snapgent_security.py` enforcing per-install bearer token auth (`~/.snapgent/auth-token` / `SNAPGENT_AUTH_TOKEN`), strict `Origin` rejection (non-wildcard CORS; rejects arbitrary web origins with `403`, unauthenticated requests with `401`), destructive/irreversible tool approval gates, and outbound secret redaction.
+- Added `native_host.py` Chrome/Edge Native Messaging host (`--install <EXT_ID>`) + extension popup pairing UI (`popup.html`, `popup.js`, `background.js`), VS Code Companion auto-token auth + `snapgent.copyAuthToken` command (`snapgent-vscode/extension.js`), and automatic Bearer auth in `snapgent_mcp.py`.
+- Added gateway-wide Emergency Stop (`POST /v1/emergency-stop`, `emergency_stop` / `clear_emergency_stop` WS frames, `trigger_emergency_stop` MCP tool, popup & Companion controls) and fixed `/health` `extension_connected` detection + `bridge.py` insomnia logger bug.
+
+## B. Daemon Spine & Single-Source Consolidation
+- Added daemon-side parallel batch orchestration (`AIGateway.run_subagent_batch`, `POST /v1/subagents/batch`, WS `gateway_subagents`, MCP `run_parallel_subagents`) and routed gateway-eligible batches in `background.js` through the Python spine.
+- Merged duplicated `vscode_mcp.py` (784 lines) and `antigravity_mcp.py` (762 lines) into canonical parameterized `ide_mcp.py` with thin backward-compatible shims (`vscode_mcp.py`, `antigravity_mcp.py`).
+- Removed duplicated tracked copies (`snapgent-app/extension/`, `snapgent-app/mcp/`, `snapgent-app/src/bridge-core.js`) and checked-in binaries (`bridge.exe`, `vscode_mcp.exe`); updated `snapgent-app` to launch canonical `bridge.py`/`bridge.exe` with an ephemeral auth token and load canonical `snapgent-extension/` (plus `snapgent-app/scripts/sync-assets.js` for `predist` packaging).
+- Updated `setup-config.ps1` to fall back cleanly to `vscode_mcp.py` when `vscode_mcp.exe` is absent; added `.github/workflows/release.yml` for CI-built Windows binaries & VSIX releases and expanded `.github/workflows/ci.yml` to test `snapgent-vscode/` and `snapgent-app/`.
+
+---
+
+# [LATEST] LLM Council Pass 2 — Auth, Single-ID Native Messaging & Out-of-DOM Approvals
+
+- **Host / Pinned-Origin / Split Tokens (`snapgent_security.py`, `bridge.py`, `ai_gateway.py`):**
+  - Enforced loopback-only HTTP `Host` validation (blocking DNS rebinding), pinned deterministic RSA `"key"` in `snapgent-extension/manifest.json` (`hachhoppoapibmblfedbhgnmjoehcjih`) as default `allowedExtensionIds`, disabled `?token=` WS/HTTP query strings in favor of `Sec-WebSocket-Protocol` (`snapgent.v1` + `snapgent-auth.*`), and split caller (`~/.snapgent/auth-token`) from UI approver (`~/.snapgent/approver-token`) authority (`bridge.py --rotate-tokens`).
+  - Added sensitive write path gating (`.git/hooks/*`, `.vscode/*`, `package.json`, `.github/workflows/*`, `~/.snapgent/*`) and sensitive read path gating (`.env*`, SSH keys, `~/.snapgent/auth-token`) alongside `DESTRUCTIVE_TOOLS`.
+- **Single-Binary Native Messaging & Zero-Storm Auth (`native_host.py`, `bridge.py`, `start.bat`, `Linux_Start.sh`, `MacOS_Start.command`, `.github/workflows/release.yml`):**
+  - Moved `"nativeMessaging"` to required `"permissions"` in `snapgent-extension/manifest.json`; compiled `--native-host` (and automatic `chrome-extension://` argv detection) directly into `bridge.py` / `bridge.exe` (`bridge.spec` hiddenimports); automated `--install-native-host` on startup; replaced blind 401/403 retry loops with terminal auth halt + one-shot Native Messaging refresh in `background.js` and `snapgent-vscode/extension.js`.
+- **Server-Authoritative Out-of-DOM Approval Broker (`bridge.py`, `ai_gateway.py`, `snapgent-vscode` v0.5.0, `snapgent-extension/popup`, `snapgent-app`):**
+  - Deleted caller-asserted `"approved": true` (`bridge.py`) and web-DOM `window.confirm()` (`core/main.js`). High-impact calls across `:17613`, `:17614`, and `snapgent_mcp.py` pause on a server-held `asyncio.Future` keyed by single-use `(approval_id, args_hash)`, routed to IDE Companion (`showWarningMessage` + sidebar panel), Snapgent App native dialog, or privileged extension popup (with badge & cross-UI dismissal, caller disconnect cancellation, and `:17614` SSE keepalives).
+
+---
+
+# [LATEST] Craft Anything ↔ Snapgent AI Gateway (`browser:*`) Integration
+
+## A. Root Causes Resolved
+1. **OpenAI `tools` / `tool_calls` Bridge for `browser:*` Providers (`ai_gateway.py`, `bridge.py`):**
+   - Added `_normalize_openai_tool_specs`, `_inject_browser_tools_prompt`, and `_parse_browser_tool_calls` in `ai_gateway.py` so OpenAI clients like Craft Anything (`POST /v1/chat/completions` with `model="browser/gemini"` and `tools=[...]`) have their tool definitions injected into the browser prompt and `<tool_call>...</tool_call>` (or fenced JSON tool-call blocks) parsed back into standard OpenAI `choices[0].message.tool_calls` with `finish_reason: "tool_calls"`.
+   - Updated SSE streaming (`stream: true`) on `/v1/chat/completions` in `ai_gateway.py` to emit `delta.tool_calls` chunks and `finish_reason: "tool_calls"` when tool calls are present.
+   - Updated `execute_browser_chat` in `bridge.py` to serialize multi-turn `assistant.tool_calls` and `role: "tool"` (`[TOOL_RESULT name=... tool_call_id=...]`) messages cleanly.
+2. **Pure Inference Mode for `allow_tools: false` Subagents (`snapgent-extension/core/main.js`, `bridge.py`):**
+   - When `runSubagentTask` runs with `allowTools === false` (used by `browser_chat` from `:17614`), `core/main.js` now skips loading or injecting Snapgent's own VS Code/Antigravity MCP `systemPrompt()` and bypasses local Snapgent tool-call interception in `waitForResponse`, preventing target conflict (`"the selected snapgent target is VS Code, and those Craft Anything tools are not currently available"`).
+3. **Debug Logging & MCP `"enabled": false` Toggle (`bridge.py`, `config.json`):**
+   - Added full lifecycle logging (`[browser_chat] -> start`, `<- ok`, `<- error`, `<- timeout`) in `Bridge.execute_browser_chat` to `logs/bridge_debug.log`.
+   - Updated `Bridge.load_config()` to skip `mcpServers` entries where `"enabled": false`.
+4. **Native Loopback Compatibility & MCP Tool Cache Refresh (`snapgent_security.py`, `ai_gateway.py`, `config.json`):**
+   - Added `"allowNativeLoopbackWithoutToken"` support in `snapgent_security.py` / `ai_gateway.py` (enabled in local `config.json`) so native desktop OpenAI-compatible clients on `127.0.0.1` that carry no `Origin` and no `Sec-Fetch-*` browser headers work seamlessly even when they don't configure an `api_key`, while browser requests remain strictly token- and origin-gated.
+   - Refreshed `C:\Users\ENKIU\AppData\Roaming\craft-anything\plugins\snapgent.tools.json` with all 5 `snapgent_mcp.py` tools.

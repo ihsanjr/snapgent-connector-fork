@@ -7,13 +7,67 @@ const vscode = require('vscode');
 const STATE_DIR = path.join(os.homedir(), '.snapgent');
 const STATE_FILE = path.join(STATE_DIR, 'active-workspace.json');
 const DIAGNOSTICS_FILE = path.join(STATE_DIR, 'diagnostics.json');
+const AUTH_TOKEN_FILE = path.join(STATE_DIR, 'auth-token');
+const APPROVER_TOKEN_FILE = path.join(STATE_DIR, 'approver-token');
+const WS_SUBPROTOCOL = 'snapgent.v1';
+const COMPANION_VERSION = '0.5.0';
 const MAX_LOGS = 80;
 const MAX_DIAGNOSTICS = 200;
+
+function readBridgeAuthToken(tokenFile = AUTH_TOKEN_FILE) {
+  const envTok = String(process.env.SNAPGENT_AUTH_TOKEN || '').trim();
+  if (envTok) {
+    return envTok;
+  }
+  try {
+    if (fs.existsSync(tokenFile)) {
+      const tok = fs.readFileSync(tokenFile, 'utf8').trim();
+      if (tok) return tok;
+    }
+  } catch {
+    // Ignore read errors
+  }
+  return '';
+}
+
+function readBridgeApproverToken(approverFile = APPROVER_TOKEN_FILE, fallbackFile = AUTH_TOKEN_FILE) {
+  const envTok = String(process.env.SNAPGENT_APPROVER_TOKEN || '').trim();
+  if (envTok) {
+    return envTok;
+  }
+  try {
+    if (fs.existsSync(approverFile)) {
+      const tok = fs.readFileSync(approverFile, 'utf8').trim();
+      if (tok) return tok;
+    }
+  } catch {
+    // Ignore read errors
+  }
+  return readBridgeAuthToken(fallbackFile);
+}
+
+function buildBridgeWsUrl(port) {
+  // Never pass tokens in WebSocket query strings; credentials use Sec-WebSocket-Protocol.
+  return `ws://127.0.0.1:${port}`;
+}
+
+function buildBridgeWsSubprotocols(token) {
+  const cleaned = typeof token === 'string' ? token.trim() : '';
+  if (!cleaned) {
+    return [WS_SUBPROTOCOL];
+  }
+  if (/^[A-Za-z0-9._-]+$/.test(cleaned)) {
+    return [WS_SUBPROTOCOL, `snapgent-auth.${cleaned}`];
+  }
+  const encoded = Buffer.from(cleaned, 'utf8').toString('base64url');
+  return [WS_SUBPROTOCOL, `snapgent-auth-b64.${encoded}`];
+}
 
 let statusBarItem = null;
 let sidebarProvider = null;
 let socket = null;
 let reconnectTimer = null;
+let failedConnects = 0;
 let workspaceSyncTimer = null;
 let diagnosticsSyncTimer = null;
 let isDisposing = false;
@@ -24,6 +78,8 @@ const MAX_RUNS = 15;
 let bridgeState = {
   connected: false,
   connecting: false,
+  canApprove: false,
+  authHalted: false,
   busy: false,
   busyText: '',
   bridgeVersion: null,
@@ -32,6 +88,7 @@ let bridgeState = {
   toolCount: 0,
   activeTasks: [],
   recentRuns: [],
+  pendingApprovals: [],
   lastSyncAt: null,
   logs: [],
 };
@@ -125,6 +182,8 @@ function pushSidebarState() {
     workspace: getPrimaryWorkspacePath(),
     connected: bridgeState.connected,
     connecting: bridgeState.connecting,
+    canApprove: bridgeState.canApprove,
+    authHalted: bridgeState.authHalted,
     busy: bridgeState.busy,
     busyText: bridgeState.busyText,
     bridgeVersion: bridgeState.bridgeVersion,
@@ -133,6 +192,7 @@ function pushSidebarState() {
     toolCount: bridgeState.toolCount,
     activeTasks: bridgeState.activeTasks,
     recentRuns: bridgeState.recentRuns,
+    pendingApprovals: bridgeState.pendingApprovals,
     skills: listWorkspaceSkills(),
     lastSyncAt: bridgeState.lastSyncAt,
     logs: bridgeState.logs,
@@ -355,13 +415,100 @@ function updateStatusBar() {
 }
 
 function scheduleReconnect() {
-  if (isDisposing || reconnectTimer) {
+  if (isDisposing || reconnectTimer || bridgeState.authHalted) {
     return;
   }
+  // Back off 5s -> 60s while handshakes keep failing (bridge down)
+  // so offline retries stay quiet; terminal 401/403 halts retries completely.
+  const delay = Math.min(5000 * 2 ** Math.min(failedConnects, 4), 60000);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connectBridge();
-  }, 5000);
+  }, delay);
+}
+
+async function probeBridgeAuthError(port, token) {
+  if (typeof fetch !== 'function') {
+    return { status: 0, code: '' };
+  }
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 1500) : null;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/`, {
+      method: 'GET',
+      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
+    const code = res.headers && typeof res.headers.get === 'function'
+      ? String(res.headers.get('X-Snapgent-Auth-Error') || '').trim()
+      : '';
+    return { status: res.status, code };
+  } catch {
+    return { status: 0, code: '' };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function sendClientHello() {
+  sendBridgeMessage({
+    type: 'client_hello',
+    client_type: detectIdeId(),
+    client_version: COMPANION_VERSION,
+    focused: Boolean(vscode.window.state && vscode.window.state.focused),
+  });
+}
+
+function resolveApprovalDecision(approvalId, argsHash, approved) {
+  if (!approvalId) {
+    return;
+  }
+  const idx = bridgeState.pendingApprovals.findIndex((a) => a.approval_id === approvalId);
+  if (idx < 0) {
+    return;
+  }
+  bridgeState.pendingApprovals.splice(idx, 1);
+  sendBridgeMessage({
+    type: 'approval_decision',
+    id: `approval-${Date.now()}`,
+    approval_id: approvalId,
+    args_hash: argsHash || '',
+    approved: Boolean(approved),
+  });
+  addLog(approved ? 'info' : 'warn', `${approved ? 'Approved' : 'Denied'} gated tool (${approvalId.slice(0, 8)})`);
+  pushSidebarState();
+}
+
+function handleIncomingApprovalRequest(data) {
+  const approvalId = String(data.approval_id || '').trim();
+  if (!approvalId) {
+    return;
+  }
+  const entry = {
+    approval_id: approvalId,
+    server: String(data.server || 'mcp'),
+    tool: String(data.tool || 'tool'),
+    category: String(data.category || 'gated'),
+    reason: String(data.reason || 'High-impact action requires approval.'),
+    args_hash: String(data.args_hash || ''),
+    arguments_preview: String(data.arguments_preview || '{}'),
+    requester: String(data.requester || 'local'),
+    timeout_seconds: Number(data.timeout_seconds || 60),
+  };
+  bridgeState.pendingApprovals = bridgeState.pendingApprovals.filter((a) => a.approval_id !== approvalId);
+  bridgeState.pendingApprovals.unshift(entry);
+  addLog('warn', `Approval requested: ${entry.server}/${entry.tool} (${entry.category})`);
+  pushSidebarState();
+
+  const summary = `Snapgent approval required: ${entry.server}/${entry.tool} — ${entry.reason} | Args: ${entry.arguments_preview.slice(0, 140)}`;
+  Promise.resolve(
+    vscode.window.showWarningMessage(summary, 'Approve', 'Deny')
+  ).then((choice) => {
+    if (!choice) {
+      return;
+    }
+    resolveApprovalDecision(approvalId, entry.args_hash, choice === 'Approve');
+  }).catch(() => {});
 }
 
 function sendBridgeMessage(message) {
@@ -376,9 +523,13 @@ function sendBridgeMessage(message) {
   }
 }
 
-function connectBridge() {
+function connectBridge(forceRetry = false) {
   if (isDisposing) {
     return;
+  }
+  if (forceRetry) {
+    bridgeState.authHalted = false;
+    failedConnects = 0;
   }
   if (typeof WebSocket !== 'function') {
     bridgeState.connected = false;
@@ -393,19 +544,24 @@ function connectBridge() {
   }
 
   const port = getBridgePort();
-  const url = `ws://127.0.0.1:${port}`;
+  const authToken = readBridgeApproverToken();
+  const url = buildBridgeWsUrl(port);
+  const subprotocols = buildBridgeWsSubprotocols(authToken);
   bridgeState.connecting = true;
   updateStatusBar();
   pushSidebarState();
 
   try {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, subprotocols);
     socket = ws;
 
     ws.addEventListener('open', () => {
+      failedConnects = 0;
       bridgeState.connected = true;
       bridgeState.connecting = false;
+      bridgeState.authHalted = false;
       addLog('info', `Connected to bridge on port ${port}`);
+      sendClientHello();
       updateStatusBar();
       pushSidebarState();
     });
@@ -416,6 +572,12 @@ function connectBridge() {
         if (data.type === 'connected' || data.type === 'tools' || data.type === 'mcp_status') {
           bridgeState.connected = true;
           bridgeState.connecting = false;
+          if (typeof data.can_approve === 'boolean') {
+            bridgeState.canApprove = data.can_approve;
+          }
+          if (Array.isArray(data.pending_approvals)) {
+            bridgeState.pendingApprovals = data.pending_approvals;
+          }
           if (data.bridge_version) {
             bridgeState.bridgeVersion = data.bridge_version;
           }
@@ -429,6 +591,24 @@ function connectBridge() {
           addLog('info', `Update (${data.type}): ${bridgeState.toolCount} tools, ${bridgeState.servers.length} servers`);
           updateStatusBar();
           pushSidebarState();
+        } else if (data.type === 'client_hello_ack') {
+          if (typeof data.can_approve === 'boolean') {
+            bridgeState.canApprove = data.can_approve;
+          }
+          if (Array.isArray(data.pending_approvals)) {
+            bridgeState.pendingApprovals = data.pending_approvals;
+          }
+          pushSidebarState();
+        } else if (data.type === 'approval_request') {
+          handleIncomingApprovalRequest(data);
+        } else if (data.type === 'approval_resolved') {
+          const aid = String(data.approval_id || '');
+          const before = bridgeState.pendingApprovals.length;
+          bridgeState.pendingApprovals = bridgeState.pendingApprovals.filter((a) => a.approval_id !== aid);
+          if (before !== bridgeState.pendingApprovals.length) {
+            addLog('info', `Approval ${aid.slice(0, 8)} ${data.approved ? 'approved' : (data.reason || 'denied')} by ${data.resolved_by || 'ui'}`);
+            pushSidebarState();
+          }
         } else if (data.type === 'tool_progress') {
           const taskId = String(data.id || `${data.tool || 'tool'}-${Date.now()}`);
           const toolName = String(data.tool || data.name || 'unknown');
@@ -457,6 +637,9 @@ function connectBridge() {
           }
           updateStatusBar();
           pushSidebarState();
+        } else if (data.type === 'tool_approval_required') {
+          addLog('warn', `Approval required for gated tool: ${data.server || 'mcp'}/${data.tool || data.name || 'unknown'}`);
+          pushSidebarState();
         } else if (data.type === 'run_terminal' && typeof data.command === 'string' && data.command.trim()) {
           runCommandInTerminal(data.command.trim(), data.cwd || getPrimaryWorkspacePath());
         }
@@ -472,13 +655,41 @@ function connectBridge() {
       const wasConnected = bridgeState.connected;
       bridgeState.connected = false;
       bridgeState.connecting = false;
+      bridgeState.canApprove = false;
       bridgeState.activeTasks = [];
+      bridgeState.pendingApprovals = [];
       if (wasConnected) {
         addLog('warn', 'Bridge closed; retry scheduled in 5s');
+        updateStatusBar();
+        pushSidebarState();
+        scheduleReconnect();
+        return;
       }
-      updateStatusBar();
-      pushSidebarState();
-      scheduleReconnect();
+      failedConnects += 1;
+      probeBridgeAuthError(port, authToken).then((probe) => {
+        if (probe.status === 401 || probe.status === 403) {
+          const freshToken = readBridgeApproverToken();
+          if (freshToken && freshToken !== authToken) {
+            failedConnects = 0;
+            connectBridge();
+            return;
+          }
+          bridgeState.authHalted = true;
+          addLog(
+            'error',
+            `Bridge rejected connection (${probe.status} ${probe.code || 'auth'}). Check ~/.snapgent/approver-token and click Refresh bridge.`
+          );
+          updateStatusBar();
+          pushSidebarState();
+          return;
+        }
+        if (failedConnects === 1 && !authToken) {
+          addLog('warn', 'No bridge token found (~/.snapgent/approver-token); start the bridge once to create it');
+        }
+        updateStatusBar();
+        pushSidebarState();
+        scheduleReconnect();
+      });
     });
 
     ws.addEventListener('error', () => {
@@ -804,13 +1015,39 @@ async function copyWorkspaceContextBundle() {
 }
 
 async function cancelSubagents() {
-  if (!sendBridgeMessage({ type: 'cancel_subagents', id: `vscode-cancel-${Date.now()}` })) {
-    addLog('warn', 'Cancel subagents skipped: bridge offline');
+  const sentStop = sendBridgeMessage({
+    type: 'emergency_stop',
+    active: true,
+    reason: 'Emergency stop triggered from VS Code Companion.',
+    id: `vscode-stop-${Date.now()}`,
+  });
+  if (!sentStop) {
+    addLog('warn', 'Emergency stop skipped: bridge offline');
     vscode.window.showWarningMessage('Snapgent: Bridge is offline');
     return;
   }
-  addLog('warn', 'Sent Emergency Stop (cancel_subagents) to bridge');
-  vscode.window.showWarningMessage('Snapgent: Sent Emergency Stop for active subagents');
+  addLog('warn', 'Sent Emergency Stop (emergency_stop + cancel_subagents) to bridge');
+  vscode.window.showWarningMessage('Snapgent: Emergency Stop activated (subagents cancelled and tool execution paused)');
+}
+
+async function clearEmergencyStop() {
+  if (!sendBridgeMessage({ type: 'clear_emergency_stop', id: `vscode-resume-${Date.now()}` })) {
+    vscode.window.showWarningMessage('Snapgent: Bridge is offline');
+    return;
+  }
+  addLog('info', 'Cleared bridge Emergency Stop');
+  vscode.window.showInformationMessage('Snapgent: Emergency Stop cleared');
+}
+
+async function copyBridgeAuthToken() {
+  const token = readBridgeAuthToken();
+  if (!token) {
+    vscode.window.showWarningMessage('Snapgent: No bridge auth token found at ~/.snapgent/auth-token. Start bridge.py first.');
+    return;
+  }
+  await vscode.env.clipboard.writeText(token);
+  addLog('info', 'Copied bridge pairing token to clipboard');
+  vscode.window.showInformationMessage('Snapgent: Copied bridge pairing token (~/.snapgent/auth-token) to clipboard');
 }
 
 async function restartMcpServers() {
@@ -874,9 +1111,19 @@ async function openBridgeMenu() {
       action: () => copyWorkspaceContextBundle(),
     },
     {
-      label: '$(stop-circle) Emergency stop subagents',
-      description: 'Send cancel_subagents signal to bridge',
+      label: '$(stop-circle) Emergency stop subagents & tools',
+      description: 'Activate bridge emergency stop & cancel subagents',
       action: () => cancelSubagents(),
+    },
+    {
+      label: '$(play-circle) Clear emergency stop',
+      description: 'Resume bridge tool execution',
+      action: () => clearEmergencyStop(),
+    },
+    {
+      label: '$(key) Copy bridge pairing token',
+      description: 'Copy ~/.snapgent/auth-token for browser extension pairing',
+      action: () => copyBridgeAuthToken(),
     },
   ];
 
@@ -914,7 +1161,11 @@ class SnapgentSidebarProvider {
           syncActiveWorkspace(false);
           break;
         case 'refreshBridge':
+          connectBridge(true);
           await refreshBridge();
+          break;
+        case 'approvalDecision':
+          resolveApprovalDecision(msg.approval_id, msg.args_hash, Boolean(msg.approved));
           break;
         case 'restartMcp':
           await restartMcpServers();
@@ -1362,6 +1613,41 @@ class SnapgentSidebarProvider {
     }
     .muted { font-size: 11px; color: var(--text-muted); }
     .hidden { display: none; }
+    .approval-panel { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+    .approval-card {
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--hairline);
+      background: var(--card-hover);
+      margin-bottom: 8px;
+    }
+    .approval-card:last-child { margin-bottom: 0; }
+    .approval-title { font-weight: 600; color: var(--warn); font-size: 11.5px; }
+    .approval-reason { font-size: 11px; color: var(--text-secondary); margin-top: 3px; }
+    .approval-args {
+      margin-top: 6px;
+      padding: 6px;
+      border-radius: 6px;
+      background: color-mix(in srgb, var(--vscode-foreground, #e4e4e7) 4%, transparent);
+      font-family: var(--vscode-editor-font-family, monospace);
+      font-size: 10.5px;
+      word-break: break-all;
+      max-height: 64px;
+      overflow-y: auto;
+    }
+    .approval-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+    .approval-btn {
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--hairline);
+      background: var(--card);
+      color: var(--text-primary);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .approval-btn.approve { border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); }
+    .approval-btn.deny { border-color: color-mix(in srgb, var(--err) 45%, transparent); color: var(--err); }
   </style>
 </head>
 <body>
@@ -1434,6 +1720,16 @@ class SnapgentSidebarProvider {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6"/></svg>
           <span>Stop subagents</span>
         </button>
+      </div>
+
+      <div class="panel approval-panel hidden" id="approvalPanel">
+        <div class="row" style="margin-bottom:8px">
+          <div class="section-label">
+            <span>Pending approvals</span>
+          </div>
+          <span class="mono-num" id="approvalCount">0</span>
+        </div>
+        <div id="approvalList"></div>
       </div>
 
       <div class="panel">
@@ -1517,6 +1813,9 @@ class SnapgentSidebarProvider {
     const skillList = document.getElementById('skillList');
     const activeCount = document.getElementById('activeCount');
     const activityFeed = document.getElementById('activityFeed');
+    const approvalPanel = document.getElementById('approvalPanel');
+    const approvalCount = document.getElementById('approvalCount');
+    const approvalList = document.getElementById('approvalList');
     const serverList = document.getElementById('serverList');
     const toolList = document.getElementById('toolList');
     const toolSearch = document.getElementById('toolSearch');
@@ -1601,6 +1900,38 @@ class SnapgentSidebarProvider {
       toolList.querySelectorAll('.tool-row').forEach((btn) => {
         btn.addEventListener('click', () => {
           vscode.postMessage({ type: 'copyTool', name: btn.getAttribute('data-tool') });
+        });
+      });
+    }
+
+    function renderApprovals(items) {
+      const list = Array.isArray(items) ? items : [];
+      approvalPanel.classList.toggle('hidden', list.length === 0);
+      approvalCount.textContent = String(list.length);
+      if (list.length === 0) {
+        approvalList.innerHTML = '';
+        return;
+      }
+      approvalList.innerHTML = list.map((item) => {
+        const aid = escapeHtml(item.approval_id || '');
+        const hash = escapeHtml(item.args_hash || '');
+        return '<div class="approval-card">'
+          + '<div class="approval-title">' + escapeHtml((item.server || 'mcp') + '/' + (item.tool || 'tool')) + ' (' + escapeHtml(item.category || 'gated') + ')</div>'
+          + '<div class="approval-reason">' + escapeHtml(item.reason || '') + '</div>'
+          + '<div class="approval-args">' + escapeHtml(item.arguments_preview || '{}') + '</div>'
+          + '<div class="approval-btns">'
+          + '<button class="approval-btn approve" data-approval-id="' + aid + '" data-args-hash="' + hash + '" data-approved="1">Approve</button>'
+          + '<button class="approval-btn deny" data-approval-id="' + aid + '" data-args-hash="' + hash + '" data-approved="0">Deny</button>'
+          + '</div></div>';
+      }).join('');
+      approvalList.querySelectorAll('.approval-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          vscode.postMessage({
+            type: 'approvalDecision',
+            approval_id: btn.getAttribute('data-approval-id'),
+            args_hash: btn.getAttribute('data-args-hash'),
+            approved: btn.getAttribute('data-approved') === '1',
+          });
         });
       });
     }
@@ -1693,6 +2024,7 @@ class SnapgentSidebarProvider {
         serverList.textContent = 'No servers reported';
       }
 
+      renderApprovals(s.pendingApprovals || []);
       renderSkills(s.skills || []);
       renderTools(s.tools || []);
       renderLogs(s.logs || []);
@@ -1733,9 +2065,14 @@ function activate(context) {
     vscode.commands.registerCommand('snapgent.previewChanges', previewGitChanges),
     vscode.commands.registerCommand('snapgent.copyContextBundle', copyWorkspaceContextBundle),
     vscode.commands.registerCommand('snapgent.cancelSubagents', cancelSubagents),
+    vscode.commands.registerCommand('snapgent.clearEmergencyStop', clearEmergencyStop),
+    vscode.commands.registerCommand('snapgent.copyAuthToken', copyBridgeAuthToken),
     vscode.window.onDidChangeWindowState((state) => {
       if (state.focused) {
         syncActiveWorkspace(true);
+      }
+      if (bridgeState.connected) {
+        sendClientHello();
       }
     }),
     vscode.window.onDidChangeActiveTextEditor(() => {
@@ -1789,4 +2126,9 @@ function deactivate() {
 module.exports = {
   activate,
   deactivate,
+  readBridgeAuthToken,
+  readBridgeApproverToken,
+  buildBridgeWsUrl,
+  buildBridgeWsSubprotocols,
+  normalizeToolList,
 };

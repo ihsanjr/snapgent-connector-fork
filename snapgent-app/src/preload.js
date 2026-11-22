@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Page preload for the AI site view. contextIsolation is OFF so the extension
-// scripts see the real page DOM, exactly like content scripts do.
-// Security: only allow-listed provider hosts get the bridge shim; ipcRenderer
-// stays inside this closure and is never attached to window.
+// Page preload for the AI site view. Loads canonical scripts from snapgent-extension/
+// in dev mode (or staged extension/ inside packaged builds) so there is a single source of truth.
 const { ipcRenderer, webFrame } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
-const EXT = path.join(__dirname, "..", "extension");
+function resolveExtensionRoot() {
+  const staged = path.join(__dirname, "..", "extension");
+  if (fs.existsSync(path.join(staged, "core", "main.js"))) return staged;
+  const canonical = path.resolve(__dirname, "..", "..", "snapgent-extension");
+  if (fs.existsSync(path.join(canonical, "core", "main.js"))) return canonical;
+  return staged;
+}
+
+const EXT = resolveExtensionRoot();
 const VERSION = "3.9.11";
 
-// hostname -> provider file (mirrors manifest.json content_scripts)
+// hostname -> provider file (mirrors snapgent-extension/manifest.json)
 const PROVIDERS = {
   "chat.deepseek.com": "deepseek",
   "chatgpt.com": "chatgpt",
@@ -28,7 +34,6 @@ const PROVIDERS = {
   "grok.com": "grok",
   "chat.mistral.ai": "mistral",
 };
-// MAIN-world helper scripts that run at document_start
 const MAIN_WORLD = {
   "chatgpt.com": "chatgpt-cm",
   "chat.openai.com": "chatgpt-cm",
@@ -44,14 +49,12 @@ function read(rel) {
 }
 
 if (provider && isTop && location.protocol === "https:") {
-  // ---- keep the agent running when the window is minimised / covered
   try {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
     document.hasFocus = () => true;
   } catch {}
 
-  // ---- chrome.* shim (only what the extension code uses)
   const listeners = new Set();
   let lastError = undefined;
   const runtime = {
@@ -84,18 +87,17 @@ if (provider && isTop && location.protocol === "https:") {
     for (const fn of [...listeners]) { try { fn(msg, {}, () => {}); } catch {} }
   });
 
-  // ---- MAIN-world helper scripts (document_start)
   const mainName = MAIN_WORLD[host];
   if (mainName) {
     const code = read(`providers/${mainName}.js`);
     if (code) webFrame.executeJavaScript(code).catch(() => {});
   }
 
-  // ---- content scripts (document_idle), same order as manifest.json
+  // Same content-script injection order as snapgent-extension/manifest.json
   async function inject() {
     const css = read("overlay.css");
     if (css) { try { webFrame.insertCSS(css); } catch {} }
-    for (const rel of ["core/config.js", "core/parser.js", `providers/${provider}.js`, "core/main.js"]) {
+    for (const rel of ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", `providers/${provider}.js`, "core/main.js"]) {
       const code = read(rel);
       if (!code) { console.error("[snapgent] missing", rel); return; }
       try { await webFrame.executeJavaScript(code); } catch (e) { console.error("[snapgent] inject failed", rel, e); return; }

@@ -30,6 +30,33 @@ class SetupConfigTests(unittest.TestCase):
             [str(setup_config.VSCODE_MCP)],
         )
 
+    def test_setup_preserves_enabled_false_flag(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "config.json"
+            fake_studio = Path(temp_dir) / "StudioMCP"
+            fake_studio.write_text("#!/bin/sh\n", encoding="utf-8")
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "roblox": {"command": str(fake_studio), "args": [], "enabled": False}
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(setup_config.sys, "platform", "linux"), patch.object(
+                setup_config, "CONFIG_PATH", config_path
+            ), patch.object(
+                setup_config, "_roblox_studio_mcp", return_value=fake_studio
+            ), patch.object(
+                setup_config, "_effectcraft_cli", return_value=None
+            ):
+                result = setup_config.main()
+            self.assertEqual(result, 0)
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertFalse(config["mcpServers"]["roblox"]["enabled"])
+
     def test_linux_effectcraft_cli_is_discovered_from_path(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             cli = Path(temp_dir) / "effectcraft-cli"

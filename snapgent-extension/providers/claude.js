@@ -45,11 +45,13 @@ const ZSProvider = (() => {
     STABLE_MS: 10000,
     RESPONSE_TIMEOUT_MS: 300000,
   };
+  const BLOCK_TAGS = /^(?:P|DIV|PRE|LI|UL|OL|BLOCKQUOTE|H[1-6]|TABLE|TR|SECTION|ARTICLE|HR|BUTTON)$/;
   const visible = (el) => !!el && el.isConnected && el.getClientRects().length > 0;
   const without = (root, excludeSel) => {
     if (!root) return "";
-    const skip = [".zs-chip", ".sr-only", "[aria-hidden=true]", "[data-cds=RelativeTime]", S.thinking, excludeSel].filter(Boolean).join(",");
+    const skip = [".zs-chip", ".sr-only", "[aria-hidden=true]", "[data-cds=RelativeTime]", "button", S.thinking, excludeSel].filter(Boolean).join(",");
     let text = "";
+    const breakLine = () => { if (text && !text.endsWith("\n")) text += "\n"; };
     const visit = (node) => {
       if (node.nodeType === Node.TEXT_NODE) {
         text += node.nodeValue || "";
@@ -57,7 +59,11 @@ const ZSProvider = (() => {
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
       if (node.matches(skip)) return;
+      if (node.tagName === "BR") { text += "\n"; return; }
+      const isBlock = BLOCK_TAGS.test(node.tagName);
+      if (isBlock) breakLine();
       for (const child of node.childNodes) visit(child);
+      if (isBlock) breakLine();
     };
     visit(root);
     return text;

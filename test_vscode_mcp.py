@@ -17,11 +17,11 @@ class VscodeMcpTests(unittest.TestCase):
         self.addCleanup(self.root_patch.stop)
         self.addCleanup(self.temp.cleanup)
 
-    def test_catalog_has_29_unique_tools(self):
+    def test_catalog_has_30_unique_tools(self):
         names = [tool["name"] for tool in vscode_mcp.TOOLS]
-        self.assertEqual(len(names), 29)
-        self.assertEqual(len(set(names)), 29)
-        for name in ("delete_file", "apply_patch", "git_add", "git_commit"):
+        self.assertEqual(len(names), 30)
+        self.assertEqual(len(set(names)), 30)
+        for name in ("delete_file", "apply_patch", "git_add", "git_commit", "get_diagnostics"):
             self.assertIn(name, names)
 
     def test_delete_file_refuses_unsafe_targets(self):

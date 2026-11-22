@@ -78,15 +78,21 @@ const ZSProvider = (() => {
   // text extraction walks the tree and skips those (and any excluded) subtrees.
   const SR_HIDDEN = ".cdk-visually-hidden, [class*='screen-reader']";
   const UI_NOISE = "mat-chip-set, mat-chip-listbox, mat-chip, [class*='follow-up'], [class*='followup'], [class*='suggestion'], [class*='elicitation'], button";
+  const BLOCK_TAGS = /^(?:P|DIV|PRE|LI|UL|OL|BLOCKQUOTE|H[1-6]|TABLE|TR|SECTION|ARTICLE|HR|QUERY-TEXT-LINE)$/;
   function textWithout(root, excludeSel) {
     if (!root) return "";
     const skip = SR_HIDDEN + ", " + UI_NOISE + (excludeSel ? ", " + excludeSel : "");
     let t = "";
+    const breakLine = () => { if (t && !t.endsWith("\n")) t += "\n"; };
     const walk = (n) => {
       if (n.nodeType === 3) { t += n.nodeValue; return; }
       if (n.nodeType !== 1) return;
       if (n.matches && n.matches(skip)) return;
+      if (n.tagName === "BR") { t += "\n"; return; }
+      const isBlock = BLOCK_TAGS.test(n.tagName);
+      if (isBlock) breakLine();
       for (const c of n.childNodes) walk(c);
+      if (isBlock) breakLine();
     };
     walk(root);
     return t;

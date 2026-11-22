@@ -1,0 +1,76 @@
+name: Release Binaries & VSIX
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "V*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-binaries:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install build & test dependencies
+        run: pip install pyinstaller pytest websockets
+      - name: Run Python test suite
+        run: pytest -v
+      - name: Build bridge.exe and vscode_mcp.exe
+        run: |
+          pyinstaller --noconfirm --clean bridge.spec
+          pyinstaller --noconfirm --clean vscode_mcp.spec
+      - name: Package Windows release bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-bundle | Out-Null
+          Copy-Item dist/bridge.exe, dist/vscode_mcp.exe, start.bat, setup-config.ps1, README.md, LICENSE release-bundle/
+          Copy-Item -Recurse snapgent-extension release-bundle/snapgent-extension
+          Compress-Archive -Path release-bundle/* -DestinationPath snapgent-windows-bundle.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-binaries
+          path: |
+            dist/bridge.exe
+            dist/vscode_mcp.exe
+            snapgent-windows-bundle.zip
+
+  build-vscode-vsix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Test and package SnapgentV3 Companion VSIX
+        run: |
+          node --check snapgent-vscode/extension.js
+          node snapgent-vscode/test-extension.js
+          cd snapgent-vscode
+          npx --yes @vscode/vsce package --allow-missing-repository --skip-license
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-companion-vsix
+          path: snapgent-vscode/*.vsix
+
+  publish-release:
+    needs: [build-windows-binaries, build-vscode-vsix]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/windows-binaries/*
+            artifacts/vscode-companion-vsix/*

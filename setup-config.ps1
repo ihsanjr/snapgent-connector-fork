@@ -20,10 +20,47 @@ function Set-ConfigProperty {
     }
 }
 
-$vscodeMcp = Join-Path $PSScriptRoot "vscode_mcp.exe"
-if (-not (Test-Path -LiteralPath $vscodeMcp -PathType Leaf)) {
-    throw "VS Code MCP was not found at '$vscodeMcp'. Extract the whole release, then run start.bat again."
+function Set-McpServer {
+    param(
+        [System.Management.Automation.PSObject]$Servers,
+        [string]$ServerId,
+        [System.Management.Automation.PSObject]$NewServer
+    )
+
+    if ($Servers.PSObject.Properties[$ServerId]) {
+        $existing = $Servers.$ServerId
+        if ($existing -is [System.Management.Automation.PSCustomObject] -and $existing.PSObject.Properties["enabled"]) {
+            Set-ConfigProperty -Object $NewServer -Name "enabled" -Value $existing.enabled
+        }
+        $Servers.$ServerId = $NewServer
+    }
+    else {
+        $Servers | Add-Member -MemberType NoteProperty -Name $ServerId -Value $NewServer
+    }
 }
+
+$vscodeMcpExe = Join-Path $PSScriptRoot "vscode_mcp.exe"
+$vscodeMcpScript = Join-Path $PSScriptRoot "vscode_mcp.py"
+$vscodeMcpCommand = $null
+$vscodeMcpArgs = @()
+
+if (Test-Path -LiteralPath $vscodeMcpExe -PathType Leaf) {
+    $vscodeMcpCommand = $vscodeMcpExe
+    $vscodeMcpArgs = @()
+}
+elseif (Test-Path -LiteralPath $vscodeMcpScript -PathType Leaf) {
+    $pyLauncherVscode = Get-Command py.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    $pythonVscode = if ($pyLauncherVscode) { $pyLauncherVscode.Source } else { (Get-Command python.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+    if (-not $pythonVscode) {
+        throw "Neither vscode_mcp.exe nor Python (for vscode_mcp.py) was found next to start.bat. Install Python 3 or extract a full GitHub Release."
+    }
+    $vscodeMcpCommand = $pythonVscode
+    $vscodeMcpArgs = if ($pyLauncherVscode) { @('-3', $vscodeMcpScript) } else { @($vscodeMcpScript) }
+}
+else {
+    throw "VS Code MCP was not found at '$vscodeMcpExe' or '$vscodeMcpScript'. Extract the whole release, then run start.bat again."
+}
+$vscodeMcp = if ($vscodeMcpArgs.Count -gt 0) { $vscodeMcpScript } else { $vscodeMcpExe }
 
 $antigravityMcpScript = Join-Path $PSScriptRoot "antigravity_mcp.py"
 
@@ -69,10 +106,11 @@ if ($vscodeServer -isnot [System.Management.Automation.PSCustomObject]) {
 
 $configuredCommand = $vscodeServer.command
 $usesBundledVscode = [string]::IsNullOrWhiteSpace($configuredCommand) -or
-    [System.IO.Path]::GetFileName($configuredCommand) -ieq "vscode_mcp.exe"
+    [System.IO.Path]::GetFileName($configuredCommand) -ieq "vscode_mcp.exe" -or
+    ([System.IO.Path]::GetFileName($configuredCommand) -iin @("py.exe", "python.exe", "python") -and -not (Test-Path -LiteralPath $configuredCommand -PathType Leaf))
 if ($usesBundledVscode) {
-    Set-ConfigProperty -Object $vscodeServer -Name "command" -Value $vscodeMcp
-    Set-ConfigProperty -Object $vscodeServer -Name "args" -Value @()
+    Set-ConfigProperty -Object $vscodeServer -Name "command" -Value $vscodeMcpCommand
+    Set-ConfigProperty -Object $vscodeServer -Name "args" -Value $vscodeMcpArgs
     if ($vscodeServer.PSObject.Properties["env"]) {
         if ($vscodeServer.env -isnot [System.Management.Automation.PSCustomObject]) {
             throw "'$ConfigPath' must contain an object named 'mcpServers.vscode.env'."
@@ -92,12 +130,7 @@ if ($studioMcp) {
         args = @("--stdio")
     }
 
-    if ($configuration.mcpServers.PSObject.Properties["roblox"]) {
-        $configuration.mcpServers.roblox = $robloxServer
-    }
-    else {
-        $configuration.mcpServers | Add-Member -MemberType NoteProperty -Name roblox -Value $robloxServer
-    }
+    Set-McpServer -Servers $configuration.mcpServers -ServerId "roblox" -NewServer $robloxServer
 }
 elseif ($configuration.mcpServers.PSObject.Properties["roblox"] -and
     [System.IO.Path]::GetFileName($configuration.mcpServers.roblox.command) -ieq "StudioMCP.exe") {
@@ -143,12 +176,7 @@ if ($effectcraftCli) {
         args = @("mcp", "--bridge", "9877")
         env = [pscustomobject]@{}
     }
-    if ($configuration.mcpServers.PSObject.Properties["effectcraft"]) {
-        $configuration.mcpServers.effectcraft = $effectcraftServer
-    }
-    else {
-        $configuration.mcpServers | Add-Member -MemberType NoteProperty -Name effectcraft -Value $effectcraftServer
-    }
+    Set-McpServer -Servers $configuration.mcpServers -ServerId "effectcraft" -NewServer $effectcraftServer
     Write-Host "EffectCraft MCP detected: $effectcraftCli"
 }
 elseif ($configuredEffectCraft) {
@@ -185,12 +213,7 @@ if ($reaNode -and $reaScript -and (Test-ReaNodeVersion $reaNode.Source)) {
         args = @($reaScript, '--mcp')
         env = [pscustomobject]@{}
     }
-    if ($configuration.mcpServers.PSObject.Properties['rea']) {
-        $configuration.mcpServers.rea = $reaServer
-    }
-    else {
-        $configuration.mcpServers | Add-Member -MemberType NoteProperty -Name rea -Value $reaServer
-    }
+    Set-McpServer -Servers $configuration.mcpServers -ServerId "rea" -NewServer $reaServer
     Write-Host "REA MCP detected: $reaScript"
 }
 elseif ($reaNode -and $reaScript) {
@@ -207,12 +230,7 @@ if ($wordUvx) {
         args = @('--from', 'office-word-mcp-server', 'word_mcp_server')
         env = [pscustomobject]@{}
     }
-    if ($configuration.mcpServers.PSObject.Properties['word']) {
-        $configuration.mcpServers.word = $wordServer
-    }
-    else {
-        $configuration.mcpServers | Add-Member -MemberType NoteProperty -Name word -Value $wordServer
-    }
+    Set-McpServer -Servers $configuration.mcpServers -ServerId "word" -NewServer $wordServer
     Write-Host "Word MCP detected (uvx): $($wordUvx.Source)"
 }
 else {
@@ -242,12 +260,7 @@ if ($hasAntigravity -and (Test-Path -LiteralPath $antigravityMcpScript -PathType
             args = $pyArgs
             env = [pscustomobject]@{}
         }
-        if ($configuration.mcpServers.PSObject.Properties['antigravity']) {
-            $configuration.mcpServers.antigravity = $antigravityServer
-        }
-        else {
-            $configuration.mcpServers | Add-Member -MemberType NoteProperty -Name antigravity -Value $antigravityServer
-        }
+        Set-McpServer -Servers $configuration.mcpServers -ServerId "antigravity" -NewServer $antigravityServer
         Write-Host "Antigravity IDE MCP detected: $antigravityMcpScript"
     }
     else {

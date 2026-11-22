@@ -84,6 +84,13 @@ if ! "$PY" "./setup-config.py"; then
     pause_and_exit 1
 fi
 
+if "$PY" "./bridge.py" --install-native-host; then
+    echo "        Native Messaging host registered for pinned Chrome/Edge extension."
+    echo "        (If upgrading an unpacked extension, reload it once in chrome://extensions.)"
+else
+    echo "        WARN: Native Messaging registration skipped; popup manual pairing remains available."
+fi
+
 echo "  [4/4] Starting bridge..."
 if command -v lsof >/dev/null 2>&1; then
     OLD_PIDS="$(lsof -ti "tcp:$BRIDGE_PORT" -s TCP:LISTEN 2>/dev/null || true)"

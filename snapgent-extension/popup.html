@@ -290,6 +290,95 @@
     .metrics-detail:empty,
     .cooldowns-list:empty { display: none; }
 
+    /* Bridge Auth Pairing */
+    .auth-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .auth-input {
+      flex: 1;
+      min-width: 0;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      font-size: 11px;
+    }
+    .auth-hint {
+      font-size: 10.5px;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+    .auth-msg {
+      margin-top: 6px;
+      font-size: 10.5px;
+      color: var(--warn);
+    }
+    .auth-msg:empty { display: none; }
+
+    /* Out-of-DOM Pending Approvals */
+    .approvals-card {
+      border-color: rgba(255, 180, 84, 0.45);
+      background: rgba(255, 180, 84, 0.06);
+    }
+    .approval-item {
+      padding: 8px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .approval-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--warn);
+      overflow-wrap: anywhere;
+    }
+    .approval-reason {
+      font-size: 10.5px;
+      color: var(--text);
+      line-height: 1.4;
+    }
+    .approval-args {
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      font-size: 10px;
+      color: var(--muted);
+      background: rgba(0, 0, 0, 0.25);
+      padding: 5px 6px;
+      border-radius: 6px;
+      max-height: 70px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .approval-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .approval-approve {
+      color: var(--ok);
+      border-color: rgba(61, 220, 151, 0.35);
+      background: rgba(61, 220, 151, 0.1);
+      min-height: 28px;
+      padding: 4px 8px;
+      font-size: 11px;
+    }
+    .approval-approve:hover {
+      background: rgba(61, 220, 151, 0.18);
+      border-color: rgba(61, 220, 151, 0.55);
+    }
+    .approval-deny {
+      min-height: 28px;
+      padding: 4px 8px;
+      font-size: 11px;
+    }
+
     /* Footer */
     .hint {
       margin: 0;
@@ -325,6 +414,29 @@
       <div id="gateway"></div>
     </section>
 
+    <section class="card panel-card approvals-card" id="approvalsCard" hidden>
+      <div class="panel-head">
+        <span>Approval Required</span>
+        <span id="approvalsCount">0</span>
+      </div>
+      <div class="subagents-list" id="approvalsList"></div>
+    </section>
+
+    <section class="card panel-card" id="authCard" hidden>
+      <div class="panel-head">
+        <span>Bridge Pairing</span>
+        <button class="panel-link" id="pairNativeBtn" type="button" title="Request credentials from Chrome Native Messaging host">Auto Pair</button>
+      </div>
+      <div class="auth-hint" id="authHint">
+        Run <code>start.bat</code> (auto-registers Native Messaging), or paste a token from <code>~/.snapgent/approver-token</code> / <code>auth-token</code>.
+      </div>
+      <div class="auth-row">
+        <input class="auth-input" id="tokenInput" type="password" placeholder="Paste bridge token…" autocomplete="off" />
+        <button class="sa-btn" id="saveTokenBtn" type="button">Pair</button>
+      </div>
+      <div class="auth-msg" id="authMsg"></div>
+    </section>
+
     <section class="card subagents-card" id="subagentsCard" hidden>
       <div class="subagents-head">
         <span>Active Subagents</span>
@@ -353,8 +465,10 @@
     <div class="actions">
       <button class="ghost" id="reconnect">↻ Reconnect</button>
       <button class="ghost" id="restart">⟳ Restart</button>
+      <button class="danger full" id="emergencyStop" hidden>Clear Emergency Stop</button>
       <button class="danger full" id="cancelSubagents" hidden>Cancel Subagents (0)</button>
-      <button class="ghost full" id="settings">⚙ Settings</button>
+      <button class="ghost" id="pairToggle">🔑 Pair</button>
+      <button class="ghost" id="settings">⚙ Settings</button>
     </div>
 
     <p class="hint">

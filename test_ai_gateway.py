@@ -197,12 +197,14 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = self._make_config(Path(tmp))
             gw = ai_gateway.AIGateway(cfg_path)
-            fake_bridge = SimpleNamespace(gateway=gw)
-            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0)
+            fake_bridge = SimpleNamespace(gateway=gw, auth_token="test-token")
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
             port = server.sockets[0].getsockname()[1]
+            auth_hdr = {"Authorization": "Bearer test-token"}
             try:
                 def _get(url):
-                    with urllib.request.urlopen(url, timeout=5) as r:
+                    req = urllib.request.Request(url, headers=auth_hdr, method="GET")
+                    with urllib.request.urlopen(req, timeout=5) as r:
                         return r.status, json.loads(r.read().decode("utf-8"))
 
                 status, models_data = await asyncio.to_thread(_get, f"http://127.0.0.1:{port}/v1/models")
@@ -215,7 +217,7 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                     req = urllib.request.Request(
                         url,
                         data=json.dumps(payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **auth_hdr},
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=5) as r:
@@ -301,14 +303,16 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
             # Verify /metrics and enriched /health endpoints.
             fake_bridge = SimpleNamespace(
                 gateway=gw,
+                auth_token="test-token",
                 extension_ws=object(),
                 servers={"vscode": SimpleNamespace(alive=True, tools=[{"name": "read_file"}])},
             )
-            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0)
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
             port = server.sockets[0].getsockname()[1]
             try:
                 def _get(url):
-                    with urllib.request.urlopen(url, timeout=5) as r:
+                    req = urllib.request.Request(url, headers={"Authorization": "Bearer test-token"}, method="GET")
+                    with urllib.request.urlopen(req, timeout=5) as r:
                         return r.status, json.loads(r.read().decode("utf-8"))
 
                 st_m, metrics = await asyncio.to_thread(_get, f"http://127.0.0.1:{port}/metrics")
@@ -371,12 +375,12 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
             gw = ai_gateway.AIGateway(cfg_path, browser_executor=slow_browser_executor)
             gw.max_browser_concurrency = 2
             gw.max_gateway_depth = 2
-            fake_bridge = SimpleNamespace(gateway=gw)
-            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0)
+            fake_bridge = SimpleNamespace(gateway=gw, auth_token="test-token")
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
             port = server.sockets[0].getsockname()[1]
             try:
                 def _post(url, payload, extra_headers=None):
-                    hdrs = {"Content-Type": "application/json"}
+                    hdrs = {"Content-Type": "application/json", "Authorization": "Bearer test-token"}
                     if extra_headers:
                         hdrs.update(extra_headers)
                     req = urllib.request.Request(
@@ -424,6 +428,193 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(all(r["ok"] for r in results))
                 self.assertLessEqual(max_active, 2)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    def test_parse_browser_tool_calls_handles_smart_quotes_and_inner_fences(self):
+        tools = [
+            {"function": {"name": "snapgent_get_snapgent_status"}},
+            {"function": {"name": "build_files_list"}},
+            {"function": {"name": "core_unknowns_show"}},
+        ]
+        curly_reply = (
+            "I’ll check what’s already in the app folder and run the Snapgent status check.\n"
+            "<tool_call>\n"
+            "{“name”: “snapgent_get_snapgent_status”, “arguments”: {}}\n"
+            "</tool_call>\n"
+            "<tool_call>\n"
+            "```json\n"
+            "{“name”: “build_files_list”, “arguments”: {“path”: “app”, “depth”: 4}}\n"
+            "```\n"
+            "</tool_call>\n"
+            "<tool_call>\n"
+            "{\"name\": \"core_unknowns_show\", \"arguments\": {}}\n"
+            "</tool_call>"
+        )
+        cleaned, calls = ai_gateway._parse_browser_tool_calls(curly_reply, tools)
+        self.assertEqual([c["function"]["name"] for c in calls], [
+            "snapgent_get_snapgent_status",
+            "build_files_list",
+            "core_unknowns_show",
+        ])
+        self.assertEqual(json.loads(calls[1]["function"]["arguments"]), {"path": "app", "depth": 4})
+        self.assertNotIn("<tool_call>", cleaned)
+        self.assertIn("I’ll check", cleaned)
+
+        # Cross-provider rendered DOM artifacts inside <tool_call> (ChatGPT jsonCopy code, Gemini json prefix, Meta JSONTreeRaw▶)
+        cross_provider_reply = (
+            "<tool_call>\n"
+            "jsonCopy code\n"
+            "{\"name\": \"snapgent_get_snapgent_status\", \"arguments\": {}}\n"
+            "</tool_call>\n"
+            "<tool_call>json{“name”: “build_files_list”, “arguments”: {“path”: “app”}}</tool_call>\n"
+            "<tool_call>JSONTreeRaw▶{\"name\":\"core_unknowns_show\",\"arguments\":{}}</tool_call>"
+        )
+        _, cross_calls = ai_gateway._parse_browser_tool_calls(cross_provider_reply, tools)
+        self.assertEqual([c["function"]["name"] for c in cross_calls], [
+            "snapgent_get_snapgent_status",
+            "build_files_list",
+            "core_unknowns_show",
+        ])
+
+        # Huge tool lists (e.g. Craft Anything 100 tools) compact neatly below provider truncation limits.
+        huge_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": f"tool_{i}",
+                    "description": ("Very detailed explanation of tool behavior. " * 12).strip(),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Verbose path description " * 10},
+                            "items": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["path"],
+                    },
+                },
+            }
+            for i in range(90)
+        ]
+        prompt_msgs = ai_gateway._inject_browser_tools_prompt([{"role": "user", "content": "hi"}], huge_tools)
+        self.assertLess(len(prompt_msgs[0]["content"]), 30000)
+        self.assertIn("- tool_0(path*: string, items?: [string])", prompt_msgs[0]["content"])
+
+    async def test_browser_openai_tools_bridge_non_stream_and_sse_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            seen_messages = []
+
+            async def tool_browser_executor(provider, messages, timeout):
+                seen_messages.append(messages)
+                has_tool_res = any(m.get("role") == "tool" for m in messages)
+                if not has_tool_res:
+                    return {
+                        "ok": True,
+                        "provider": provider,
+                        "content": (
+                            "Inspecting project files.\n"
+                            '<tool_call>{"name": "build_files_list", "arguments": {"path": "app"}}</tool_call>'
+                        ),
+                    }
+                return {
+                    "ok": True,
+                    "provider": provider,
+                    "content": "Project files verified and build succeeded.",
+                }
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=tool_browser_executor)
+            fake_bridge = SimpleNamespace(
+                gateway=gw,
+                auth_token="test-token",
+                security={"requireAuth": True, "allowNativeLoopbackWithoutToken": True},
+            )
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
+            port = server.sockets[0].getsockname()[1]
+            tools_spec = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "build_files_list",
+                        "description": "List files in the Craft Anything workspace",
+                        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                    },
+                }
+            ]
+            try:
+                def _post_raw(payload, headers=None):
+                    hdrs = {"Content-Type": "application/json"}
+                    if headers:
+                        hdrs.update(headers)
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v1/chat/completions",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as r:
+                            return r.status, r.read().decode("utf-8")
+                    except urllib.error.HTTPError as err:
+                        return err.code, err.read().decode("utf-8")
+
+                # 1. Native loopback client (no Origin, no Sec-Fetch-*, no Authorization) succeeds when allowNativeLoopbackWithoutToken=True,
+                #    and browser `<tool_call>` is translated into OpenAI `tool_calls` with finish_reason="tool_calls".
+                st1, raw1 = await asyncio.to_thread(
+                    _post_raw,
+                    {
+                        "model": "browser/gemini",
+                        "messages": [{"role": "user", "content": "Build hello app"}],
+                        "tools": tools_spec,
+                    },
+                )
+                self.assertEqual(st1, 200)
+                data1 = json.loads(raw1)
+                choice1 = data1["choices"][0]
+                self.assertEqual(choice1["finish_reason"], "tool_calls")
+                tcs = choice1["message"]["tool_calls"]
+                self.assertEqual(len(tcs), 1)
+                self.assertEqual(tcs[0]["function"]["name"], "build_files_list")
+                self.assertEqual(json.loads(tcs[0]["function"]["arguments"]), {"path": "app"})
+                self.assertIn("OPENAI FUNCTION-CALLING BRIDGE", seen_messages[0][0]["content"])
+
+                # 2. Native loopback client sending a placeholder Bearer key (as OpenAI SDKs do)
+                #    also succeeds when allowNativeLoopbackWithoutToken=True, while browser Sec-Fetch-*
+                #    requests without a valid token are still rejected with 401.
+                st_placeholder, raw_placeholder = await asyncio.to_thread(
+                    _post_raw,
+                    {
+                        "model": "browser/gemini",
+                        "messages": [{"role": "user", "content": "Build hello app"}],
+                        "tools": tools_spec,
+                    },
+                    {"Authorization": "Bearer placeholder-key"},
+                )
+                self.assertEqual(st_placeholder, 200)
+                self.assertEqual(json.loads(raw_placeholder)["choices"][0]["finish_reason"], "tool_calls")
+
+                st_browser_unauth, _ = await asyncio.to_thread(
+                    _post_raw,
+                    {"model": "browser/gemini", "messages": [{"role": "user", "content": "hi"}]},
+                    {"Sec-Fetch-Mode": "cors"},
+                )
+                self.assertEqual(st_browser_unauth, 401)
+
+                # 3. Streaming SSE (`stream: true`) with tools emits delta.tool_calls and finish_reason="tool_calls".
+                st_sse, raw_sse = await asyncio.to_thread(
+                    _post_raw,
+                    {
+                        "model": "browser/gemini",
+                        "stream": True,
+                        "messages": [{"role": "user", "content": "Build hello app via stream"}],
+                        "tools": tools_spec,
+                    },
+                )
+                self.assertEqual(st_sse, 200)
+                self.assertIn('"tool_calls"', raw_sse)
+                self.assertIn('"finish_reason": "tool_calls"', raw_sse)
+                self.assertIn("data: [DONE]", raw_sse)
             finally:
                 server.close()
                 await server.wait_closed()

@@ -188,15 +188,21 @@ const ZSProvider = (() => {
   }
 
   // Walk the tree skipping the core's chip (and any extra excluded subtree).
+  const BLOCK_TAGS = /^(?:P|DIV|PRE|LI|UL|OL|BLOCKQUOTE|H[1-6]|TABLE|TR|SECTION|ARTICLE|HR)$/;
   function textWithout(root, excludeSel) {
     if (!root) return "";
     const skip = ".zs-chip" + (excludeSel ? ", " + excludeSel : "");
     let t = "";
+    const breakLine = () => { if (t && !t.endsWith("\n")) t += "\n"; };
     const walk = (n) => {
       if (n.nodeType === 3) { t += n.nodeValue; return; }
       if (n.nodeType !== 1) return;
       if (n.matches && n.matches(skip)) return;
+      if (n.tagName === "BR") { t += "\n"; return; }
+      const isBlock = BLOCK_TAGS.test(n.tagName);
+      if (isBlock) breakLine();
       for (const c of n.childNodes) walk(c);
+      if (isBlock) breakLine();
     };
     walk(root);
     return t;

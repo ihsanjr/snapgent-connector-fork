@@ -8,9 +8,11 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+from snapgent_security import load_approver_token, load_auth_token
+
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "snapgent-mcp"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 
 
 def _default_gateway_url() -> str:
@@ -22,14 +24,22 @@ def _default_gateway_url() -> str:
     return f"http://127.0.0.1:{gateway_port}"
 
 
+def _auth_headers(auth_token: Optional[str] = None) -> Dict[str, str]:
+    tok = auth_token if isinstance(auth_token, str) and auth_token.strip() else load_auth_token()
+    if tok:
+        return {"Authorization": f"Bearer {tok}"}
+    return {}
+
+
 def _http_request(
     method: str,
     url: str,
     payload: Optional[Dict[str, Any]] = None,
     headers: Optional[Dict[str, str]] = None,
     timeout: float = 30.0,
+    auth_token: Optional[str] = None,
 ) -> Tuple[int, Any]:
-    req_headers = {"Accept": "application/json"}
+    req_headers = {"Accept": "application/json", **_auth_headers(auth_token)}
     if headers:
         req_headers.update(headers)
     body = None
@@ -57,7 +67,7 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "ask_browser_subagent",
         "description": (
             "Delegate a prompt or task to a Snapgent browser AI subagent tab "
-            "(e.g., gemini, claude, chatgpt, deepseek, qwen) via the local Snapgent AI Gateway."
+            "(e.g., gemini, claude, chatgpt, deepseek, qwen) via the authenticated local Snapgent AI Gateway."
         ),
         "inputSchema": {
             "type": "object",
@@ -85,6 +95,60 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "run_parallel_subagents",
+        "description": (
+            "Run up to 6 subagent tasks concurrently through the local Snapgent AI Gateway daemon "
+            "(supports API providers and browser/<provider> fallback chains)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "description": "List of task strings or {task, provider, model, allow_tools} objects (max 6).",
+                },
+                "provider": {
+                    "type": "string",
+                    "description": "Default provider/model for tasks that omit one.",
+                },
+                "target_server": {
+                    "type": "string",
+                    "description": "Target MCP server for tool-enabled subagents (default: vscode).",
+                    "default": "vscode",
+                },
+                "allow_tools": {
+                    "type": "boolean",
+                    "description": "Allow subagents to call read-only/approved MCP tools (default: false).",
+                    "default": False,
+                },
+                "timeout": {
+                    "type": "number",
+                    "description": "Timeout in seconds per task (default: 180, max: 600).",
+                    "default": 180,
+                },
+            },
+            "required": ["tasks"],
+        },
+    },
+    {
+        "name": "trigger_emergency_stop",
+        "description": "Activate or clear the gateway-wide Snapgent emergency stop (cancels active subagents and blocks tool execution).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "type": "boolean",
+                    "description": "True to activate emergency stop, false to clear it (default: true).",
+                    "default": True,
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Optional reason logged by the bridge.",
+                },
+            },
+        },
+    },
+    {
         "name": "get_snapgent_status",
         "description": "Check Snapgent AI Gateway health, browser extension connectivity, and active providers.",
         "inputSchema": {
@@ -103,11 +167,16 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 
-def handle_tool_call(name: str, arguments: Dict[str, Any], gateway_url: Optional[str] = None) -> Dict[str, Any]:
+def handle_tool_call(
+    name: str,
+    arguments: Dict[str, Any],
+    gateway_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+) -> Dict[str, Any]:
     base_url = (gateway_url or _default_gateway_url()).rstrip("/")
 
     if name == "get_snapgent_status":
-        status, data = _http_request("GET", f"{base_url}/health", timeout=10.0)
+        status, data = _http_request("GET", f"{base_url}/health", timeout=10.0, auth_token=auth_token)
         if status != 200:
             return {
                 "isError": True,
@@ -116,11 +185,55 @@ def handle_tool_call(name: str, arguments: Dict[str, Any], gateway_url: Optional
         return {"isError": False, "content": [{"type": "text", "text": json.dumps(data, indent=2, ensure_ascii=False)}]}
 
     if name == "list_snapgent_models":
-        status, data = _http_request("GET", f"{base_url}/v1/models", timeout=10.0)
+        status, data = _http_request("GET", f"{base_url}/v1/models", timeout=10.0, auth_token=auth_token)
         if status != 200:
             return {
                 "isError": True,
                 "content": [{"type": "text", "text": f"Failed to list models ({base_url}/v1/models): {data}"}],
+            }
+        return {"isError": False, "content": [{"type": "text", "text": json.dumps(data, indent=2, ensure_ascii=False)}]}
+
+    if name == "trigger_emergency_stop":
+        active_flag = bool(arguments.get("active", True))
+        payload = {
+            "active": active_flag,
+            "reason": str(arguments.get("reason") or "Triggered via snapgent_mcp."),
+        }
+        tok_for_stop = auth_token if active_flag else (auth_token or load_approver_token())
+        status, data = _http_request("POST", f"{base_url}/v1/emergency-stop", payload=payload, timeout=10.0, auth_token=tok_for_stop)
+        if status != 200:
+            return {
+                "isError": True,
+                "content": [{"type": "text", "text": f"Emergency stop request failed (HTTP {status}): {data}"}],
+            }
+        return {"isError": False, "content": [{"type": "text", "text": json.dumps(data, indent=2, ensure_ascii=False)}]}
+
+    if name == "run_parallel_subagents":
+        tasks = arguments.get("tasks")
+        if not isinstance(tasks, list) or not tasks:
+            return {"isError": True, "content": [{"type": "text", "text": "Parameter 'tasks' must be a non-empty array."}]}
+        try:
+            timeout = max(10.0, min(float(arguments.get("timeout", 180.0)), 600.0))
+        except (TypeError, ValueError):
+            timeout = 180.0
+        payload = {
+            "tasks": tasks,
+            "provider": arguments.get("provider"),
+            "target_server": str(arguments.get("target_server") or "vscode"),
+            "allow_tools": bool(arguments.get("allow_tools", False)),
+            "timeout": timeout,
+        }
+        status, data = _http_request(
+            "POST",
+            f"{base_url}/v1/subagents/batch",
+            payload=payload,
+            timeout=timeout + 15.0,
+            auth_token=auth_token,
+        )
+        if status not in (200, 207) or not isinstance(data, dict):
+            return {
+                "isError": True,
+                "content": [{"type": "text", "text": f"Parallel subagent batch failed (HTTP {status}): {json.dumps(data, ensure_ascii=False)}"}],
             }
         return {"isError": False, "content": [{"type": "text", "text": json.dumps(data, indent=2, ensure_ascii=False)}]}
 
@@ -155,6 +268,7 @@ def handle_tool_call(name: str, arguments: Dict[str, Any], gateway_url: Optional
             payload=payload,
             headers=headers,
             timeout=timeout,
+            auth_token=auth_token,
         )
         if status != 200 or not isinstance(data, dict) or not data.get("choices"):
             return {
@@ -167,7 +281,11 @@ def handle_tool_call(name: str, arguments: Dict[str, Any], gateway_url: Optional
     return {"isError": True, "content": [{"type": "text", "text": f"Unknown tool: {name}"}]}
 
 
-def handle_rpc(req: Dict[str, Any], gateway_url: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def handle_rpc(
+    req: Dict[str, Any],
+    gateway_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     method = req.get("method")
     req_id = req.get("id")
     params = req.get("params") if isinstance(req.get("params"), dict) else {}
@@ -191,7 +309,7 @@ def handle_rpc(req: Dict[str, Any], gateway_url: Optional[str] = None) -> Option
     if method == "tools/call":
         name = str(params.get("name") or "")
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        result = handle_tool_call(name, arguments, gateway_url=gateway_url)
+        result = handle_tool_call(name, arguments, gateway_url=gateway_url, auth_token=auth_token)
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
     if req_id is None:
         return None

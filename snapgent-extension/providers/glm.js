@@ -87,14 +87,17 @@ const ZSProvider = (() => {
   // Walk an element's text, skipping the reasoning subtree, our own chip, and any
   // excluded selector. Used everywhere a turn's "real" text is needed so tool
   // blocks drafted inside reasoning are never detected, shown, or executed.
+  const BLOCK_TAGS = /^(?:P|DIV|PRE|LI|UL|OL|BLOCKQUOTE|H[1-6]|TABLE|TR|SECTION|ARTICLE|HR)$/;
   function textWithout(root, excludeSel) {
     if (!root) return "";
     const skip = S.thinking + ", .zs-chip, " + S.attachment + (excludeSel ? ", " + excludeSel : "");
     let t = "";
+    const breakLine = () => { if (t && !t.endsWith("\n")) t += "\n"; };
     const walk = (n) => {
       if (n.nodeType === 3) { t += n.nodeValue; return; }
       if (n.nodeType !== 1) return;
       if (n.matches && n.matches(skip)) return;
+      if (n.tagName === "BR") { t += "\n"; return; }
       // GLM renders fenced code in a CodeMirror editor whose lines are separate
       // <div class="cm-line"> with NO newline text nodes, so textContent collapses
       // the whole block onto ONE line - which breaks Lua (a `--` then comments out
@@ -102,9 +105,12 @@ const ZSProvider = (() => {
       // the cm-line elements with "\n" (and skip the .cm-announced a11y duplicate).
       if (n.matches && n.matches(".cm-editor, .cm-content")) {
         const lines = n.querySelectorAll(".cm-line");
-        if (lines.length) { t += "\n" + [...lines].map((l) => l.textContent).join("\n"); return; }
+        if (lines.length) { breakLine(); t += [...lines].map((l) => l.textContent).join("\n"); breakLine(); return; }
       }
+      const isBlock = BLOCK_TAGS.test(n.tagName);
+      if (isBlock) breakLine();
       for (const c of n.childNodes) walk(c);
+      if (isBlock) breakLine();
     };
     walk(root);
     return t;

@@ -183,7 +183,11 @@ def _load_config() -> Dict[str, object]:
 def _set_server(
     servers: Dict[str, object], server_id: str, command: str, args: List[str]
 ) -> None:
-    servers[server_id] = {"command": command, "args": args, "env": {}}
+    entry: Dict[str, object] = {"command": command, "args": args, "env": {}}
+    existing = servers.get(server_id)
+    if isinstance(existing, dict) and "enabled" in existing:
+        entry["enabled"] = existing["enabled"]
+    servers[server_id] = entry
 
 
 def main() -> int:

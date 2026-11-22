@@ -114,6 +114,12 @@ else
     log "MCP setup script not found; skipping automatic MCP configuration."
 fi
 
+if [ -n "$BRIDGE_BIN" ]; then
+    "$BRIDGE_BIN" --install-native-host || true
+else
+    "$PY" "./bridge.py" --install-native-host || true
+fi
+
 # --- 4. Replace any previous bridge holding the port ------------------------
 echo "  [4/4] Starting bridge..."
 # lsof ships with macOS and most Linux distros. A previous bridge left running
