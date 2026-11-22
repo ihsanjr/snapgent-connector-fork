@@ -459,6 +459,8 @@ function handleBridgeMessage(msg) {
         temporary: Boolean(msg.temporary),
         fallback: false,
         force_browser: true,
+        allow_tools: msg.allow_tools === true,
+        target_server: msg.target_server || "antigravity",
       },
       null
     )
@@ -942,7 +944,7 @@ async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, time
         type: "zs-subagent-start",
         subagentId,
         task,
-        targetServer: msg.target_server || "vscode",
+        targetServer: msg.target_server || "antigravity",
         allowTools: msg.allow_tools !== false,
         temporary,
       }, Math.min(20000, timeoutMs));
