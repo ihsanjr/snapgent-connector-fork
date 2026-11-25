@@ -279,8 +279,8 @@ async function handleRuntimeMessage(msg) {
 // Only the main frame of an allow-listed provider host may talk to the bridge.
 const PROVIDER_HOSTS = new Set([
   "chat.deepseek.com", "chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com",
-  "www.kimi.ai", "kimi.ai", "chat.z.ai", "chat.qwen.ai", "arena.ai", "www.meta.ai",
-  "meta.ai", "ptero.pro", "grok.com", "chat.mistral.ai",
+  "www.google.com", "www.kimi.ai", "kimi.ai", "chat.z.ai", "chat.qwen.ai", "arena.ai",
+  "www.meta.ai", "meta.ai", "ptero.pro", "grok.com", "chat.mistral.ai",
 ]);
 const HOST_TO_PROVIDER = {
   "chat.deepseek.com": "deepseek",
@@ -288,6 +288,7 @@ const HOST_TO_PROVIDER = {
   "chat.openai.com": "chatgpt",
   "claude.ai": "claude",
   "gemini.google.com": "gemini",
+  "www.google.com": "aimode",
   "www.kimi.ai": "kimi",
   "kimi.ai": "kimi",
   "chat.z.ai": "glm",
@@ -304,6 +305,15 @@ const MAIN_WORLD = {
   "chat.openai.com": "chatgpt-cm",
   "chat.qwen.ai": "qwen-net",
 };
+
+function isAllowedProviderUrl(urlObj) {
+  if (urlObj.protocol !== "https:" || !PROVIDER_HOSTS.has(urlObj.hostname)) return false;
+  if (urlObj.hostname === "www.google.com") {
+    if (/^\/ai(?:mode)?\/?$/i.test(urlObj.pathname)) return true;
+    return urlObj.pathname === "/search" && urlObj.searchParams.get("udm") === "50";
+  }
+  return true;
+}
 
 function resolveExtensionRoot() {
   const staged = path.join(__dirname, "..", "extension");
@@ -323,7 +333,7 @@ function trustedSender(e) {
     if (!view || e.sender !== view.webContents) return false;
     if (e.senderFrame && e.senderFrame !== view.webContents.mainFrame) return false;
     const u = new URL(e.senderFrame ? e.senderFrame.url : view.webContents.getURL());
-    return u.protocol === "https:" && PROVIDER_HOSTS.has(u.hostname);
+    return isAllowedProviderUrl(u);
   } catch { return false; }
 }
 const ALLOWED_RUNTIME = new Set(["status", "ping", "list_tools", "call_tool", "restart_mcp", "reconnect"]);

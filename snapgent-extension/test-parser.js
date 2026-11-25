@@ -42,6 +42,8 @@ ok("mcp_tool wrapper", mcp.length === 1 && mcp[0].tool === "get_studio_state");
 ok("open lua block detected", ZSParse.hasOpenToolBlock("###LUA###\nlocal x=1") === true);
 ok("closed lua block not open", ZSParse.hasOpenToolBlock("###LUA###\nreturn 1\n###END_LUA###") === false);
 ok("open json command detected", ZSParse.hasOpenToolBlock('{"command":"multi_edit","params":{"a":1') === true);
+ok("open <tool_call> tag detected", ZSParse.hasOpenToolBlock('<tool_call name="build_file_write"><arg name="path">main.rs</arg>') === true);
+ok("closed <tool_call> tag not open", ZSParse.hasOpenToolBlock('<tool_call name="build_file_write"><arg name="path">main.rs</arg></tool_call>') === false);
 
 ok("prose has no signature", ZSParse.hasToolSignature("Here is how you could use a command in theory.") === false);
 ok("command shape detected", ZSParse.hasCommandShape('{"command":"x"}') === true);

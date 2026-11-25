@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const SUPPORTED_HOSTS = [
   "chat.deepseek.com", "deepseek.com", "chatgpt.com", "chat.openai.com", "claude.ai",
-  "gemini.google.com", "www.kimi.ai", "kimi.ai",
+  "gemini.google.com", "www.google.com", "www.kimi.ai", "kimi.ai",
   "chat.z.ai", "chat.qwen.ai", "arena.ai", "www.meta.ai", "meta.ai", "ptero.pro", "grok.com", "chat.mistral.ai",
 ];
 // const DEFAULT_AI_URL = "https://chat.deepseek.com/"; // DeepSeek hidden (disabled, not deleted)
@@ -508,5 +508,78 @@ if (copyGatewayKeyBtn) {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg && msg.type === "zs-status") render(msg);
 });
+
+const tempPoolToggle = document.getElementById("tempPoolToggle");
+const pickerProviderEl = document.getElementById("pickerProvider");
+const pickerThinkingEl = document.getElementById("pickerThinking");
+const pickerModelEl = document.getElementById("pickerModel");
+const pickerSaveBtn = document.getElementById("pickerSaveBtn");
+const pickerSaveStatusEl = document.getElementById("pickerSaveStatus");
+let cachedBrowserPrefs = null;
+
+function applyPrefsToPicker(prefs, keepProviderSelection = false) {
+  if (!prefs || typeof prefs !== "object") return;
+  cachedBrowserPrefs = prefs;
+  if (tempPoolToggle) tempPoolToggle.checked = prefs.temporaryPool !== false;
+  if (pickerProviderEl && !keepProviderSelection && prefs.defaultProvider) {
+    pickerProviderEl.value = prefs.defaultProvider;
+  }
+  const prov = pickerProviderEl ? pickerProviderEl.value : (prefs.defaultProvider || "aimode");
+  const presets = (prefs.providerPresets && prefs.providerPresets[prov]) || {};
+  if (pickerModelEl) pickerModelEl.value = presets.model || "";
+  if (pickerThinkingEl) pickerThinkingEl.value = presets.thinking || "";
+}
+
+function loadBrowserPrefs() {
+  sendBg({ type: "get_browser_prefs" }, (res) => {
+    if (res && res.ok && res.prefs) {
+      applyPrefsToPicker(res.prefs, false);
+    }
+  });
+}
+
+function savePickerPrefs(statusLabel = "Saved") {
+  const prov = pickerProviderEl ? pickerProviderEl.value : "aimode";
+  const model = pickerModelEl ? pickerModelEl.value.trim() : "";
+  const thinking = pickerThinkingEl ? pickerThinkingEl.value : "";
+  const temporaryPool = tempPoolToggle ? Boolean(tempPoolToggle.checked) : true;
+  const prefs = {
+    temporaryPool,
+    defaultProvider: prov,
+    providerPresets: {
+      ...(cachedBrowserPrefs && cachedBrowserPrefs.providerPresets ? cachedBrowserPrefs.providerPresets : {}),
+      [prov]: { model, thinking },
+    },
+  };
+  sendBg({ type: "set_browser_prefs", prefs }, (res) => {
+    if (res && res.ok && res.prefs) {
+      cachedBrowserPrefs = res.prefs;
+      if (pickerSaveStatusEl) {
+        pickerSaveStatusEl.textContent = statusLabel;
+        setTimeout(() => {
+          if (pickerSaveStatusEl.textContent === statusLabel) pickerSaveStatusEl.textContent = "";
+        }, 1800);
+      }
+    }
+  });
+}
+
+if (pickerProviderEl) {
+  pickerProviderEl.addEventListener("change", () => {
+    if (cachedBrowserPrefs) applyPrefsToPicker(cachedBrowserPrefs, true);
+  });
+}
+if (tempPoolToggle) {
+  tempPoolToggle.addEventListener("change", () => {
+    savePickerPrefs(tempPoolToggle.checked ? "Pool temp ON" : "Pool temp OFF");
+  });
+}
+if (pickerSaveBtn) {
+  pickerSaveBtn.addEventListener("click", () => {
+    savePickerPrefs("Preset saved");
+  });
+}
+
+loadBrowserPrefs();
 refresh();
 setInterval(refresh, 2000);

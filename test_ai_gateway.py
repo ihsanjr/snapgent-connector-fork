@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -664,6 +665,966 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 server.close()
                 await server.wait_closed()
+
+    async def test_phase4_aimode_presets_raw_arg_coercion_retry_and_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(
+                Path(tmp),
+                extra={
+                    "routing": {
+                        "defaultProvider": "primary",
+                        "defaultBrowserProvider": "aimode:4-carbon",
+                        "fallbackChain": ["backup"],
+                        "temporaryBrowserChat": True,
+                        "browserModels": {
+                            "carbon": "browser/aimode:4-carbon",
+                            "argon": "browser/gemini:argon:high",
+                        },
+                    }
+                },
+            )
+            exec_calls = []
+
+            async def rich_browser_executor(
+                provider,
+                messages,
+                timeout,
+                temporary=True,
+                model_preset="",
+                thinking_level="",
+                reuse_worker=True,
+            ):
+                exec_calls.append(
+                    {
+                        "provider": provider,
+                        "timeout": timeout,
+                        "temporary": temporary,
+                        "model_preset": model_preset,
+                        "thinking_level": thinking_level,
+                        "reuse_worker": reuse_worker,
+                        "messages": messages,
+                    }
+                )
+                last_user = str(messages[-1].get("content") or "")
+                if "RAW_RUST" in last_user:
+                    return {
+                        "ok": True,
+                        "provider": provider,
+                        "content": (
+                            'Writing main.rs.\n'
+                            '<tool_call name="build_file_write">\n'
+                            '<arg name="path">src/main.rs</arg>\n'
+                            '<arg name="content">fn main() {\n    println!("hello");\n}\n</arg>\n'
+                            '<arg name="overwrite">true</arg>\n'
+                            '</tool_call>'
+                        ),
+                    }
+                if "RETRY_FIX" in last_user and len(exec_calls) == 2:
+                    return {
+                        "ok": True,
+                        "provider": provider,
+                        "content": '<tool_call name="build_files_list"><arg name="path">app</arg>',
+                    }
+                if "Retry ONCE using exact delimiters" in last_user and any("RETRY_FIX" in str(m.get("content") or "") for m in messages):
+                    return {
+                        "ok": True,
+                        "provider": provider,
+                        "content": '<tool_call name="build_files_list"><arg name="path">app</arg></tool_call>',
+                    }
+                if "ALWAYS_BROKEN" in last_user or any("ALWAYS_BROKEN" in str(m.get("content") or "") for m in messages):
+                    return {
+                        "ok": True,
+                        "provider": provider,
+                        "content": 'Partial note.\n<tool_call name="build_file_write"><arg name="content">' + ("X" * 2000),
+                    }
+                return {"ok": True, "provider": provider, "content": f"ok:{provider}:{model_preset}:{thinking_level}"}
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=rich_browser_executor)
+
+            # 1. Preset resolution & /v1/models exposure.
+            model_ids = [m["id"] for m in gw.list_models()]
+            self.assertIn("browser/aimode", model_ids)
+            self.assertIn("browser/aimode:4-carbon", model_ids)
+            self.assertIn("browser/gemini:argon:high", model_ids)
+            self.assertEqual(gw.resolve_route(model="browser/aimode:4-carbon"), ([], "aimode:4-carbon"))
+            self.assertEqual(gw.resolve_route(model="carbon"), ([], "aimode:4-carbon"))
+            self.assertEqual(gw.resolve_route(model="browser/gemini:argon:high"), ([], "gemini:argon:high"))
+
+            tools_spec = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "build_file_write",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "content": {"type": "string"},
+                                "overwrite": {"type": "boolean"},
+                            },
+                            "required": ["path", "content"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "build_files_list",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"path": {"type": "string"}},
+                        },
+                    },
+                },
+            ]
+
+            # 2. Raw <tool_call name><arg name> preserves multiline Rust and coerces boolean arg.
+            res_raw = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "RAW_RUST"}],
+                tools=tools_spec,
+            )
+            self.assertTrue(res_raw["ok"])
+            self.assertEqual(res_raw["provider"], "browser")
+            self.assertEqual(res_raw["model"], "aimode")
+            self.assertEqual(exec_calls[0]["model_preset"], "4 Carbon")
+            self.assertTrue(exec_calls[0]["temporary"])
+            self.assertTrue(exec_calls[0]["reuse_worker"])
+            tc0 = res_raw["message"]["tool_calls"][0]
+            self.assertEqual(tc0["function"]["name"], "build_file_write")
+            parsed_args = json.loads(tc0["function"]["arguments"])
+            self.assertEqual(parsed_args["path"], "src/main.rs")
+            self.assertIs(parsed_args["overwrite"], True)
+            self.assertIn('println!("hello");', parsed_args["content"])
+            self.assertGreater(res_raw["usage"]["total_tokens"], 0)
+
+            # 3. Truncated <tool_call> retries once and recovers valid tool_calls.
+            res_retry = await gw.chat_completion(
+                model="browser/gemini:argon:high",
+                messages=[{"role": "user", "content": "RETRY_FIX"}],
+                tools=tools_spec,
+            )
+            self.assertTrue(res_retry["ok"])
+            self.assertEqual(exec_calls[1]["model_preset"], "4 Argon")
+            self.assertEqual(exec_calls[1]["thinking_level"], "high")
+            self.assertEqual(res_retry["message"]["tool_calls"][0]["function"]["name"], "build_files_list")
+
+            # 4. Persistently broken <tool_call> is stripped cleanly without leaking 2KB/40KB payload.
+            res_broken = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "ALWAYS_BROKEN"}],
+                tools=tools_spec,
+            )
+            self.assertTrue(res_broken["ok"])
+            self.assertNotIn("<tool_call", res_broken["content"])
+            self.assertLess(len(res_broken["content"]), 200)
+            self.assertIn("Partial note.", res_broken["content"])
+
+            # 5. HTTP JSON & SSE include non-zero usage telemetry.
+            fake_bridge = SimpleNamespace(gateway=gw, auth_token="test-token")
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
+            port = server.sockets[0].getsockname()[1]
+            auth_hdr = {"Content-Type": "application/json", "Authorization": "Bearer test-token"}
+            try:
+                def _post_http(payload):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v1/chat/completions",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=auth_hdr,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        return r.status, r.read().decode("utf-8")
+
+                st_j, raw_j = await asyncio.to_thread(
+                    _post_http,
+                    {"model": "browser/aimode:4-carbon", "messages": [{"role": "user", "content": "hello"}]},
+                )
+                self.assertEqual(st_j, 200)
+                data_j = json.loads(raw_j)
+                self.assertGreater(data_j["usage"]["total_tokens"], 0)
+
+                st_s, raw_s = await asyncio.to_thread(
+                    _post_http,
+                    {"model": "browser/gemini:argon:high", "stream": True, "messages": [{"role": "user", "content": "hello"}]},
+                )
+                self.assertEqual(st_s, 200)
+                self.assertIn('"usage":', raw_s)
+                self.assertIn('"total_tokens":', raw_s)
+                self.assertIn("data: [DONE]", raw_s)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    async def test_aimode_capabilities_and_list_models_metadata(self):
+        expected = {
+            "transport": "get_folif",
+            "max_url_bytes": 56000,
+            "max_encoded_query_bytes": 53000,
+            "max_prompt_chars": 36000,
+            "overflow_reroute": "gemini:4-argon:high",
+        }
+        self.assertEqual(ai_gateway.BROWSER_PROVIDER_CAPABILITIES["aimode"], expected)
+        for alias in ("aimode", "ai-mode", "carbon", "browser/aimode", "browser/aimode:4-carbon", "browser:carbon"):
+            self.assertEqual(ai_gateway.get_browser_provider_capabilities(alias), expected)
+        self.assertIsNone(ai_gateway.get_browser_provider_capabilities("gemini"))
+        self.assertIsNone(ai_gateway.get_browser_provider_capabilities(""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            gw = ai_gateway.AIGateway(cfg_path)
+            models = gw.list_models()
+            by_id = {m["id"]: m for m in models}
+            for target_id in ("browser/aimode", "browser/aimode:4-carbon"):
+                entry = by_id[target_id]
+                self.assertEqual(entry["object"], "model")
+                self.assertEqual(entry["owned_by"], "snapgent-browser")
+                self.assertIsInstance(entry["created"], int)
+                self.assertEqual(entry["capabilities"], expected)
+            self.assertNotIn("capabilities", by_id["browser/gemini"])
+            self.assertNotIn("capabilities", by_id["primary/model-a"])
+
+            fake_bridge = SimpleNamespace(gateway=gw, auth_token="test-token")
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
+            port = server.sockets[0].getsockname()[1]
+            auth_hdr = {"Authorization": "Bearer test-token"}
+            try:
+                def _get(url):
+                    req = urllib.request.Request(url, headers=auth_hdr, method="GET")
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        return r.status, json.loads(r.read().decode("utf-8"))
+
+                st_m, models_payload = await asyncio.to_thread(_get, f"http://127.0.0.1:{port}/v1/models")
+                self.assertEqual(st_m, 200)
+                http_by_id = {m["id"]: m for m in models_payload["data"]}
+                self.assertEqual(http_by_id["browser/aimode:4-carbon"]["capabilities"], expected)
+
+                st_p, prov_payload = await asyncio.to_thread(_get, f"http://127.0.0.1:{port}/v1/providers")
+                self.assertEqual(st_p, 200)
+                self.assertIn("providers", prov_payload)
+                self.assertIn("routing", prov_payload)
+                self.assertEqual(prov_payload["browser_capabilities"]["aimode"], expected)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    async def test_flatten_browser_messages_parity_with_bridge(self):
+        import bridge as bridge_mod
+
+        single_user = [{"role": "user", "content": "Hello [SYSTEM] world"}]
+        flattened_single = ai_gateway._flatten_browser_messages(single_user)
+        self.assertEqual(flattened_single, "Hello [\u200bSYSTEM] world")
+        self.assertFalse(flattened_single.startswith("[USER]"))
+
+        multi_msgs = [
+            {"role": "system", "content": [{"type": "text", "text": "Be concise."}]},
+            {"role": "user", "content": "Check [TOOL_RESULT] tag and sk-secret1234567890abcdef1234567890"},
+            {
+                "role": "assistant",
+                "content": "Calling tool",
+                "tool_calls": [
+                    {
+                        "id": "call_abc",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": '{"path": "a.py"}'},
+                    }
+                ],
+            },
+            {"role": "tool", "name": "read_file", "tool_call_id": "call_abc", "content": "line 1\nline 2"},
+        ]
+        gw_flat = ai_gateway._flatten_browser_messages(multi_msgs, redact_outbound_secrets=True)
+        self.assertIn("[SYSTEM]\nBe concise.", gw_flat)
+        self.assertIn("[\u200bTOOL_RESULT]", gw_flat)
+        self.assertIn('<tool_call>{"id": "call_abc", "name": "read_file", "arguments": {"path": "a.py"}}</tool_call>', gw_flat)
+        self.assertIn("[TOOL_RESULT name=read_file tool_call_id=call_abc]\nline 1\nline 2", gw_flat)
+        self.assertNotIn("sk-secret1234567890abcdef1234567890", gw_flat)
+
+        # Verify byte-for-byte parity with bridge.Bridge.execute_browser_chat.
+        with tempfile.TemporaryDirectory() as tmp:
+            b = bridge_mod.Bridge(
+                auth_token="test-token",
+                token_path=Path(tmp) / "auth-token",
+                approver_token_path=Path(tmp) / "approver-token",
+            )
+            fake_ws = object()
+            b.clients.add(fake_ws)
+            b._client_meta[fake_ws] = {"client_type": "extension", "capabilities": ["browser_chat_pure_inference"]}
+            sent_tasks = []
+
+            async def fake_send(_ws, payload):
+                sent_tasks.append(payload)
+                req_id = payload["id"]
+                fut = b._browser_pending.pop(req_id, None)
+                if fut and not fut.done():
+                    fut.set_result({"ok": True, "provider": "aimode", "result": "ok"})
+
+            b._send_client = fake_send
+            res = await b.execute_browser_chat("aimode", multi_msgs)
+            self.assertTrue(res["ok"])
+            self.assertEqual(sent_tasks[0]["task"], gw_flat)
+
+            measured = ai_gateway._measure_browser_prompt(multi_msgs, redact_outbound_secrets=True)
+            self.assertEqual(measured["raw_chars"], len(gw_flat))
+            self.assertEqual(measured["encoded_query_bytes"], len(urllib.parse.quote_plus(gw_flat).encode("utf-8")))
+
+    async def test_aimode_under_ceiling_and_encoded_byte_overflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            exec_calls = []
+
+            async def fake_exec(provider, messages, timeout, model_preset="", thinking_level="", **_kw):
+                exec_calls.append(
+                    {
+                        "provider": provider,
+                        "model_preset": model_preset,
+                        "thinking_level": thinking_level,
+                        "messages": messages,
+                    }
+                )
+                return {"ok": True, "provider": provider, "content": f"reply:{provider}:{model_preset}:{thinking_level}"}
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=fake_exec)
+
+            # 1. Under-ceiling prompt (10,000 ASCII chars) dispatches to aimode (4 Carbon).
+            res_ok = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "a" * 10000}],
+            )
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["model"], "aimode")
+            self.assertEqual(exec_calls[-1]["provider"], "aimode")
+            self.assertEqual(exec_calls[-1]["model_preset"], "4 Carbon")
+
+            # 2. Raw-char overflow (36,001 ASCII chars) reroutes to gemini (4 Argon, high) with 0 aimode calls.
+            exec_calls.clear()
+            res_raw = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "a" * 36001}],
+            )
+            self.assertTrue(res_raw["ok"])
+            self.assertEqual(res_raw["model"], "gemini")
+            self.assertEqual(res_raw["rerouted_from"], "aimode")
+            self.assertEqual(len(exec_calls), 1)
+            self.assertEqual(exec_calls[0]["provider"], "gemini")
+            self.assertEqual(exec_calls[0]["model_preset"], "4 Argon")
+            self.assertEqual(exec_calls[0]["thinking_level"], "high")
+
+            # 3. URL-encoded byte overflow (<=36K raw chars whose quote_plus > 53,000 bytes).
+            json_heavy = ('{"k":"v"}\n' * 2200)
+            self.assertLessEqual(len(json_heavy), 36000)
+            self.assertGreater(len(urllib.parse.quote_plus(json_heavy).encode("utf-8")), 53000)
+
+            exec_calls.clear()
+            res_enc = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": json_heavy}],
+            )
+            self.assertTrue(res_enc["ok"])
+            self.assertEqual(res_enc["model"], "gemini")
+            self.assertEqual(res_enc["rerouted_from"], "aimode")
+            self.assertIn("encoded_query_bytes", res_enc["reroute_reason"])
+            self.assertEqual(len(exec_calls), 1)
+            self.assertEqual(exec_calls[0]["provider"], "gemini")
+
+            # Also verify non-ASCII CJK expansion (7,000 chars <= 36K raw, > 53K encoded bytes).
+            cjk_heavy = "\u4e2d" * 7000
+            self.assertLessEqual(len(cjk_heavy), 36000)
+            self.assertGreater(len(urllib.parse.quote_plus(cjk_heavy).encode("utf-8")), 53000)
+            exec_calls.clear()
+            res_cjk = await gw.chat_completion(
+                model="carbon",
+                messages=[{"role": "user", "content": cjk_heavy}],
+            )
+            self.assertTrue(res_cjk["ok"])
+            self.assertEqual(res_cjk["rerouted_from"], "aimode")
+            self.assertEqual(exec_calls[0]["provider"], "gemini")
+
+    async def test_aimode_large_payload_reroutes_to_gemini_argon_without_duplicate_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(
+                Path(tmp),
+                extra={
+                    "routing": {
+                        "defaultProvider": "primary",
+                        "fallbackChain": ["primary", "browser:aimode:4-carbon"],
+                        "browserModels": {"gemini": "3.1 Pro"},
+                    }
+                },
+            )
+            exec_calls = []
+
+            async def fake_exec(provider, messages, timeout, model_preset="", thinking_level="", **_kw):
+                exec_calls.append((provider, model_preset, thinking_level))
+                if "FAIL_GEMINI" in str(messages[-1].get("content") or ""):
+                    return {"ok": False, "error": "Gemini upstream failure"}
+                return {"ok": True, "provider": provider, "content": f"ok:{provider}:{model_preset}:{thinking_level}"}
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=fake_exec)
+
+            # 1. 76K-124K direct aimode auto-reroutes to gemini (4 Argon, high), ignoring browserModels["gemini"].
+            for size in (76000, 124000):
+                exec_calls.clear()
+                res = await gw.chat_completion(
+                    model="browser/aimode:4-carbon",
+                    messages=[{"role": "user", "content": "x" * size}],
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["model"], "gemini")
+                self.assertEqual(res["rerouted_from"], "aimode")
+                self.assertEqual(exec_calls, [("gemini", "4 Argon", "high")])
+                self.assertTrue(res["attempts"][0]["skipped"])
+                self.assertEqual(res["attempts"][0]["error_code"], "capability_exceeded")
+                self.assertEqual(res["attempts"][0]["rerouted_to"], "browser/gemini:4-argon:high")
+
+            # 2. API fallback chain -> aimode overflow -> single gemini reroute with HTTP snapgent_meta.
+            gw.providers["primary"]["baseUrl"] = "http://127.0.0.1:1/v1"
+            exec_calls.clear()
+            fake_bridge = SimpleNamespace(gateway=gw, auth_token="test-token")
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
+            port = server.sockets[0].getsockname()[1]
+            try:
+                def _post(payload):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v1/chat/completions",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Authorization": "Bearer test-token"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        return r.status, json.loads(r.read().decode("utf-8"))
+
+                st, body = await asyncio.to_thread(
+                    _post,
+                    {"model": "primary/model-a", "messages": [{"role": "user", "content": "y" * 80000}]},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(body["snapgent_meta"]["rerouted_from"], "aimode")
+                self.assertEqual(body["snapgent_meta"]["model"], "gemini")
+                self.assertEqual(exec_calls, [("gemini", "4 Argon", "high")])
+            finally:
+                server.close()
+                await server.wait_closed()
+
+            # 3. Failed rerouted gemini call is NOT retried twice.
+            exec_calls.clear()
+            res_fail = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "FAIL_GEMINI " + ("z" * 80000)}],
+            )
+            self.assertFalse(res_fail["ok"])
+            self.assertEqual(exec_calls, [("gemini", "4 Argon", "high")])
+
+    async def test_aimode_overflow_fallback_false_fast_fail_http_and_sse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            exec_calls = []
+
+            async def fake_exec(provider, messages, timeout, **_kw):
+                exec_calls.append(provider)
+                return {"ok": True, "provider": provider, "content": "should-not-run"}
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=fake_exec)
+
+            # 1. Direct chat_completion with fallback=False fails fast with 0 browser_executor calls.
+            res = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "a" * 80000}],
+                fallback=False,
+            )
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["error_code"], "capability_exceeded")
+            self.assertTrue(res["fast_failed"])
+            self.assertIn("36000", res["error"])
+            self.assertIn("53000", res["error"])
+            self.assertIn("get_folif", res["error"])
+            self.assertEqual(exec_calls, [])
+
+            # 2. HTTP non-streaming returns 413 Payload Too Large & SSE returns capability_exceeded error event.
+            fake_bridge = SimpleNamespace(gateway=gw, auth_token="test-token")
+            server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
+            port = server.sockets[0].getsockname()[1]
+            auth_hdr = {"Content-Type": "application/json", "Authorization": "Bearer test-token"}
+            try:
+                def _post_raw(payload):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v1/chat/completions",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=auth_hdr,
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as r:
+                            return r.status, r.read().decode("utf-8")
+                    except urllib.error.HTTPError as err:
+                        return err.code, err.read().decode("utf-8")
+
+                json_heavy = '{"k":"v"}\n' * 2200
+                st_ns, raw_ns = await asyncio.to_thread(
+                    _post_raw,
+                    {
+                        "model": "browser/aimode:4-carbon",
+                        "fallback": False,
+                        "messages": [{"role": "user", "content": json_heavy}],
+                    },
+                )
+                self.assertEqual(st_ns, 413)
+                err_ns = json.loads(raw_ns)["error"]
+                self.assertEqual(err_ns["type"], "capability_exceeded")
+                self.assertEqual(err_ns["code"], "capability_exceeded")
+                self.assertTrue(err_ns["fast_failed"])
+
+                st_sse, raw_sse = await asyncio.to_thread(
+                    _post_raw,
+                    {
+                        "model": "browser/aimode:4-carbon",
+                        "stream": True,
+                        "fallback": False,
+                        "messages": [{"role": "user", "content": "a" * 80000}],
+                    },
+                )
+                self.assertEqual(st_sse, 200)
+                self.assertIn('"type": "capability_exceeded"', raw_sse)
+                self.assertIn("data: [DONE]", raw_sse)
+                self.assertEqual(exec_calls, [])
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    async def test_aimode_malformed_tool_call_retry_ceiling_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            exec_calls = []
+
+            async def broken_tool_exec(provider, messages, timeout, **_kw):
+                exec_calls.append(messages)
+                return {
+                    "ok": True,
+                    "provider": provider,
+                    "content": 'Checking.\n<tool_call name="build_files_list"><arg name="path">' + ("x" * 700),
+                }
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=broken_tool_exec)
+            tools_spec = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "build_files_list",
+                        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                    },
+                }
+            ]
+            # Prompt with injected tools stays <= 36,000, but adding retry_msgs (~850 chars) exceeds 36,000.
+            user_prompt = "a" * 34000
+            injected = ai_gateway._inject_browser_tools_prompt([{"role": "user", "content": user_prompt}], tools_spec)
+            measured = ai_gateway._measure_browser_prompt(injected)
+            self.assertLessEqual(measured["raw_chars"], 36000)
+            self.assertGreater(measured["raw_chars"], 35150)
+
+            res = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": user_prompt}],
+                tools=tools_spec,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(exec_calls), 1)
+            self.assertNotIn("<tool_call", res["content"])
+            self.assertIn("Checking.", res["content"])
+
+    async def test_run_subagent_mcp_read_file_externalization_reroute_and_fallback_false(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            exec_calls = []
+
+            async def subagent_browser_exec(
+                provider,
+                messages,
+                timeout,
+                model_preset="",
+                thinking_level="",
+                **_kw,
+            ):
+                exec_calls.append(
+                    {
+                        "provider": provider,
+                        "model_preset": model_preset,
+                        "thinking_level": thinking_level,
+                        "messages": messages,
+                    }
+                )
+                has_tool_res = any(m.get("role") == "tool" for m in messages)
+                if not has_tool_res:
+                    return {
+                        "ok": True,
+                        "provider": provider,
+                        "content": '<tool_call>{"name": "read_file", "arguments": {"path": "big.py"}}</tool_call>',
+                    }
+                return {
+                    "ok": True,
+                    "provider": provider,
+                    "content": f"done:{provider}:{model_preset}:{thinking_level}",
+                }
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=subagent_browser_exec)
+
+            async def fake_call_tool(name, args, timeout):
+                return {"content": [{"type": "text", "text": ("line_data()\n" * 4000)}], "isError": False}
+
+            fake_server = SimpleNamespace(
+                alive=True,
+                tools=[
+                    {"name": "read_file", "description": "Read full file", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}},
+                    {"name": "read_file_lines", "description": "Read line slice", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}}},
+                    {"name": "search_files", "description": "Search files", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}},
+                ],
+                call_tool=fake_call_tool,
+            )
+
+            # 1. Oversized read_file output is externalized behind gateway handle so aimode Turn 1 stays under ceiling.
+            res_ext = await gw.run_subagent(
+                task="Inspect big.py",
+                target_server="mock",
+                mcp_servers={"mock": fake_server},
+                provider="browser/aimode:4-carbon",
+            )
+            self.assertTrue(res_ext["ok"])
+            self.assertEqual(len(exec_calls), 2)
+            turn0_sys = exec_calls[0]["messages"][0]["content"]
+            self.assertIn("read_file_lines", turn0_sys)
+            turn1_msgs = exec_calls[1]["messages"]
+            turn1_measured = ai_gateway._measure_browser_prompt(turn1_msgs)
+            self.assertLessEqual(turn1_measured["raw_chars"], 36000)
+            self.assertLessEqual(turn1_measured["encoded_query_bytes"], 53000)
+            tool_msg_content = next(m["content"] for m in turn1_msgs if m.get("role") == "tool")
+            self.assertIn("[EXTERNALIZED_TOOL_OUTPUT handle=", tool_msg_content)
+            self.assertIn("read_file_lines", tool_msg_content)
+            handle_id = tool_msg_content.split("handle=", 1)[1].split(" ", 1)[0]
+            stored = gw.get_external_tool_output(handle_id)
+            self.assertIsNotNone(stored)
+            self.assertGreater(stored["chars"], 40000)
+
+            # 2. Oversized Turn 0 task reroutes to gemini (4 Argon, high) and keeps 4 Argon on Turn 1.
+            exec_calls.clear()
+            res_rr = await gw.run_subagent(
+                task="x" * 80000,
+                target_server="mock",
+                mcp_servers={"mock": fake_server},
+                provider="browser/aimode:4-carbon",
+                fallback=True,
+            )
+            self.assertTrue(res_rr["ok"])
+            self.assertEqual(res_rr["rerouted_from"], "aimode")
+            self.assertEqual(len(exec_calls), 2)
+            self.assertEqual(exec_calls[0]["provider"], "gemini")
+            self.assertEqual(exec_calls[0]["model_preset"], "4 Argon")
+            self.assertEqual(exec_calls[0]["thinking_level"], "high")
+            self.assertEqual(exec_calls[1]["provider"], "gemini")
+            self.assertEqual(exec_calls[1]["model_preset"], "4 Argon")
+            self.assertEqual(exec_calls[1]["thinking_level"], "high")
+
+            # 3. fallback=False fails fast with capability_exceeded and 0 executor calls (direct & batch).
+            exec_calls.clear()
+            res_no_fb = await gw.run_subagent(
+                task="x" * 80000,
+                target_server="mock",
+                mcp_servers={"mock": fake_server},
+                provider="browser/aimode:4-carbon",
+                fallback=False,
+            )
+            self.assertFalse(res_no_fb["ok"])
+            self.assertEqual(res_no_fb["error_code"], "capability_exceeded")
+            self.assertTrue(res_no_fb["fast_failed"])
+            self.assertEqual(exec_calls, [])
+
+            batch_res = await gw.run_subagent_batch(
+                tasks=[{"task": "x" * 80000, "fallback": False}],
+                target_server="mock",
+                mcp_servers={"mock": fake_server},
+                provider="browser/aimode:4-carbon",
+            )
+            self.assertFalse(batch_res["ok"])
+            self.assertEqual(batch_res["results"][0]["error_code"], "capability_exceeded")
+            self.assertTrue(batch_res["results"][0]["fast_failed"])
+            self.assertEqual(exec_calls, [])
+
+    async def test_browser_error_code_fast_failed_and_policies(self):
+        # Verify explicit and regex fallback classification for all 7 worker codes + capability_exceeded.
+        regex_cases = [
+            ("Google AI Mode returned HTTP 413 (message too long).", "http_413_too_long"),
+            ("Google AI Mode returned HTTP 429 (rate limited).", "http_429_rate_limit"),
+            ("Redirected to /sorry CAPTCHA challenge.", "captcha_sorry"),
+            ("It looks like there's no response available for this search.", "google_refusal"),
+            ("Google AI Mode returned HTTP 200 with an empty reply.", "empty_reply"),
+            ("Google AI Mode mtid expired mid-turn.", "mtid_expired"),
+            ("Worker tab was discarded by Chrome.", "tab_discarded"),
+            ("capability_exceeded on aimode", "capability_exceeded"),
+        ]
+        for err_text, expected_code in regex_cases:
+            code, fast_failed, _ = ai_gateway._classify_browser_error({"error": err_text})
+            self.assertEqual(code, expected_code)
+            self.assertTrue(fast_failed)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = self._make_config(Path(tmp))
+            next_responses = []
+            exec_calls = []
+
+            async def policy_exec(provider, messages, timeout, model_preset="", thinking_level="", **_kw):
+                exec_calls.append((provider, model_preset, thinking_level))
+                if next_responses:
+                    return next_responses.pop(0)
+                return {"ok": True, "provider": provider, "content": f"ok:{provider}"}
+
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=policy_exec)
+
+            # 1. captcha_sorry -> 180s cooldown, no retry, NO reroute even with fallback=True.
+            next_responses.append({"ok": False, "errorCode": "captcha_sorry", "fastFailed": True, "error": "CAPTCHA"})
+            res_cap = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "hi"}],
+                fallback=True,
+            )
+            self.assertFalse(res_cap["ok"])
+            self.assertEqual(res_cap["error_code"], "captcha_sorry")
+            self.assertTrue(res_cap["fast_failed"])
+            self.assertEqual(len(exec_calls), 1)
+            self.assertTrue(gw.is_in_cooldown("browser/aimode"))
+            cd_cap = gw.get_metrics()["active_cooldowns"]["browser/aimode"]
+            self.assertGreater(cd_cap, 170.0)
+            self.assertLessEqual(cd_cap, 180.5)
+
+            # 2. http_429_rate_limit -> 120s cooldown, no retry, no reroute; propagates in run_subagent.
+            gw._cooldowns.clear()
+            exec_calls.clear()
+            next_responses.append({"ok": False, "error": "HTTP 429 rate limited"})
+            res_429 = await gw.run_subagent(
+                task="hi",
+                target_server="mock",
+                mcp_servers={},
+                provider="browser/aimode:4-carbon",
+                fallback=True,
+            )
+            self.assertFalse(res_429["ok"])
+            self.assertEqual(res_429["error_code"], "http_429_rate_limit")
+            self.assertTrue(res_429["fast_failed"])
+            self.assertEqual(len(exec_calls), 1)
+            cd_429 = gw.get_metrics()["active_cooldowns"]["browser/aimode"]
+            self.assertGreater(cd_429, 110.0)
+            self.assertLessEqual(cd_429, 120.5)
+
+            # 3. empty_reply -> 60s cooldown, no retry.
+            gw._cooldowns.clear()
+            exec_calls.clear()
+            next_responses.append({"ok": False, "error_code": "empty_reply", "fast_failed": True, "error": "Empty reply"})
+            res_empty = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "hi"}],
+                fallback=True,
+            )
+            self.assertFalse(res_empty["ok"])
+            self.assertEqual(res_empty["error_code"], "empty_reply")
+            self.assertTrue(res_empty["fast_failed"])
+            self.assertEqual(len(exec_calls), 1)
+            cd_empty = gw.get_metrics()["active_cooldowns"]["browser/aimode"]
+            self.assertGreater(cd_empty, 50.0)
+            self.assertLessEqual(cd_empty, 60.5)
+
+            # 4. google_refusal / mtid_expired / tab_discarded -> no cooldown, fast-fail propagation.
+            for code in ("google_refusal", "mtid_expired", "tab_discarded"):
+                gw._cooldowns.clear()
+                exec_calls.clear()
+                next_responses.append({"ok": False, "error_code": code, "fast_failed": True, "error": f"err:{code}"})
+                r = await gw.chat_completion(
+                    model="browser/aimode:4-carbon",
+                    messages=[{"role": "user", "content": "hi"}],
+                    fallback=True,
+                )
+                self.assertFalse(r["ok"])
+                self.assertEqual(r["error_code"], code)
+                self.assertTrue(r["fast_failed"])
+                self.assertEqual(r["attempts"][-1]["error_code"], code)
+                self.assertTrue(r["attempts"][-1]["fast_failed"])
+                self.assertFalse(gw.is_in_cooldown("browser/aimode"))
+
+            # 5. Post-execution http_413_too_long on aimode reroutes ONCE when fallback=True, fails fast when False.
+            exec_calls.clear()
+            next_responses.append({"ok": False, "error_code": "http_413_too_long", "fast_failed": True, "error": "413"})
+            next_responses.append({"ok": True, "provider": "gemini", "content": "recovered"})
+            r_413_ok = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "short"}],
+                fallback=True,
+            )
+            self.assertTrue(r_413_ok["ok"])
+            self.assertEqual(r_413_ok["rerouted_from"], "aimode")
+            self.assertEqual(r_413_ok["reroute_reason"], "http_413_too_long")
+            self.assertEqual(exec_calls, [("aimode", "4 Carbon", ""), ("gemini", "4 Argon", "high")])
+
+            exec_calls.clear()
+            next_responses.append({"ok": False, "error_code": "http_413_too_long", "fast_failed": True, "error": "413"})
+            r_413_nofb = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "short"}],
+                fallback=False,
+            )
+            self.assertFalse(r_413_nofb["ok"])
+            self.assertEqual(r_413_nofb["error_code"], "http_413_too_long")
+            self.assertTrue(r_413_nofb["fast_failed"])
+            self.assertEqual(exec_calls, [("aimode", "4 Carbon", "")])
+
+            # If rerouted gemini ALSO fails with 413, never retry gemini twice.
+            exec_calls.clear()
+            next_responses.append({"ok": False, "error_code": "http_413_too_long", "fast_failed": True, "error": "413"})
+            next_responses.append({"ok": False, "error_code": "http_413_too_long", "fast_failed": True, "error": "413 gem"})
+            r_413_double = await gw.chat_completion(
+                model="browser/aimode:4-carbon",
+                messages=[{"role": "user", "content": "short"}],
+                fallback=True,
+            )
+            self.assertFalse(r_413_double["ok"])
+            self.assertEqual(r_413_double["error_code"], "http_413_too_long")
+            self.assertEqual(exec_calls, [("aimode", "4 Carbon", ""), ("gemini", "4 Argon", "high")])
+
+    async def test_bridge_stripped_real_extension_error_classification(self):
+        import bridge as bridge_mod
+
+        real_extension_cases = [
+            # empty_reply (core/main.js:806,899,1817,5594, aimode.js:961, generic variants)
+            ("Provider finished HTTP 200 without rendering a reply.", "empty_reply"),
+            ("Provider finished HTTP 200 with empty DOM content.", "empty_reply"),
+            ("Google AI Mode returned HTTP 200 with an empty reply.", "empty_reply"),
+            ("Google AI Mode returned an empty reply.", "empty_reply"),
+            ("Subagent loop ended without producing a final text summary.", "empty_reply"),
+            ("empty reply", "empty_reply"),
+            ("empty response", "empty_reply"),
+            ("no reply", "empty_reply"),
+            ("Provider fast-failed (empty_reply).", "empty_reply"),
+            # mtid_expired (aimode.js:897,1285,1319,1330,158, core/main.js:6096,6102, background.js:1708,1731)
+            ("Google AI Mode mtid disappeared mid-turn.", "mtid_expired"),
+            ("Google AI Mode did not mint an mtid within 15s.", "mtid_expired"),
+            ("Pending Turn 1 request expired before mtid settled.", "mtid_expired"),
+            ("Google AI Mode mtid was not present after Turn 0 reload.", "mtid_expired"),
+            ("Google AI Mode mtid did not materialize after Turn 0.", "mtid_expired"),
+            ("Google AI Mode thread id (mtid) was not created.", "mtid_expired"),
+            ("Google AI Mode mtid expired or reverted mid-turn.", "mtid_expired"),
+            ("Google AI Mode backoff active (12s remaining).", "mtid_expired"),
+            ("mtid expired", "mtid_expired"),
+            ("mtid_expired", "mtid_expired"),
+            ("lost mtid", "mtid_expired"),
+            # http_413_too_long
+            ("Google AI Mode returned HTTP 413 (message too long).", "http_413_too_long"),
+            ("That message is too long. Try shortening it.", "http_413_too_long"),
+            ("Prompt exceeded the character limit.", "http_413_too_long"),
+            ("Exceeded context limit.", "http_413_too_long"),
+            ("Conversation too long.", "http_413_too_long"),
+            ("Provider fast-failed (http_413_too_long).", "http_413_too_long"),
+            # http_429_rate_limit
+            ("Google AI Mode returned HTTP 429 (rate limited).", "http_429_rate_limit"),
+            ("Google AI Mode cooldown active (http_429_rate_limit, 120s remaining).", "http_429_rate_limit"),
+            ("Google AI Mode cooldown active (rate_limit, 120s remaining).", "http_429_rate_limit"),
+            ("Service temporarily unavailable, please try again later.", "http_429_rate_limit"),
+            # captcha_sorry
+            ("Google /sorry CAPTCHA detected.", "captcha_sorry"),
+            ("Google /sorry CAPTCHA detected during Turn 0.", "captcha_sorry"),
+            ("Google /sorry CAPTCHA detected after Turn 0.", "captcha_sorry"),
+            ("Google /sorry CAPTCHA challenge detected while loading.", "captcha_sorry"),
+            ("Google /sorry CAPTCHA challenge detected before handshake.", "captcha_sorry"),
+            ("Google AI Mode worker tab hit /sorry CAPTCHA.", "captcha_sorry"),
+            ("Google AI Mode cooldown active (captcha_sorry, 180s remaining).", "captcha_sorry"),
+            # google_refusal
+            ("Google AI Mode refused the prompt (no response available).", "google_refusal"),
+            ("It looks like there's no response available for this search.", "google_refusal"),
+            ("Provider fast-failed (google_refusal).", "google_refusal"),
+            # tab_discarded
+            ("Worker tab was discarded mid-turn.", "tab_discarded"),
+            ("Worker tab was discarded while loading.", "tab_discarded"),
+            ("Worker tab was discarded before content script handshake.", "tab_discarded"),
+            ("Worker tab was discarded before task execution.", "tab_discarded"),
+        ]
+        for err_text, expected_code in real_extension_cases:
+            code, fast_failed, _ = ai_gateway._classify_browser_error({"error": err_text})
+            self.assertEqual(code, expected_code, f"Failed to classify: {err_text!r}")
+            self.assertTrue(fast_failed, f"Expected fast_failed=True for: {err_text!r}")
+
+        # Timeouts must not be misclassified as empty_reply (which carries a 60s cooldown).
+        for timeout_text in (
+            "No response from Google AI Mode (timed out).",
+            "no reply appeared within the timeout",
+        ):
+            code, fast_failed, _ = ai_gateway._classify_browser_error({"error": timeout_text})
+            self.assertEqual(code, "")
+            self.assertFalse(fast_failed)
+
+        # End-to-end verification through bridge.Bridge.execute_browser_chat (which strips errorCode/fastFailed).
+        with tempfile.TemporaryDirectory() as tmp:
+            b = bridge_mod.Bridge(
+                auth_token="test-token",
+                token_path=Path(tmp) / "auth-token",
+                approver_token_path=Path(tmp) / "approver-token",
+            )
+            fake_ws = object()
+            b.clients.add(fake_ws)
+            b._client_meta[fake_ws] = {"client_type": "extension", "capabilities": ["browser_chat_pure_inference"]}
+            queued_results = []
+
+            async def fake_send(_ws, payload):
+                req_id = payload["id"]
+                fut = b._browser_pending.pop(req_id, None)
+                if fut and not fut.done():
+                    fut.set_result(queued_results.pop(0))
+
+            b._send_client = fake_send
+            cfg_path = self._make_config(Path(tmp))
+            gw = ai_gateway.AIGateway(cfg_path, browser_executor=b.execute_browser_chat)
+
+            for err_text in (
+                "Provider finished HTTP 200 without rendering a reply.",
+                "Provider finished HTTP 200 with empty DOM content.",
+            ):
+                gw._cooldowns.clear()
+                queued_results.append({
+                    "ok": False,
+                    "errorCode": "empty_reply",
+                    "fastFailed": True,
+                    "error": err_text,
+                })
+                res = await gw.chat_completion(
+                    model="browser/aimode:4-carbon",
+                    messages=[{"role": "user", "content": "hi"}],
+                    fallback=True,
+                )
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["error_code"], "empty_reply")
+                self.assertTrue(res["fast_failed"])
+                self.assertTrue(gw.is_in_cooldown("browser/aimode"))
+                cd = gw.get_metrics()["active_cooldowns"]["browser/aimode"]
+                self.assertGreater(cd, 50.0)
+                self.assertLessEqual(cd, 60.5)
+
+            for err_text in (
+                "Google AI Mode mtid disappeared mid-turn.",
+                "Google AI Mode did not mint an mtid within 15s.",
+                "Pending Turn 1 request expired before mtid settled.",
+                "Google AI Mode mtid was not present after Turn 0 reload.",
+                "Google AI Mode mtid did not materialize after Turn 0.",
+            ):
+                gw._cooldowns.clear()
+                queued_results.append({
+                    "ok": False,
+                    "errorCode": "mtid_expired",
+                    "fastFailed": True,
+                    "error": err_text,
+                })
+                res_sub = await gw.run_subagent(
+                    task="hi",
+                    target_server="mock",
+                    mcp_servers={},
+                    provider="browser/aimode:4-carbon",
+                    fallback=True,
+                )
+                self.assertFalse(res_sub["ok"])
+                self.assertEqual(res_sub["error_code"], "mtid_expired")
+                self.assertTrue(res_sub["fast_failed"])
+                self.assertFalse(gw.is_in_cooldown("browser/aimode"))
 
 
 if __name__ == "__main__":

@@ -27,7 +27,13 @@ const BRIDGE_TOKEN_STORAGE_KEY = "zs_bridge_token";
 const BRIDGE_APPROVER_TOKEN_STORAGE_KEY = "zs_bridge_approver_token";
 const PROFILE_ID_STORAGE_KEY = "zs_profile_id";
 const NATIVE_HOST_NAME = "com.snapgent.bridge";
-const EXT_CAPABILITIES = ["browser_chat_pure_inference", "subagent_editor_wait"];
+const EXT_CAPABILITIES = [
+  "browser_chat_pure_inference",
+  "subagent_editor_wait",
+  "temporary_worker_pool",
+  "model_picker",
+  "aimode_provider",
+];
 let windowFocused = true;
 
 function sendClientHello() {
@@ -44,18 +50,38 @@ function sendClientHello() {
       focused: windowFocused,
       capabilities: EXT_CAPABILITIES,
     }));
-  } catch (_) {}
+  } catch (_) { }
 }
 
 // Chat sites where a snapgentV3 provider content script runs. Status pushes go
 // to every tab matching these. Add the new provider's URL pattern here (and in
 // manifest.json content_scripts + host_permissions) when integrating another AI.
-const PROVIDER_URLS = ["https://chat.deepseek.com/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://claude.ai/*", "https://gemini.google.com/*", "https://www.kimi.ai/*", "https://kimi.ai/*", "https://chat.z.ai/*", "https://chat.qwen.ai/*", "https://arena.ai/*", "https://www.meta.ai/*", "https://meta.ai/*", "https://ptero.pro/*", "https://grok.com/*", "https://chat.mistral.ai/*"];
+const PROVIDER_URLS = [
+  "https://chat.deepseek.com/*",
+  "https://chatgpt.com/*",
+  "https://chat.openai.com/*",
+  "https://claude.ai/*",
+  "https://gemini.google.com/*",
+  "https://www.google.com/ai*",
+  "https://www.google.com/aimode*",
+  "https://www.google.com/search*",
+  "https://www.kimi.ai/*",
+  "https://kimi.ai/*",
+  "https://chat.z.ai/*",
+  "https://chat.qwen.ai/*",
+  "https://arena.ai/*",
+  "https://www.meta.ai/*",
+  "https://meta.ai/*",
+  "https://ptero.pro/*",
+  "https://grok.com/*",
+  "https://chat.mistral.ai/*",
+];
 
 const SUBAGENT_PROVIDER_URLS = {
   chatgpt: "https://chatgpt.com/",
   claude: "https://claude.ai/new",
   gemini: "https://gemini.google.com/app",
+  aimode: "https://www.google.com/ai",
   deepseek: "https://chat.deepseek.com/",
   kimi: "https://www.kimi.ai/",
   glm: "https://chat.z.ai/",
@@ -79,6 +105,12 @@ const SUBAGENT_PROVIDER_ALIASES = {
   "chatgpt-cm": "chatgpt",
   anthropic: "claude",
   google: "gemini",
+  "ai-mode": "aimode",
+  "google-ai-mode": "aimode",
+  "google-ai": "aimode",
+  "google_ai_mode": "aimode",
+  aim: "aimode",
+  carbon: "aimode",
   zai: "glm",
   "z.ai": "glm",
   chatglm: "glm",
@@ -87,11 +119,381 @@ const SUBAGENT_PROVIDER_ALIASES = {
   lechat: "mistral",
 };
 
+const BROWSER_PREFS_STORAGE_KEY = "zs_browser_prefs";
+const WORKER_TABS_SESSION_KEY = "zs_worker_tab_ids";
+const ACTIVE_SUBAGENT_TABS_SESSION_KEY = "zs_active_subagent_tabs";
+const WORKER_IDLE_TTL_MS = 5 * 60 * 1000;
+const SUBAGENT_TIMEOUT_ALARM_PREFIX = "zs-subagent-timeout:";
+const SUBAGENT_STALL_ALARM_PREFIX = "zs-subagent-stall:";
+const WORKER_IDLE_ALARM_PREFIX = "zs-worker-idle:";
+const SUBAGENT_WATCHDOG_ALARM = "zs-subagent-watchdog";
+const LIFECYCLE_WATCHDOG_INTERVAL_MS = 10000;
+const DEFAULT_BROWSER_PREFS = {
+  temporaryPool: true,
+  defaultProvider: "aimode",
+  providerPresets: {
+    aimode: { model: "4 Carbon", thinking: "" },
+    gemini: { model: "4 Argon", thinking: "high" },
+  },
+};
+let browserPrefs = {
+  temporaryPool: DEFAULT_BROWSER_PREFS.temporaryPool,
+  defaultProvider: DEFAULT_BROWSER_PREFS.defaultProvider,
+  providerPresets: {
+    aimode: { ...DEFAULT_BROWSER_PREFS.providerPresets.aimode },
+    gemini: { ...DEFAULT_BROWSER_PREFS.providerPresets.gemini },
+  },
+};
+try {
+  chrome.storage.local.get([BROWSER_PREFS_STORAGE_KEY], (res) => {
+    if (res && res[BROWSER_PREFS_STORAGE_KEY] && typeof res[BROWSER_PREFS_STORAGE_KEY] === "object") {
+      const stored = res[BROWSER_PREFS_STORAGE_KEY];
+      browserPrefs = {
+        temporaryPool: stored.temporaryPool !== false,
+        defaultProvider: typeof stored.defaultProvider === "string" && stored.defaultProvider.trim()
+          ? stored.defaultProvider.trim().toLowerCase()
+          : DEFAULT_BROWSER_PREFS.defaultProvider,
+        providerPresets: {
+          aimode: { ...DEFAULT_BROWSER_PREFS.providerPresets.aimode },
+          gemini: { ...DEFAULT_BROWSER_PREFS.providerPresets.gemini },
+          ...(stored.providerPresets && typeof stored.providerPresets === "object" ? stored.providerPresets : {}),
+        },
+      };
+    }
+  });
+} catch (_) { }
+
+function saveBrowserPrefs(next) {
+  if (!next || typeof next !== "object") return browserPrefs;
+  const mergedPresets = {
+    aimode: { ...DEFAULT_BROWSER_PREFS.providerPresets.aimode },
+    gemini: { ...DEFAULT_BROWSER_PREFS.providerPresets.gemini },
+    ...(browserPrefs.providerPresets || {}),
+  };
+  if (next.providerPresets && typeof next.providerPresets === "object") {
+    for (const [k, v] of Object.entries(next.providerPresets)) {
+      if (v && typeof v === "object") {
+        mergedPresets[String(k).trim().toLowerCase()] = {
+          model: typeof v.model === "string" ? v.model.trim() : "",
+          thinking: typeof v.thinking === "string" ? v.thinking.trim().toLowerCase() : "",
+        };
+      }
+    }
+  }
+  browserPrefs = {
+    temporaryPool: next.temporaryPool !== undefined ? Boolean(next.temporaryPool) : browserPrefs.temporaryPool,
+    defaultProvider: typeof next.defaultProvider === "string" && next.defaultProvider.trim()
+      ? next.defaultProvider.trim().toLowerCase()
+      : browserPrefs.defaultProvider,
+    providerPresets: mergedPresets,
+  };
+  try {
+    chrome.storage.local.set({ [BROWSER_PREFS_STORAGE_KEY]: browserPrefs });
+  } catch (_) { }
+  return browserPrefs;
+}
+
+function getEffectiveModelPreset(provider, explicitModel, explicitThinking) {
+  const stored = (browserPrefs.providerPresets && browserPrefs.providerPresets[provider]) || {};
+  const modelPreset = typeof explicitModel === "string" && explicitModel.trim()
+    ? explicitModel.trim()
+    : (stored.model || "");
+  const thinkingLevel = typeof explicitThinking === "string" && explicitThinking.trim()
+    ? explicitThinking.trim().toLowerCase()
+    : (stored.thinking || "");
+  return { modelPreset, thinkingLevel };
+}
+
+// Reusable temporary worker pool: 1 leased tab per provider serialized by workerQueues.
+const workerTabs = new Map();
+const workerQueues = new Map();
+let workerWindowId = null;
+let pendingWorkerBlankTabId = null;
+let lifecycleWatchdogTimer = null;
+
+function hasChromeAlarms() {
+  return Boolean(
+    typeof chrome !== "undefined"
+    && chrome
+    && chrome.alarms
+    && typeof chrome.alarms.create === "function"
+    && typeof chrome.alarms.clear === "function"
+  );
+}
+
+function safeAlarmCreate(name, alarmInfo) {
+  if (!hasChromeAlarms() || !name) return;
+  try {
+    Promise.resolve(chrome.alarms.create(name, alarmInfo)).catch(() => { });
+  } catch (_) { }
+}
+
+function safeAlarmClear(name) {
+  if (!hasChromeAlarms() || !name) return;
+  try {
+    Promise.resolve(
+      chrome.alarms.clear(name, () => {
+        void (chrome.runtime && chrome.runtime.lastError);
+      })
+    ).catch(() => { });
+  } catch (_) { }
+}
+
+function getTabState(tabId) {
+  return new Promise((resolve) => {
+    if (typeof tabId !== "number" || !chrome.tabs || typeof chrome.tabs.get !== "function") {
+      resolve(null);
+      return;
+    }
+    try {
+      chrome.tabs.get(tabId, (tab) => {
+        resolve((chrome.runtime && chrome.runtime.lastError) ? null : (tab || null));
+      });
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+function protectWorkerTabFromDiscard(tabId) {
+  if (typeof tabId !== "number" || !chrome.tabs || typeof chrome.tabs.update !== "function") return;
+  try {
+    Promise.resolve(
+      chrome.tabs.update(tabId, { autoDiscardable: false }, () => {
+        void (chrome.runtime && chrome.runtime.lastError);
+      })
+    ).catch(() => { });
+  } catch (_) { }
+}
+
+function inspectAimodeTabUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return { kind: "unknown", hasMtid: false, mtid: "" };
+  }
+  try {
+    const u = new globalThis.URL(rawUrl);
+    if (u.hostname === "sorry.google.com" || /^\/sorry(?:\/|$)/i.test(u.pathname)) {
+      return { kind: "captcha_sorry", hasMtid: false, mtid: "" };
+    }
+    if (/^\/ai(?:mode)?\/?$/i.test(u.pathname)) {
+      return { kind: "ai_root", hasMtid: false, mtid: "" };
+    }
+    if (u.pathname === "/search" && u.searchParams.get("udm") === "50") {
+      const mtid = (u.searchParams.get("mtid") || "").trim();
+      if (mtid) return { kind: "mtid_active", hasMtid: true, mtid };
+      return { kind: "search_no_mtid", hasMtid: false, mtid: "" };
+    }
+    return { kind: "other", hasMtid: false, mtid: "" };
+  } catch (_) {
+    if (/\/sorry(?:\/|$|\?)/i.test(rawUrl)) {
+      return { kind: "captcha_sorry", hasMtid: false, mtid: "" };
+    }
+    return { kind: "unknown", hasMtid: false, mtid: "" };
+  }
+}
+
+function persistWorkerTabIds() {
+  try {
+    const workerIds = [];
+    for (const entry of workerTabs.values()) {
+      if (entry && typeof entry.tabId === "number") workerIds.push(entry.tabId);
+    }
+    const activeSubagentIds = [];
+    if (typeof subagentSessions !== "undefined" && subagentSessions) {
+      for (const sess of subagentSessions.values()) {
+        if (sess && typeof sess.childTabId === "number") activeSubagentIds.push(sess.childTabId);
+      }
+    }
+    const payload = {
+      [WORKER_TABS_SESSION_KEY]: workerIds,
+      [ACTIVE_SUBAGENT_TABS_SESSION_KEY]: activeSubagentIds,
+    };
+    if (chrome.storage && chrome.storage.session && typeof chrome.storage.session.set === "function") {
+      Promise.resolve(chrome.storage.session.set(payload)).catch(() => { });
+    } else if (chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === "function") {
+      chrome.storage.local.set(payload);
+    }
+  } catch (_) { }
+}
+
+function sweepOrphanWorkerTabs() {
+  const clean = (res) => {
+    const workerIds = res && Array.isArray(res[WORKER_TABS_SESSION_KEY]) ? res[WORKER_TABS_SESSION_KEY] : [];
+    const activeIds = res && Array.isArray(res[ACTIVE_SUBAGENT_TABS_SESSION_KEY]) ? res[ACTIVE_SUBAGENT_TABS_SESSION_KEY] : [];
+    const allIds = [...new Set([...workerIds, ...activeIds])];
+    if (allIds.length === 0) return;
+    for (const tid of allIds) {
+      if (typeof tid !== "number") continue;
+      let active = false;
+      for (const entry of workerTabs.values()) {
+        if (entry && entry.tabId === tid) {
+          active = true;
+          break;
+        }
+      }
+      if (!active && typeof subagentSessions !== "undefined" && subagentSessions) {
+        for (const sess of subagentSessions.values()) {
+          if (sess && sess.childTabId === tid) {
+            active = true;
+            break;
+          }
+        }
+      }
+      if (!active && chrome.tabs && typeof chrome.tabs.remove === "function") {
+        Promise.resolve(chrome.tabs.remove(tid)).catch(() => { });
+      }
+    }
+    if (workerTabs.size === 0 && (!subagentSessions || subagentSessions.size === 0)) persistWorkerTabIds();
+  };
+  try {
+    const keys = [WORKER_TABS_SESSION_KEY, ACTIVE_SUBAGENT_TABS_SESSION_KEY];
+    if (chrome.storage && chrome.storage.session && typeof chrome.storage.session.get === "function") {
+      chrome.storage.session.get(keys, (r) => clean(r));
+    } else if (chrome.storage && chrome.storage.local && typeof chrome.storage.local.get === "function") {
+      chrome.storage.local.get(keys, (r) => clean(r));
+    }
+  } catch (_) { }
+}
+
+function enqueueProviderWorker(provider, fn) {
+  const key = String(provider || "default");
+  const prev = workerQueues.get(key) || Promise.resolve();
+  const run = prev.then(fn, fn);
+  const settled = run.catch(() => { });
+  workerQueues.set(key, settled);
+  settled.finally(() => {
+    if (workerQueues.get(key) === settled) workerQueues.delete(key);
+  });
+  return run;
+}
+
+async function ensureWorkerWindowId() {
+  if (!(chrome.windows && typeof chrome.windows.create === "function")) return null;
+  if (typeof workerWindowId === "number" && typeof chrome.windows.get === "function") {
+    const existing = await new Promise((resolve) => {
+      try {
+        chrome.windows.get(workerWindowId, (w) => {
+          resolve(chrome.runtime && chrome.runtime.lastError ? null : w);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    if (existing && typeof existing.id === "number") return existing.id;
+    workerWindowId = null;
+    pendingWorkerBlankTabId = null;
+  }
+  try {
+    const win = await new Promise((resolve) => {
+      let handled = false;
+      const done = (w) => {
+        if (handled) return;
+        handled = true;
+        resolve(w || null);
+      };
+      const maybeP = chrome.windows.create(
+        { url: "about:blank", focused: false, type: "normal", width: 1120, height: 840 },
+        (w) => done(chrome.runtime && chrome.runtime.lastError ? null : w)
+      );
+      if (maybeP && typeof maybeP.then === "function") {
+        maybeP.then(done, () => done(null));
+      }
+    });
+    if (win && typeof win.id === "number") {
+      workerWindowId = win.id;
+      const firstTab = Array.isArray(win.tabs) && win.tabs[0];
+      pendingWorkerBlankTabId = firstTab && typeof firstTab.id === "number" ? firstTab.id : null;
+      return workerWindowId;
+    }
+  } catch (_) { }
+  return null;
+}
+
+function closeWorkerTab(provider) {
+  const entry = workerTabs.get(provider);
+  if (!entry) return;
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entry.idleDeadlineAt = 0;
+  safeAlarmClear(WORKER_IDLE_ALARM_PREFIX + provider);
+  workerTabs.delete(provider);
+  persistWorkerTabIds();
+  if (typeof entry.tabId === "number" && chrome.tabs && typeof chrome.tabs.remove === "function") {
+    Promise.resolve(chrome.tabs.remove(entry.tabId)).catch(() => { });
+  }
+  stopLifecycleWatchdogIfIdle();
+}
+
+function scheduleWorkerIdleClose(provider) {
+  const entry = workerTabs.get(provider);
+  if (!entry) return;
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entry.idleDeadlineAt = Date.now() + WORKER_IDLE_TTL_MS;
+  entry.idleTimer = setTimeout(() => {
+    const cur = workerTabs.get(provider);
+    if (cur && !cur.busy) closeWorkerTab(provider);
+  }, WORKER_IDLE_TTL_MS);
+  safeAlarmCreate(WORKER_IDLE_ALARM_PREFIX + provider, { when: entry.idleDeadlineAt });
+  ensureLifecycleWatchdog();
+}
+
 const MAX_PARALLEL_SUBAGENTS = 6;
 const BROWSER_COOLDOWN_MS = 60000;
 const BROWSER_RATE_LIMIT_COOLDOWN_MS = 120000;
+const BROWSER_CAPTCHA_COOLDOWN_MS = 180000;
 // provider -> { until, reason, failures }
 const browserProviderCooldowns = new Map();
+
+const WORKER_FAILURE_POLICIES = {
+  http_413_too_long: { fastFail: true, evictWorkerTab: false, cooldownMs: 0 },
+  http_429_rate_limit: { fastFail: true, evictWorkerTab: false, cooldownMs: BROWSER_RATE_LIMIT_COOLDOWN_MS },
+  captcha_sorry: { fastFail: true, evictWorkerTab: true, cooldownMs: BROWSER_CAPTCHA_COOLDOWN_MS },
+  google_refusal: { fastFail: true, evictWorkerTab: false, cooldownMs: 0 },
+  empty_reply: { fastFail: true, evictWorkerTab: false, cooldownMs: BROWSER_COOLDOWN_MS },
+  mtid_expired: { fastFail: true, evictWorkerTab: true, cooldownMs: 0 },
+  tab_discarded: { fastFail: true, evictWorkerTab: true, cooldownMs: 0 },
+};
+
+function normalizeWorkerErrorCode(payload) {
+  if (!payload || typeof payload !== "object") return "";
+  const raw = String(
+    payload.errorCode || payload.error_code || payload.code || payload.reason || ""
+  ).trim().toLowerCase();
+  if (raw) {
+    if (WORKER_FAILURE_POLICIES[raw]) return raw;
+    if (raw === "413" || raw === "http_413" || raw === "too_long" || raw === "payload_too_large") return "http_413_too_long";
+    if (raw === "429" || raw === "http_429" || raw === "rate_limit" || raw === "rate_limited") return "http_429_rate_limit";
+    if (raw === "sorry" || raw === "captcha" || raw === "recaptcha") return "captcha_sorry";
+    if (raw === "refusal" || raw === "no_response_available") return "google_refusal";
+    if (raw === "empty" || raw === "empty_response") return "empty_reply";
+    if (raw === "mtid_missing" || raw === "mtid_lost") return "mtid_expired";
+    if (raw === "discarded" || raw === "tab_discard") return "tab_discarded";
+  }
+  if (payload.discarded === true) return "tab_discarded";
+  const errText = String(payload.error || "").trim();
+  if (errText) {
+    if (/\b413\b|too long|request entity too large|shorten/i.test(errText)) return "http_413_too_long";
+    if (/\b429\b|rate[\s-]?limit|too many requests/i.test(errText)) return "http_429_rate_limit";
+    if (/\/sorry\b|captcha/i.test(errText)) return "captcha_sorry";
+    if (/no response available|google_refusal/i.test(errText)) return "google_refusal";
+    if (/\bmtid\b.*(?:expired|reverted|lost|missing)|mtid_expired/i.test(errText)) return "mtid_expired";
+    if (/discarded|tab_discarded/i.test(errText)) return "tab_discarded";
+    if (/empty_reply|empty reply|without producing a final text/i.test(errText)) return "empty_reply";
+  }
+  return "";
+}
+
+function classifyWorkerFailure(payload) {
+  const errorCode = normalizeWorkerErrorCode(payload);
+  if (errorCode && WORKER_FAILURE_POLICIES[errorCode]) {
+    return { errorCode, ...WORKER_FAILURE_POLICIES[errorCode] };
+  }
+  return {
+    errorCode: "",
+    fastFail: Boolean(payload && (payload.fastFailed || payload.fast_failed)),
+    evictWorkerTab: false,
+    cooldownMs: null,
+  };
+}
 
 // Active multi-tab subagent registry: subagentId -> { parentTabId, childTabId, provider, autoClose, stage, resolve, timer }
 const subagentSessions = new Map();
@@ -243,7 +645,7 @@ function updateActionBadge() {
     if (count > 0 && typeof chrome.action.setBadgeBackgroundColor === "function") {
       chrome.action.setBadgeBackgroundColor({ color: "#d9534f" });
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function ensureProfileId(storedId) {
@@ -253,7 +655,7 @@ function ensureProfileId(storedId) {
     if (chrome && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === "function") {
       chrome.storage.local.set({ [PROFILE_ID_STORAGE_KEY]: gen });
     }
-  } catch (_) {}
+  } catch (_) { }
   return gen;
 }
 
@@ -309,7 +711,7 @@ function saveBridgeToken(token, nextApproverToken) {
         [BRIDGE_APPROVER_TOKEN_STORAGE_KEY]: approverToken,
       });
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function tryNativeHostToken() {
@@ -471,7 +873,7 @@ function connect() {
 
   ws.onerror = () => {
     // onclose will follow; nothing to do here but avoid an unhandled error.
-    try { ws.close(); } catch {}
+    try { ws.close(); } catch { }
   };
 }
 
@@ -545,7 +947,7 @@ function startHeartbeat() {
         });
         if (connected && final.close) {
           log("socket stale after failed ping, forcing reconnect");
-          try { ws.close(); } catch {}
+          try { ws.close(); } catch { }
         } else {
           // The bridge answered, so the socket is healthy: the gap was the
           // suspended worker, not a dead half-open socket.
@@ -554,7 +956,7 @@ function startHeartbeat() {
         return;
       }
       // Keeps the MV3 service worker alive AND detects a half-open socket.
-      send({ type: "ping" }).catch(() => {});
+      send({ type: "ping" }).catch(() => { });
       refreshStudioStatus();
     }
   }, HEARTBEAT_MS);
@@ -748,13 +1150,13 @@ function handleBridgeMessage(msg) {
     resolvePending(msg.id, msg.ok
       ? { ok: true, text: msg.text, images: msg.images || [] }
       : {
-          ok: false,
-          kind: msg.kind,
-          requires_approval: !!msg.requires_approval,
-          server: msg.server,
-          tool: msg.tool,
-          error: msg.error,
-        });
+        ok: false,
+        kind: msg.kind,
+        requires_approval: !!msg.requires_approval,
+        server: msg.server,
+        tool: msg.tool,
+        error: msg.error,
+      });
     return;
   }
   if (msg.type === "mcp_status") {
@@ -798,13 +1200,22 @@ function handleBridgeMessage(msg) {
     return;
   }
   if (msg.type === "browser_chat") {
+    const reuseWorker = msg.reuse_worker === true;
+    const temporary = msg.temporary !== undefined
+      ? Boolean(msg.temporary)
+      : Boolean(reuseWorker && browserPrefs.temporaryPool);
+    const autoClose = reuseWorker ? false : (msg.auto_close !== false);
     spawnSubagentTab(
       {
-        provider: msg.provider || "gemini",
+        provider: msg.provider || browserPrefs.defaultProvider || "gemini",
         task: msg.task || "",
-        timeout: msg.timeout || 180000,
-        auto_close: msg.auto_close !== false,
-        temporary: Boolean(msg.temporary),
+        timeout: msg.timeout || 300000,
+        auto_close: autoClose,
+        reuse_worker: reuseWorker,
+        bridge_req_id: msg.id || "",
+        temporary,
+        model_preset: msg.model_preset || "",
+        thinking_level: msg.thinking_level || "",
         fallback: false,
         force_browser: true,
         allow_tools: msg.allow_tools === true,
@@ -829,6 +1240,29 @@ function handleBridgeMessage(msg) {
           );
         }
       });
+    return;
+  }
+  if (msg.type === "browser_chat_cancel") {
+    const targetBridgeId = msg.id || msg.request_id || "";
+    const reason = msg.reason || "Cancelled by gateway.";
+    let found = false;
+    if (targetBridgeId) {
+      for (const [saId, sess] of subagentSessions.entries()) {
+        if (sess && sess.bridgeReqId === targetBridgeId) {
+          cancelSubagent(saId, reason);
+          found = true;
+        }
+      }
+    }
+    if (!found && ws && ws.readyState === WebSocket.OPEN && targetBridgeId) {
+      ws.send(JSON.stringify({
+        type: "browser_chat_result",
+        id: targetBridgeId,
+        ok: false,
+        cancelled: true,
+        error: reason,
+      }));
+    }
     return;
   }
   if (msg.type === "error") {
@@ -1017,8 +1451,8 @@ function statusObj(forContentTab = false) {
 function broadcastStatus() {
   try {
     const p = chrome.runtime.sendMessage(statusObj(false));
-    if (p && typeof p.catch === "function") p.catch(() => {});
-  } catch (_) {}
+    if (p && typeof p.catch === "function") p.catch(() => { });
+  } catch (_) { }
   const tabPayload = statusObj(true);
   try {
     chrome.tabs.query({ url: PROVIDER_URLS }, (tabs) => {
@@ -1026,11 +1460,11 @@ function broadcastStatus() {
       for (const t of tabs) {
         try {
           const tp = chrome.tabs.sendMessage(t.id, tabPayload);
-          if (tp && typeof tp.catch === "function") tp.catch(() => {});
-        } catch (_) {}
+          if (tp && typeof tp.catch === "function") tp.catch(() => { });
+        } catch (_) { }
       }
     });
-  } catch (_) {}
+  } catch (_) { }
 }
 
 // ── messages from content.js / popup.js ─────────────────────────────────
@@ -1041,7 +1475,7 @@ function emitSubagentProgress(parentTabId, event) {
     type: "zs-subagent-progress",
     ...event,
     ts: Date.now(),
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 // Keep Windows awake while browser subagents run (Insomnia-Windows via bridge).
@@ -1052,12 +1486,12 @@ function syncInsomniaKeepAwake(justStarted = false) {
   const active = subagentSessions.size > 0;
   if (active && !insomniaHeld) {
     insomniaHeld = true;
-    send({ type: "insomnia_control", action: "start", seconds: 660 }, 15000).catch(() => {});
+    send({ type: "insomnia_control", action: "start", seconds: 660 }, 15000).catch(() => { });
   } else if (active && justStarted) {
-    send({ type: "insomnia_control", action: "extend", seconds: 660 }, 15000).catch(() => {});
+    send({ type: "insomnia_control", action: "extend", seconds: 660 }, 15000).catch(() => { });
   } else if (!active && insomniaHeld) {
     insomniaHeld = false;
-    send({ type: "insomnia_control", action: "end" }, 15000).catch(() => {});
+    send({ type: "insomnia_control", action: "end" }, 15000).catch(() => { });
   }
 }
 
@@ -1065,28 +1499,69 @@ function settleSubagent(subagentId, payload) {
   const session = subagentSessions.get(subagentId);
   if (!session) return false;
   subagentSessions.delete(subagentId);
+  session.settled = true;
   clearTimeout(session.timer);
   if (session.stallTimer) clearTimeout(session.stallTimer);
+  safeAlarmClear(SUBAGENT_TIMEOUT_ALARM_PREFIX + subagentId);
+  safeAlarmClear(SUBAGENT_STALL_ALARM_PREFIX + subagentId);
   if (typeof session.releaseFocus === "function") {
-    try { session.releaseFocus(); } catch (_) {}
+    try { session.releaseFocus(); } catch (_) { }
     session.releaseFocus = null;
   }
-  if (session.autoClose && typeof session.childTabId === "number") {
-    chrome.tabs.remove(session.childTabId).catch(() => {});
+  const resolvedPayload = payload && typeof payload === "object" ? { ...payload } : { ok: false };
+  const isOk = Boolean(resolvedPayload.ok);
+  const isCancelled = Boolean(resolvedPayload.cancelled);
+  const failurePolicy = (!isOk && !isCancelled) ? classifyWorkerFailure(resolvedPayload) : null;
+  if (!isOk && !isCancelled && failurePolicy && failurePolicy.errorCode) {
+    resolvedPayload.errorCode = failurePolicy.errorCode;
+    resolvedPayload.error_code = failurePolicy.errorCode;
+    resolvedPayload.fast_failed = Boolean(
+      failurePolicy.fastFail || resolvedPayload.fastFailed || resolvedPayload.fast_failed
+    );
   }
-  const isOk = Boolean(payload && payload.ok);
-  const isCancelled = Boolean(payload && payload.cancelled);
+  const isDiscarded = Boolean(
+    resolvedPayload.discarded || (failurePolicy && failurePolicy.errorCode === "tab_discarded")
+  );
+  if (session.pooledWorkerProvider) {
+    if (!isOk && typeof session.childTabId === "number" && !isDiscarded) {
+      try {
+        Promise.resolve(
+          chrome.tabs.sendMessage(
+            session.childTabId,
+            { type: "zs-subagent-abort", subagentId },
+            () => { void (chrome.runtime && chrome.runtime.lastError); }
+          )
+        ).catch(() => { });
+      } catch (_) { }
+    }
+    if (failurePolicy && failurePolicy.evictWorkerTab) {
+      closeWorkerTab(session.pooledWorkerProvider);
+    } else {
+      const entry = workerTabs.get(session.pooledWorkerProvider);
+      if (entry && entry.tabId === session.childTabId) {
+        entry.busy = false;
+        entry.lastUsedAt = Date.now();
+        entry.temporary = Boolean(session.temporary);
+        scheduleWorkerIdleClose(session.pooledWorkerProvider);
+      }
+    }
+  } else if (session.autoClose && typeof session.childTabId === "number") {
+    Promise.resolve(chrome.tabs.remove(session.childTabId)).catch(() => { });
+  }
+  persistWorkerTabIds();
+  stopLifecycleWatchdogIfIdle();
   emitSubagentProgress(session.parentTabId, {
     subagentId,
-    provider: (payload && payload.provider) || session.provider,
+    provider: resolvedPayload.provider || session.provider,
     childTabId: session.childTabId,
     via: "browser",
     status: isOk ? "done" : (isCancelled ? "cancelled" : "error"),
     stage: isOk ? "done" : (isCancelled ? "cancelled" : "failed"),
-    error: !isOk && payload && payload.error ? String(payload.error) : "",
+    error: !isOk && resolvedPayload.error ? String(resolvedPayload.error) : "",
+    ...(resolvedPayload.error_code ? { error_code: resolvedPayload.error_code } : {}),
     elapsedMs: Date.now() - (session.startedAt || Date.now()),
   });
-  session.resolve(payload);
+  session.resolve(resolvedPayload);
   broadcastStatus();
   syncInsomniaKeepAwake();
   return true;
@@ -1125,6 +1600,14 @@ function cancelAllSubagents(reason = "Cancelled by user.") {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  for (const [prov, entry] of workerTabs.entries()) {
+    if (entry && entry.tabId === tabId) {
+      if (entry.idleTimer) clearTimeout(entry.idleTimer);
+      safeAlarmClear(WORKER_IDLE_ALARM_PREFIX + prov);
+      workerTabs.delete(prov);
+      persistWorkerTabIds();
+    }
+  }
   for (const [subagentId, session] of subagentSessions.entries()) {
     if (session.childTabId === tabId) {
       session.childTabId = null;
@@ -1134,26 +1617,301 @@ chrome.tabs.onRemoved.addListener((tabId) => {
       });
     }
   }
+  stopLifecycleWatchdogIfIdle();
 });
+
+if (chrome.windows && chrome.windows.onRemoved && typeof chrome.windows.onRemoved.addListener === "function") {
+  chrome.windows.onRemoved.addListener((winId) => {
+    if (winId === workerWindowId) {
+      workerWindowId = null;
+      pendingWorkerBlankTabId = null;
+      for (const [prov, entry] of workerTabs.entries()) {
+        if (entry && entry.windowId === winId) {
+          if (entry.idleTimer) clearTimeout(entry.idleTimer);
+          safeAlarmClear(WORKER_IDLE_ALARM_PREFIX + prov);
+          workerTabs.delete(prov);
+        }
+      }
+      persistWorkerTabIds();
+      stopLifecycleWatchdogIfIdle();
+    }
+  });
+}
+
+function handleTabUpdated(tabId, changeInfo, tab) {
+  const info = changeInfo || {};
+  const isDiscarded = info.discarded === true || Boolean(tab && tab.discarded === true);
+  if (isDiscarded) {
+    for (const [prov, entry] of [...workerTabs.entries()]) {
+      if (entry && entry.tabId === tabId) {
+        closeWorkerTab(prov);
+      }
+    }
+    for (const [saId, sess] of [...subagentSessions.entries()]) {
+      if (sess && sess.childTabId === tabId) {
+        settleSubagent(saId, {
+          ok: false,
+          errorCode: "tab_discarded",
+          discarded: true,
+          fastFailed: true,
+          error: "Worker tab was discarded mid-turn.",
+        });
+      }
+    }
+    return;
+  }
+
+  const rawUrl = (typeof info.url === "string" && info.url)
+    || (tab && typeof tab.url === "string" && tab.url)
+    || "";
+  if (!rawUrl) return;
+  const urlInfo = inspectAimodeTabUrl(rawUrl);
+
+  for (const [prov, entry] of workerTabs.entries()) {
+    if (entry && entry.tabId === tabId && prov === "aimode") {
+      entry.url = rawUrl;
+      if (urlInfo.kind === "mtid_active") {
+        entry.hasMtid = true;
+        entry.lastMtid = urlInfo.mtid;
+      } else if (urlInfo.kind === "ai_root" || urlInfo.kind === "search_no_mtid") {
+        entry.hasMtid = false;
+        entry.lastMtid = "";
+      }
+    }
+  }
+
+  for (const [saId, sess] of [...subagentSessions.entries()]) {
+    if (!sess || sess.childTabId !== tabId) continue;
+    if (urlInfo.kind === "captcha_sorry") {
+      settleSubagent(saId, {
+        ok: false,
+        errorCode: "captcha_sorry",
+        fastFailed: true,
+        error: "Google /sorry CAPTCHA challenge detected.",
+      });
+      continue;
+    }
+    if (sess.provider === "aimode") {
+      if (urlInfo.kind === "ai_root" || urlInfo.kind === "search_no_mtid") {
+        if (sess.sawMtid !== true) {
+          sess.sawReset = true;
+          sess.preTurnMtid = "";
+          sess.reusedPendingReset = false;
+        } else if (
+          sess.stage === "running_task"
+          && (typeof info.url === "string" || info.status === "complete")
+        ) {
+          settleSubagent(saId, {
+            ok: false,
+            errorCode: "mtid_expired",
+            fastFailed: true,
+            error: "Google AI Mode mtid expired or reverted mid-turn.",
+          });
+        }
+      } else if (urlInfo.kind === "mtid_active") {
+        const canLatchMtid = !sess.preTurnMtid
+          || sess.sawReset === true
+          || urlInfo.mtid !== sess.preTurnMtid
+          || sess.submitted === true;
+        if (canLatchMtid) {
+          sess.sawMtid = true;
+          sess.lastMtid = urlInfo.mtid;
+          sess.reusedPendingReset = false;
+        }
+      } else if (
+        sess.sawMtid === true
+        && sess.stage === "running_task"
+        && urlInfo.kind === "other"
+        && (typeof info.url === "string" || info.status === "complete")
+      ) {
+        settleSubagent(saId, {
+          ok: false,
+          errorCode: "mtid_expired",
+          fastFailed: true,
+          error: "Google AI Mode mtid expired or reverted mid-turn.",
+        });
+      }
+    }
+  }
+}
+
+if (chrome.tabs && chrome.tabs.onUpdated && typeof chrome.tabs.onUpdated.addListener === "function") {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    handleTabUpdated(tabId, changeInfo, tab);
+  });
+}
+
+function stopLifecycleWatchdogIfIdle() {
+  if (subagentSessions.size === 0 && workerTabs.size === 0) {
+    if (lifecycleWatchdogTimer) {
+      clearInterval(lifecycleWatchdogTimer);
+      lifecycleWatchdogTimer = null;
+    }
+    safeAlarmClear(SUBAGENT_WATCHDOG_ALARM);
+  }
+}
+
+function runLifecycleWatchdogSweep(now = Date.now()) {
+  for (const [saId, sess] of [...subagentSessions.entries()]) {
+    if (!sess) continue;
+    if (sess.deadlineAt > 0 && now >= sess.deadlineAt) {
+      settleSubagent(saId, {
+        ok: false,
+        timed_out: true,
+        error: `Subagent timed out after ${Math.round((sess.timeoutMs || 0) / 1000)}s (last stage: ${sess.stage || "unknown"}).`,
+      });
+      continue;
+    }
+    if (sess.stallDeadlineAt > 0 && now >= sess.stallDeadlineAt) {
+      settleSubagent(saId, {
+        ok: false,
+        stalled: true,
+        error: `Subagent stalled (no heartbeat for ${Math.round((sess.stallTimeoutMs || 0) / 1000)}s; last stage: ${sess.stage || "unknown"}).`,
+      });
+      continue;
+    }
+    if (typeof sess.childTabId === "number" && sess.stage === "running_task") {
+      getTabState(sess.childTabId).then((tab) => {
+        if (!tab || !subagentSessions.has(saId)) return;
+        if (tab.discarded === true) {
+          handleTabUpdated(sess.childTabId, { discarded: true }, tab);
+        } else if (typeof tab.url === "string" && tab.url) {
+          handleTabUpdated(sess.childTabId, { url: tab.url, status: tab.status }, tab);
+        }
+      }).catch(() => { });
+    }
+  }
+  for (const [prov, entry] of [...workerTabs.entries()]) {
+    if (entry && !entry.busy && entry.idleDeadlineAt > 0 && now >= entry.idleDeadlineAt) {
+      closeWorkerTab(prov);
+    }
+  }
+  stopLifecycleWatchdogIfIdle();
+}
+
+function ensureLifecycleWatchdog() {
+  if (subagentSessions.size === 0 && workerTabs.size === 0) {
+    stopLifecycleWatchdogIfIdle();
+    return;
+  }
+  if (!lifecycleWatchdogTimer) {
+    lifecycleWatchdogTimer = setInterval(() => {
+      runLifecycleWatchdogSweep();
+    }, LIFECYCLE_WATCHDOG_INTERVAL_MS);
+    if (lifecycleWatchdogTimer && typeof lifecycleWatchdogTimer.unref === "function") {
+      lifecycleWatchdogTimer.unref();
+    }
+  }
+  safeAlarmCreate(SUBAGENT_WATCHDOG_ALARM, { periodInMinutes: 1 });
+}
+
+function handleAlarm(alarm) {
+  const name = alarm && typeof alarm.name === "string" ? alarm.name : "";
+  if (!name) return;
+  if (name.startsWith(SUBAGENT_TIMEOUT_ALARM_PREFIX)) {
+    const saId = name.slice(SUBAGENT_TIMEOUT_ALARM_PREFIX.length);
+    const sess = subagentSessions.get(saId);
+    if (sess) {
+      settleSubagent(saId, {
+        ok: false,
+        timed_out: true,
+        error: `Subagent timed out after ${Math.round((sess.timeoutMs || 0) / 1000)}s (last stage: ${sess.stage || "unknown"}).`,
+      });
+    }
+    return;
+  }
+  if (name.startsWith(SUBAGENT_STALL_ALARM_PREFIX)) {
+    const saId = name.slice(SUBAGENT_STALL_ALARM_PREFIX.length);
+    const sess = subagentSessions.get(saId);
+    if (!sess || !sess.stallTimeoutMs || sess.stallTimeoutMs <= 0) return;
+    const sched = typeof (alarm && alarm.scheduledTime) === "number" ? alarm.scheduledTime : 0;
+    const now = Date.now();
+    const isStaleAlarm = sched > 0
+      ? sess.stallDeadlineAt > sched
+      : (sess.stallDeadlineAt > 0 && now < sess.stallDeadlineAt);
+    if (isStaleAlarm) {
+      safeAlarmCreate(name, { when: sess.stallDeadlineAt });
+      return;
+    }
+    settleSubagent(saId, {
+      ok: false,
+      stalled: true,
+      error: `Subagent stalled (no heartbeat for ${Math.round(sess.stallTimeoutMs / 1000)}s; last stage: ${sess.stage || "unknown"}).`,
+    });
+    return;
+  }
+  if (name.startsWith(WORKER_IDLE_ALARM_PREFIX)) {
+    const prov = name.slice(WORKER_IDLE_ALARM_PREFIX.length);
+    const cur = workerTabs.get(prov);
+    if (cur && !cur.busy) {
+      const sched = typeof (alarm && alarm.scheduledTime) === "number" ? alarm.scheduledTime : 0;
+      const now = Date.now();
+      const idleDeadlineAt = cur.idleDeadlineAt || 0;
+      const isStaleAlarm = sched > 0
+        ? idleDeadlineAt > sched
+        : (idleDeadlineAt > 0 && now < idleDeadlineAt);
+      if (isStaleAlarm) {
+        safeAlarmCreate(name, { when: idleDeadlineAt });
+        return;
+      }
+      closeWorkerTab(prov);
+    }
+    if (workerTabs.size === 0 && subagentSessions.size === 0) {
+      sweepOrphanWorkerTabs();
+      stopLifecycleWatchdogIfIdle();
+    }
+    return;
+  }
+  if (name === SUBAGENT_WATCHDOG_ALARM) {
+    runLifecycleWatchdogSweep();
+  }
+}
+
+if (hasChromeAlarms() && chrome.alarms.onAlarm && typeof chrome.alarms.onAlarm.addListener === "function") {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    handleAlarm(alarm);
+  });
+}
 
 function waitTabComplete(tabId, timeoutMs = 25000) {
   return new Promise((resolve) => {
     let done = false;
-    const finish = (ok) => {
+    const finish = (res) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      resolve(ok);
+      if (chrome.tabs && chrome.tabs.onUpdated && typeof chrome.tabs.onUpdated.removeListener === "function") {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+      }
+      resolve(res);
     };
-    const onUpdated = (updatedId, info) => {
-      if (updatedId === tabId && info.status === "complete") finish(true);
+    const onUpdated = (updatedId, info, tab) => {
+      if (updatedId !== tabId) return;
+      if ((info && info.discarded === true) || (tab && tab.discarded === true)) {
+        finish({ ok: false, errorCode: "tab_discarded", discarded: true, error: "Worker tab was discarded while loading." });
+        return;
+      }
+      const u = (info && info.url) || (tab && tab.url) || "";
+      if (u && inspectAimodeTabUrl(u).kind === "captcha_sorry") {
+        finish({ ok: false, errorCode: "captcha_sorry", fastFailed: true, error: "Google /sorry CAPTCHA challenge detected while loading." });
+        return;
+      }
+      if (info && info.status === "complete") finish({ ok: true });
     };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    chrome.tabs.onUpdated.addListener(onUpdated);
+    const timer = setTimeout(() => finish({ ok: false, error: "Subagent tab failed to finish loading." }), timeoutMs);
+    if (chrome.tabs && chrome.tabs.onUpdated && typeof chrome.tabs.onUpdated.addListener === "function") {
+      chrome.tabs.onUpdated.addListener(onUpdated);
+    }
     chrome.tabs.get(tabId, (tab) => {
-      if (chrome.runtime.lastError) finish(false);
-      else if (tab && tab.status === "complete") finish(true);
+      if (chrome.runtime && chrome.runtime.lastError) {
+        finish({ ok: false, error: "Subagent tab closed while loading." });
+      } else if (tab && tab.discarded === true) {
+        finish({ ok: false, errorCode: "tab_discarded", discarded: true, error: "Worker tab was discarded while loading." });
+      } else if (tab && typeof tab.url === "string" && tab.url && inspectAimodeTabUrl(tab.url).kind === "captcha_sorry") {
+        finish({ ok: false, errorCode: "captcha_sorry", fastFailed: true, error: "Google /sorry CAPTCHA challenge detected while loading." });
+      } else if (tab && tab.status === "complete") {
+        finish({ ok: true });
+      }
     });
   });
 }
@@ -1168,7 +1926,31 @@ async function deliverSubagentBoot(tabId, bootMsg, timeoutMs = 20000) {
       });
     });
     if (ack && ack.ok) return { ok: true };
-    if (ack && ack.error) return { ok: false, error: ack.error };
+    if (ack && ack.error) {
+      return {
+        ok: false,
+        error: ack.error,
+        ...(ack.errorCode || ack.error_code ? { errorCode: ack.errorCode || ack.error_code } : {}),
+      };
+    }
+    const tab = await getTabState(tabId);
+    if (tab && tab.discarded === true) {
+      return {
+        ok: false,
+        errorCode: "tab_discarded",
+        discarded: true,
+        fastFailed: true,
+        error: "Worker tab was discarded before content script handshake.",
+      };
+    }
+    if (tab && typeof tab.url === "string" && tab.url && inspectAimodeTabUrl(tab.url).kind === "captcha_sorry") {
+      return {
+        ok: false,
+        errorCode: "captcha_sorry",
+        fastFailed: true,
+        error: "Google /sorry CAPTCHA challenge detected before handshake.",
+      };
+    }
     await new Promise((r) => setTimeout(r, 400));
   }
   return { ok: false, error: "Subagent content script did not respond in time." };
@@ -1194,11 +1976,11 @@ function enqueueSubagentFocus(parentTabId, fn) {
     } finally {
       subagentFocusPending = Math.max(0, subagentFocusPending - 1);
       if (subagentFocusPending === 0 && typeof parentTabId === "number") {
-        try { await chrome.tabs.update(parentTabId, { active: true }); } catch (_) {}
+        try { await chrome.tabs.update(parentTabId, { active: true }); } catch (_) { }
       }
     }
   });
-  subagentFocusChain = run.catch(() => {});
+  subagentFocusChain = run.catch(() => { });
   return run;
 }
 
@@ -1223,6 +2005,7 @@ function resetSubagentStallTimer(subagentId) {
   const sess = subagentSessions.get(subagentId);
   if (!sess || !sess.stallTimeoutMs || sess.stallTimeoutMs <= 0) return;
   if (sess.stallTimer) clearTimeout(sess.stallTimer);
+  sess.stallDeadlineAt = Date.now() + sess.stallTimeoutMs;
   sess.stallTimer = setTimeout(() => {
     const current = subagentSessions.get(subagentId);
     const stage = current ? current.stage : "unknown";
@@ -1232,17 +2015,25 @@ function resetSubagentStallTimer(subagentId) {
       error: `Subagent stalled (no heartbeat for ${Math.round(sess.stallTimeoutMs / 1000)}s; last stage: ${stage}).`,
     });
   }, sess.stallTimeoutMs);
+  safeAlarmCreate(SUBAGENT_STALL_ALARM_PREFIX + subagentId, { when: sess.stallDeadlineAt });
 }
 
 async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, timeoutMs, stallTimeoutMs) {
   const task = typeof msg.task === "string" ? msg.task.trim() : "";
-  const temporary = Boolean(msg.temporary || msg.auto_delete);
-  const autoClose = msg.auto_close !== false;
+  const reuseWorker = msg.reuse_worker === true;
+  const temporary = msg.temporary !== undefined || msg.auto_delete !== undefined
+    ? Boolean(msg.temporary || msg.auto_delete)
+    : Boolean(reuseWorker && browserPrefs.temporaryPool);
+  const autoClose = reuseWorker ? false : (msg.auto_close !== false);
+  const { modelPreset, thinkingLevel } = getEffectiveModelPreset(resolvedProvider, msg.model_preset, msg.thinking_level);
   const parentTabId = sender && sender.tab ? sender.tab.id : null;
   const subagentId = `sa_${Date.now()}_${nextSubagentSeq++}`;
 
-  return new Promise(async (resolve) => {
+  const executeAttempt = () => new Promise(async (resolve) => {
     let stage = "creating_tab";
+    const startedAt = Date.now();
+    const deadlineAt = startedAt + timeoutMs;
+    const stallDeadlineAt = stallTimeoutMs > 0 ? startedAt + stallTimeoutMs : 0;
     const timer = setTimeout(() => {
       settleSubagent(subagentId, {
         ok: false,
@@ -1256,14 +2047,28 @@ async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, time
       childTabId: null,
       provider: resolvedProvider,
       autoClose,
+      bridgeReqId: msg.bridge_req_id || "",
+      temporary,
+      pooledWorkerProvider: reuseWorker ? resolvedProvider : "",
       stage,
-      startedAt: Date.now(),
-      lastHeartbeatAt: Date.now(),
+      startedAt,
+      lastHeartbeatAt: startedAt,
+      timeoutMs,
+      deadlineAt,
       stallTimeoutMs: stallTimeoutMs > 0 ? stallTimeoutMs : 0,
+      stallDeadlineAt,
       stallTimer: null,
+      sawMtid: false,
+      lastMtid: "",
+      preTurnMtid: "",
+      sawReset: false,
+      reusedPendingReset: false,
+      submitted: false,
       resolve,
       timer,
     });
+    safeAlarmCreate(SUBAGENT_TIMEOUT_ALARM_PREFIX + subagentId, { when: deadlineAt });
+    ensureLifecycleWatchdog();
     emitSubagentProgress(parentTabId, {
       subagentId,
       provider: resolvedProvider,
@@ -1277,42 +2082,198 @@ async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, time
     syncInsomniaKeepAwake(true);
     if (stallTimeoutMs > 0) resetSubagentStallTimer(subagentId);
 
-    const hydrated = await enqueueSubagentFocus(parentTabId, async () => {
+    const runHydration = async () => {
       if (!subagentSessions.has(subagentId)) return { ok: false, error: "Subagent cancelled before tab creation." };
-      let createdTab;
-      try {
-        // Open active briefly so Chromium/Edge hydrates the SPA without background throttling,
-        // then serialize focus across concurrent spawns before restoring parentTabId.
-        createdTab = await chrome.tabs.create({ url, active: true });
-      } catch (e) {
-        return { ok: false, error: `Failed to open subagent tab: ${String(e && e.message || e)}` };
+      let childTabId = null;
+      let usedWorkerWindow = false;
+      let reusedExistingTab = false;
+      let needsTabLoad = true;
+
+      if (reuseWorker) {
+        const existingEntry = workerTabs.get(resolvedProvider);
+        if (existingEntry && typeof existingEntry.tabId === "number") {
+          const liveTab = await getTabState(existingEntry.tabId);
+          if (liveTab && liveTab.discarded === true) {
+            closeWorkerTab(resolvedProvider);
+          } else if (
+            liveTab
+            && resolvedProvider === "aimode"
+            && typeof liveTab.url === "string"
+            && liveTab.url
+          ) {
+            const urlInfo = inspectAimodeTabUrl(liveTab.url);
+            if (urlInfo.kind === "captcha_sorry") {
+              closeWorkerTab("aimode");
+              return {
+                ok: false,
+                errorCode: "captcha_sorry",
+                fastFailed: true,
+                error: "Google AI Mode worker tab hit /sorry CAPTCHA.",
+              };
+            }
+            if (urlInfo.kind === "other") {
+              closeWorkerTab("aimode");
+            } else {
+              childTabId = existingEntry.tabId;
+            }
+          } else if (liveTab) {
+            childTabId = existingEntry.tabId;
+          } else {
+            workerTabs.delete(resolvedProvider);
+            persistWorkerTabIds();
+          }
+
+          if (typeof childTabId === "number") {
+            usedWorkerWindow = typeof existingEntry.windowId === "number";
+            if (existingEntry.idleTimer) clearTimeout(existingEntry.idleTimer);
+            existingEntry.idleDeadlineAt = 0;
+            safeAlarmClear(WORKER_IDLE_ALARM_PREFIX + resolvedProvider);
+            existingEntry.busy = true;
+            existingEntry.lastUsedAt = Date.now();
+            existingEntry.hasMtid = false;
+            existingEntry.lastMtid = "";
+            protectWorkerTabFromDiscard(childTabId);
+            const sess = subagentSessions.get(subagentId);
+            if (sess) {
+              sess.childTabId = childTabId;
+              sess.lastHeartbeatAt = Date.now();
+              if (resolvedProvider === "aimode" && liveTab && typeof liveTab.url === "string" && liveTab.url) {
+                const reuseUrlInfo = inspectAimodeTabUrl(liveTab.url);
+                if (reuseUrlInfo.kind === "mtid_active") {
+                  sess.preTurnMtid = reuseUrlInfo.mtid;
+                  sess.reusedPendingReset = true;
+                } else if (reuseUrlInfo.kind === "ai_root" || reuseUrlInfo.kind === "search_no_mtid") {
+                  sess.sawReset = true;
+                  sess.preTurnMtid = "";
+                  sess.reusedPendingReset = false;
+                }
+              }
+            }
+            persistWorkerTabIds();
+            const canResetInPlace = existingEntry.temporary === temporary || !SUBAGENT_TEMP_URLS[resolvedProvider];
+            if (canResetInPlace) {
+              const resetAck = await new Promise((r) => {
+                try {
+                  chrome.tabs.sendMessage(
+                    childTabId,
+                    { type: "zs-worker-reset", provider: resolvedProvider, temporary, timeoutMs: 12000 },
+                    (resp) => r(chrome.runtime && chrome.runtime.lastError ? null : resp)
+                  );
+                } catch (_) {
+                  r(null);
+                }
+              });
+              if (resetAck && resetAck.ok) {
+                reusedExistingTab = true;
+                needsTabLoad = false;
+              }
+            }
+            if (!reusedExistingTab) {
+              try {
+                await chrome.tabs.update(childTabId, { url, active: true });
+                reusedExistingTab = true;
+                needsTabLoad = true;
+                existingEntry.url = url;
+                existingEntry.temporary = temporary;
+                if (sess) {
+                  sess.preTurnMtid = "";
+                  sess.reusedPendingReset = false;
+                }
+              } catch (_) {
+                closeWorkerTab(resolvedProvider);
+                childTabId = null;
+              }
+            }
+          }
+        }
       }
-      const childTabId = createdTab && createdTab.id;
+
       if (typeof childTabId !== "number") {
-        return { ok: false, error: "Browser did not return a valid tab ID for subagent." };
+        let createdTab = null;
+        let winId = null;
+        if (reuseWorker) {
+          winId = await ensureWorkerWindowId();
+          usedWorkerWindow = typeof winId === "number";
+        }
+        try {
+          if (typeof winId === "number") {
+            if (typeof pendingWorkerBlankTabId === "number") {
+              const blankId = pendingWorkerBlankTabId;
+              pendingWorkerBlankTabId = null;
+              try {
+                createdTab = await chrome.tabs.update(blankId, { url, active: true });
+              } catch (_) {
+                createdTab = null;
+              }
+            }
+            if (!createdTab || typeof createdTab.id !== "number") {
+              createdTab = await chrome.tabs.create({ windowId: winId, url, active: true });
+            }
+          } else {
+            // Open active briefly so Chromium/Edge hydrates the SPA without background throttling,
+            // then serialize focus across concurrent spawns before restoring parentTabId.
+            createdTab = await chrome.tabs.create({ url, active: true });
+          }
+        } catch (e) {
+          return { ok: false, error: `Failed to open subagent tab: ${String((e && e.message) || e)}` };
+        }
+        childTabId = createdTab && createdTab.id;
+        if (typeof childTabId !== "number") {
+          return { ok: false, error: "Browser did not return a valid tab ID for subagent." };
+        }
+        if (reuseWorker) {
+          protectWorkerTabFromDiscard(childTabId);
+          workerTabs.set(resolvedProvider, {
+            tabId: childTabId,
+            windowId: winId,
+            url,
+            busy: true,
+            temporary,
+            lastUsedAt: Date.now(),
+            idleTimer: null,
+            idleDeadlineAt: 0,
+            hasMtid: false,
+            lastMtid: "",
+          });
+          persistWorkerTabIds();
+          ensureLifecycleWatchdog();
+        }
       }
+
       const sess = subagentSessions.get(subagentId);
       if (sess) {
         sess.childTabId = childTabId;
         sess.lastHeartbeatAt = Date.now();
+        persistWorkerTabIds();
       }
 
-      stage = "loading_tab";
-      if (sess) sess.stage = stage;
-      emitSubagentProgress(parentTabId, {
-        subagentId,
-        provider: resolvedProvider,
-        childTabId,
-        via: "browser",
-        status: "running",
-        stage,
-        elapsedMs: sess ? Date.now() - sess.startedAt : 0,
-      });
-      broadcastStatus();
-      const loaded = await waitTabComplete(childTabId, Math.min(30000, timeoutMs));
-      if (!subagentSessions.has(subagentId)) return { ok: false, error: "Subagent closed during load." };
-      if (!loaded) {
-        return { ok: false, error: "Subagent tab failed to finish loading." };
+      if (needsTabLoad) {
+        stage = "loading_tab";
+        if (sess) sess.stage = stage;
+        emitSubagentProgress(parentTabId, {
+          subagentId,
+          provider: resolvedProvider,
+          childTabId,
+          via: "browser",
+          status: "running",
+          stage,
+          elapsedMs: sess ? Date.now() - sess.startedAt : 0,
+        });
+        broadcastStatus();
+        const loadRes = await waitTabComplete(childTabId, Math.min(30000, timeoutMs));
+        if (!subagentSessions.has(subagentId)) return { ok: false, error: "Subagent closed during load." };
+        if (!loadRes || !loadRes.ok) {
+          if (reuseWorker && loadRes && (loadRes.errorCode === "tab_discarded" || loadRes.errorCode === "captcha_sorry")) {
+            closeWorkerTab(resolvedProvider);
+          }
+          return {
+            ok: false,
+            errorCode: (loadRes && loadRes.errorCode) || "",
+            discarded: Boolean(loadRes && loadRes.discarded),
+            fastFailed: Boolean(loadRes && loadRes.fastFailed),
+            error: (loadRes && loadRes.error) || "Subagent tab failed to finish loading.",
+          };
+        }
       }
 
       stage = "handshaking_content_script";
@@ -1334,6 +2295,9 @@ async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, time
         targetServer: msg.target_server || "antigravity",
         allowTools: msg.allow_tools !== false,
         temporary,
+        modelPreset,
+        thinkingLevel,
+        strictModel: false,
       }, Math.min(20000, timeoutMs));
       if (!boot || !boot.ok) return boot;
 
@@ -1341,6 +2305,49 @@ async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, time
       if (sess) {
         sess.stage = stage;
         sess.lastHeartbeatAt = Date.now();
+        if (resolvedProvider === "aimode") {
+          const curTab = await getTabState(childTabId);
+          if (curTab && curTab.discarded === true) {
+            return {
+              ok: false,
+              errorCode: "tab_discarded",
+              discarded: true,
+              fastFailed: true,
+              error: "Worker tab was discarded before task execution.",
+            };
+          }
+          if (curTab && typeof curTab.url === "string" && curTab.url) {
+            const urlInfo = inspectAimodeTabUrl(curTab.url);
+            if (urlInfo.kind === "captcha_sorry") {
+              return {
+                ok: false,
+                errorCode: "captcha_sorry",
+                fastFailed: true,
+                error: "Google /sorry CAPTCHA challenge detected.",
+              };
+            }
+            if (urlInfo.kind === "mtid_active") {
+              if (
+                reusedExistingTab
+                && !sess.sawReset
+                && (!sess.preTurnMtid || urlInfo.mtid === sess.preTurnMtid)
+              ) {
+                sess.preTurnMtid = urlInfo.mtid;
+                sess.reusedPendingReset = true;
+              } else {
+                sess.sawMtid = true;
+                sess.lastMtid = urlInfo.mtid;
+                sess.reusedPendingReset = false;
+              }
+            } else if (urlInfo.kind === "ai_root" || urlInfo.kind === "search_no_mtid") {
+              if (!sess.sawMtid) {
+                sess.sawReset = true;
+                sess.preTurnMtid = "";
+                sess.reusedPendingReset = false;
+              }
+            }
+          }
+        }
       }
       emitSubagentProgress(parentTabId, {
         subagentId,
@@ -1356,31 +2363,43 @@ async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, time
 
       // Keep the child tab active until prompt submission (or full completion for
       // SPA providers that throttle streaming/DOM updates in background).
-      const holdUntilDone = ["chatgpt", "gemini", "qwen", "deepseek"].includes(resolvedProvider);
-      await new Promise((done) => {
-        let finished = false;
-        const release = () => {
-          if (finished) return;
-          finished = true;
-          if (focusGuard) clearTimeout(focusGuard);
-          done();
-        };
-        const focusGuard = holdUntilDone ? null : setTimeout(release, 35000);
-        const activeSess = subagentSessions.get(subagentId);
-        if (!activeSess) {
-          release();
-          return;
-        }
-        activeSess.releaseFocus = release;
-      });
+      // Dedicated background worker windows stay unfocused so they never steal foreground focus.
+      if (!usedWorkerWindow) {
+        const holdUntilDone = ["chatgpt", "gemini", "aimode", "qwen", "deepseek"].includes(resolvedProvider);
+        await new Promise((done) => {
+          let finished = false;
+          const release = () => {
+            if (finished) return;
+            finished = true;
+            if (focusGuard) clearTimeout(focusGuard);
+            done();
+          };
+          const focusGuard = holdUntilDone ? null : setTimeout(release, 35000);
+          const activeSess = subagentSessions.get(subagentId);
+          if (!activeSess) {
+            release();
+            return;
+          }
+          activeSess.releaseFocus = release;
+        });
+      }
       return boot;
-    });
+    };
+
+    const hydrated = await (reuseWorker
+      ? runHydration()
+      : enqueueSubagentFocus(parentTabId, runHydration));
 
     if (!subagentSessions.has(subagentId)) return;
     if (!hydrated || !hydrated.ok) {
       settleSubagent(subagentId, {
         ok: false,
         error: (hydrated && hydrated.error) || "Failed to initialize subagent.",
+        ...(hydrated && (hydrated.errorCode || hydrated.error_code)
+          ? { errorCode: hydrated.errorCode || hydrated.error_code }
+          : {}),
+        ...(hydrated && hydrated.discarded ? { discarded: true } : {}),
+        ...(hydrated && (hydrated.fastFailed || hydrated.fast_failed) ? { fastFailed: true } : {}),
       });
       return;
     }
@@ -1389,13 +2408,21 @@ async function runSingleBrowserSubagent(msg, sender, resolvedProvider, url, time
     if (sess) sess.stage = stage;
     log(`subagent ${subagentId} started on ${resolvedProvider} (tab ${sess ? sess.childTabId : "?"})`);
   });
+
+  if (reuseWorker) {
+    return enqueueProviderWorker(resolvedProvider, executeAttempt);
+  }
+  return executeAttempt();
 }
 
 async function spawnSubagentTab(msg, sender) {
   const startedAt = Date.now();
   const task = typeof msg.task === "string" ? msg.task.trim() : "";
   if (!task) return { ok: false, error: "Subagent 'task' parameter is required." };
-  const temporary = Boolean(msg.temporary || msg.auto_delete);
+  const reuseWorker = msg.reuse_worker === true;
+  const temporary = msg.temporary !== undefined || msg.auto_delete !== undefined
+    ? Boolean(msg.temporary || msg.auto_delete)
+    : Boolean(reuseWorker && browserPrefs.temporaryPool);
   const rawTimeout = msg.timeout_ms !== undefined ? msg.timeout_ms : msg.timeout;
   const parsedTimeout = Number(rawTimeout);
   const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0
@@ -1530,7 +2557,13 @@ async function spawnSubagentTab(msg, sender) {
     }
     lastRes = res;
     const errMsg = (res && res.error) || `Subagent failed on ${cand.provider}.`;
-    attemptErrors.push({ provider: cand.provider, via: "browser", error: errMsg });
+    const failurePolicy = classifyWorkerFailure(res);
+    attemptErrors.push({
+      provider: cand.provider,
+      via: "browser",
+      error: errMsg,
+      ...(failurePolicy.errorCode ? { error_code: failurePolicy.errorCode } : {}),
+    });
     if (res && res.cancelled) {
       return {
         ...res,
@@ -1540,11 +2573,17 @@ async function spawnSubagentTab(msg, sender) {
         elapsed_ms: Date.now() - startedAt,
       };
     }
-    markBrowserProviderFailure(cand.provider, errMsg, {
-      stalled: Boolean(res && res.stalled),
-      timedOut: Boolean(res && res.timed_out),
-      cooldownMs: Number.isFinite(cooldownOverrideMs) && cooldownOverrideMs > 0 ? cooldownOverrideMs : undefined,
-    });
+    const hasCooldownOverride = Number.isFinite(cooldownOverrideMs) && cooldownOverrideMs > 0;
+    const shouldCooldown = hasCooldownOverride || failurePolicy.cooldownMs === null || failurePolicy.cooldownMs > 0;
+    if (shouldCooldown) {
+      markBrowserProviderFailure(cand.provider, errMsg, {
+        stalled: Boolean(res && res.stalled),
+        timedOut: Boolean(res && res.timed_out),
+        cooldownMs: hasCooldownOverride
+          ? cooldownOverrideMs
+          : (failurePolicy.cooldownMs && failurePolicy.cooldownMs > 0 ? failurePolicy.cooldownMs : undefined),
+      });
+    }
     if (idx + 1 < orderedCandidates.length) {
       emitSubagentProgress(parentTabId, {
         subagentId: `failover_${cand.provider}_${idx}`,
@@ -1560,9 +2599,12 @@ async function spawnSubagentTab(msg, sender) {
   }
 
   const lastErr = attemptErrors.length > 0 ? attemptErrors[attemptErrors.length - 1].error : "Subagent failed.";
+  const finalPolicy = classifyWorkerFailure(lastRes);
   return {
     ok: false,
     error: lastErr,
+    ...(finalPolicy.errorCode ? { error_code: finalPolicy.errorCode } : {}),
+    ...(finalPolicy.fastFail || (lastRes && (lastRes.fast_failed || lastRes.fastFailed)) ? { fast_failed: true } : {}),
     ...(lastRes && lastRes.stalled ? { stalled: true } : {}),
     ...(lastRes && lastRes.timed_out ? { timed_out: true } : {}),
     provider: browserCandidates[browserCandidates.length - 1].provider,
@@ -1693,10 +2735,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       case "zs-subagent-submitted": {
         const session = subagentSessions.get(msg.subagentId);
-        const holdUntilDone = session && ["chatgpt", "gemini", "qwen", "deepseek"].includes(session.provider);
+        if (session) {
+          session.submitted = true;
+          session.reusedPendingReset = false;
+        }
+        const holdUntilDone = session && ["chatgpt", "gemini", "aimode", "qwen", "deepseek"].includes(session.provider);
         if (session && !holdUntilDone && typeof session.releaseFocus === "function") {
-          try { session.releaseFocus(); } catch (_) {}
+          try { session.releaseFocus(); } catch (_) { }
           session.releaseFocus = null;
+        }
+        if (session && session.provider === "aimode" && session.sawMtid !== true) {
+          if (session.preTurnMtid) {
+            session.sawMtid = true;
+            session.lastMtid = session.preTurnMtid;
+            session.preTurnMtid = "";
+          } else if (typeof session.childTabId === "number") {
+            const tab = await getTabState(session.childTabId);
+            if (
+              tab
+              && !session.settled
+              && subagentSessions.get(msg.subagentId) === session
+              && session.stage === "running_task"
+            ) {
+              if (tab.discarded === true) {
+                handleTabUpdated(session.childTabId, { discarded: true }, tab);
+              } else if (typeof tab.url === "string" && tab.url) {
+                handleTabUpdated(session.childTabId, { url: tab.url, status: tab.status }, tab);
+              }
+            }
+          }
         }
         sendResponse({ ok: Boolean(session) });
         break;
@@ -1765,6 +2832,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           result: msg.result || "",
           error: msg.error || "",
           provider: msg.provider || "",
+          errorCode: msg.errorCode || msg.error_code || msg.code || "",
+          fastFailed: Boolean(msg.fastFailed || msg.fast_failed),
+          discarded: Boolean(msg.discarded),
         });
         sendResponse({ ok: handled });
         break;
@@ -1841,7 +2911,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         saveBridgeToken(msg.token, "");
         if (ws) {
-          try { ws.close(); } catch (_) {}
+          try { ws.close(); } catch (_) { }
           ws = null;
         }
         connected = false;
@@ -1860,7 +2930,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const paired = await tryNativeHostToken();
         if (paired.ok) {
           if (ws) {
-            try { ws.close(); } catch (_) {}
+            try { ws.close(); } catch (_) { }
             ws = null;
           }
           connected = false;
@@ -1980,6 +3050,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         break;
       }
+      case "get_browser_prefs": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
+        sendResponse({ ok: true, prefs: browserPrefs });
+        break;
+      }
+      case "set_browser_prefs": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Restricted to privileged extension UI." });
+          break;
+        }
+        const saved = saveBrowserPrefs(msg.prefs || msg);
+        sendResponse({ ok: true, prefs: saved });
+        break;
+      }
       case "reconnect":
         authHalted = false;
         authErrorCode = "";
@@ -1998,14 +3085,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })().catch((err) => {
     try {
       sendResponse({ ok: false, error: String((err && err.message) || err) });
-    } catch (_) {}
+    } catch (_) { }
   });
   return true; // async sendResponse
 });
 
 // Wake/keepalive hooks.
-chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
+chrome.runtime.onStartup.addListener(() => {
+  sweepOrphanWorkerTabs();
+  connect();
+});
+chrome.runtime.onInstalled.addListener(() => {
+  sweepOrphanWorkerTabs();
+  connect();
+});
 
 if (chrome.windows && chrome.windows.onFocusChanged && typeof chrome.windows.onFocusChanged.addListener === "function") {
   chrome.windows.onFocusChanged.addListener((winId) => {
@@ -2018,4 +3111,5 @@ if (chrome.windows && chrome.windows.onFocusChanged && typeof chrome.windows.onF
   });
 }
 
+sweepOrphanWorkerTabs();
 connect();

@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "snapgentV3",
-  "version": "3.10.1",
+  "version": "3.11.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn0VluMX3VDoh/gFpKvuSMZsdAuYwEmc24fnmP01LKetpqGDb9sfYsXWeVaompZK0eNSyQtCWVLeEctu/NZ2oyqSYaj3mYPnk4DQHR4y04O+DPC3J450eElUkUsu8VKuWWDcDzEhu8DWswRSw3GmrLEGlxQcosq28jV5o98M/aKvAbSgXPtXoiFlqj0ZkfNhTg29FgglcWqT9f043UFLPzkg/1IbZ/jHVViIYjMFV7fqPk/u4Ke/JCfrPht/ftSUWRoIzWJvhpNH5+VEwQ3VtkbOEywBFDO+MP3+g0ONeuO9ia6ci0GRdAlfZ6hncgryA/JcZVewz6IT+iani+IeOgwIDAQAB",
-  "description": "Turn ChatGPT, Claude, DeepSeek, Gemini, Grok, Kimi, GLM, Qwen, Arena, Meta AI, Ptero or Mistral into a VS Code agent through a local bridge.",
+  "description": "Turn Google AI Mode, Gemini, ChatGPT, Claude, DeepSeek, Grok, Kimi, GLM, Qwen, Arena, Meta AI, Ptero or Mistral into a VS Code agent through a local bridge.",
   "permissions": ["storage", "tabs", "nativeMessaging"],
   "host_permissions": [
     "https://chat.deepseek.com/*",
@@ -12,6 +12,9 @@
     "https://chat.openai.com/*",
     "https://claude.ai/*",
     "https://gemini.google.com/*",
+    "https://www.google.com/ai*",
+    "https://www.google.com/aimode*",
+    "https://www.google.com/search*",
     "https://www.kimi.ai/*",
     "https://kimi.ai/*",
     "https://chat.z.ai/*",
@@ -72,6 +75,12 @@
     {
       "matches": ["https://gemini.google.com/*"],
       "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "providers/gemini.js", "core/main.js"],
+      "css": ["overlay.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.google.com/ai*", "https://www.google.com/aimode*", "https://www.google.com/search*"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "providers/aimode.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },

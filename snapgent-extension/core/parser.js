@@ -99,6 +99,9 @@ const ZSParse = (() => {
       const low = r.toLowerCase();
       if (low.indexOf("###end_mcp_tool###", sm) === -1 && low.indexOf("###end-mcp_tool###", sm) === -1) return true;
     }
+    const tcOpens = (r.match(/<tool_call\b[^>]*>/gi) || []).length;
+    const tcCloses = (r.match(/<\/tool_call>/gi) || []).length;
+    if (tcOpens > tcCloses) return true;
     // An inline JSON command ({"command"/"tool": …}) whose object has NOT closed yet
     // is still being streamed (a big multi_edit can take many seconds). Treat it as
     // open so the watcher keeps waiting instead of finalizing - and failing to parse -

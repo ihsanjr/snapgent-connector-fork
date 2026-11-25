@@ -14,6 +14,7 @@
 (() => {
   "use strict";
   const P = ZSProvider;
+  if (!P || (typeof P.isSupportedPage === "function" && !P.isSupportedPage())) return;
   const T = P.timings;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const log = (...a) => console.log("[snapgentV3]", ...a);
@@ -39,20 +40,50 @@
   // console (filter "[zs-diag]") or window.__zsDiag (also mirrored onto a hidden
   // DOM node for a main-world inspector). Each entry carries a turn snapshot.
   const ZS_DIAG_MAX = 300;
-  const _diag = [];
+  const ZS_DIAG_STARTUP_MAX = 100;
+  const _diagStartup = [];
+  const _diagRuntime = [];
+  const STARTUP_EVENT_RE = /^(?:init|boot|bootstrap|session|start|mode_ready|skills\.loaded|subagent\.selectMode|subagent\.start|selectMode|temp_chat|turn0|mtid|ack|aimode\.(?:init|boot|turn0|mtid|ack|session|start))(?:\.|$)/i;
+  let _appStateReady = false;
+  function isStartupDiagEvent(event) {
+    const name = String(event || "");
+    if (STARTUP_EVENT_RE.test(name)) return true;
+    if (name === "tools.fetched" && (!_appStateReady || (!A.started && !A.running))) return true;
+    return false;
+  }
   function diag(event, data) {
-    const snap = { ...P.snapshot(), gen: P.isGenerating(), run: A.running };
-    const e = { t: Date.now(), iso: new Date().toISOString().slice(11, 23), event,
-                data: data || null, snap };
-    _diag.push(e);
-    if (_diag.length > ZS_DIAG_MAX) _diag.shift();
-    try { console.log("[zs-diag]", e.iso, event, JSON.stringify({ ...data, ...snap })); } catch {}
+    const snap = {
+      ...P.snapshot(),
+      gen: P.isGenerating(),
+      run: _appStateReady ? A.running : false,
+    };
+    const e = {
+      t: Date.now(), iso: new Date().toISOString().slice(11, 23), event,
+      data: data || null, snap
+    };
+    if (isStartupDiagEvent(event)) {
+      _diagStartup.push(e);
+      if (_diagStartup.length > ZS_DIAG_STARTUP_MAX) _diagStartup.shift();
+    } else {
+      _diagRuntime.push(e);
+      if (_diagRuntime.length > ZS_DIAG_MAX) _diagRuntime.shift();
+    }
+    const combined = _diagStartup.concat(_diagRuntime);
+    Object.defineProperties(combined, {
+      startup: { value: _diagStartup },
+      runtime: { value: _diagRuntime },
+    });
+    try { console.log("[zs-diag]", e.iso, event, JSON.stringify({ ...data, ...snap })); } catch { }
     try {
       let n = document.getElementById("zs-diag-log");
       if (!n) { n = document.createElement("script"); n.type = "application/json"; n.id = "zs-diag-log"; (document.body || document.documentElement).appendChild(n); }
-      n.textContent = JSON.stringify(_diag);
-    } catch {}
-    try { window.__zsDiag = _diag; } catch {}
+      if (n.dataset) {
+        n.dataset.startupCount = String(_diagStartup.length);
+        n.dataset.runtimeCount = String(_diagRuntime.length);
+      }
+      n.textContent = JSON.stringify(combined);
+    } catch { }
+    try { window.__zsDiag = combined; } catch { }
   }
   P.init({ diag });
 
@@ -66,14 +97,43 @@
   // surrounding diag events (esp. code.snapAll / dom.read.slow) to see WHAT ran.
   {
     const EXPECT = 250, STALL = 800; // only log gaps beyond this many ms
+    const isDocVisible = () => (
+      typeof document === "undefined"
+        ? true
+        : (typeof document.visibilityState === "string"
+          ? document.visibilityState === "visible"
+          : !document.hidden)
+    );
     let _lastTick = Date.now();
+    let _wasHidden = !isDocVisible();
+    const resetStallBaseline = () => {
+      _lastTick = Date.now();
+      _wasHidden = !isDocVisible();
+    };
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", resetStallBaseline);
+    }
     setInterval(() => {
+      if (!isDocVisible()) {
+        _wasHidden = true;
+        _lastTick = Date.now();
+        return;
+      }
+      if (_wasHidden) {
+        _wasHidden = false;
+        _lastTick = Date.now();
+        return;
+      }
       const now = Date.now();
       const gap = now - _lastTick;
       _lastTick = now;
       if (gap > STALL) {
-        diag("stall.detected", { ms: gap, overBy: gap - EXPECT,
-          toolRunning: A.toolRunning, running: A.running, injecting: A.injecting });
+        diag("stall.detected", {
+          ms: gap, overBy: gap - EXPECT,
+          toolRunning: _appStateReady ? A.toolRunning : false,
+          running: _appStateReady ? A.running : false,
+          injecting: _appStateReady ? A.injecting : false
+        });
       }
     }, EXPECT);
   }
@@ -87,6 +147,7 @@
     { name: "ChatGPT", url: "https://chatgpt.com/" },
     { name: "Claude", url: "https://claude.ai/new" },
     { name: "Gemini", url: "https://gemini.google.com/app" },
+    { name: "Google AI Mode", url: "https://www.google.com/ai" },
     { name: "Kimi", url: "https://www.kimi.ai/" },
     { name: "GLM", url: "https://chat.z.ai/" },
     { name: "Qwen", url: "https://chat.qwen.ai/" },
@@ -135,7 +196,7 @@
   // NEXT waitVisible() of a running session without a page reload.
   function setBackgroundSessions(on) {
     backgroundSessions = on === true;
-    try { chrome.storage.local.set({ [BACKGROUND_SESSIONS_KEY]: backgroundSessions }); } catch {}
+    try { chrome.storage.local.set({ [BACKGROUND_SESSIONS_KEY]: backgroundSessions }); } catch { }
     return backgroundSessions;
   }
 
@@ -179,7 +240,7 @@
   }
   function setMcpEnabled(id, on) {
     mcpEnabled = { ...mcpEnabled, [id]: !!on };
-    try { chrome.storage.local.set({ [MCP_ENABLED_KEY]: mcpEnabled }); } catch {}
+    try { chrome.storage.local.set({ [MCP_ENABLED_KEY]: mcpEnabled }); } catch { }
   }
 
   const A = {
@@ -259,7 +320,14 @@
     parked: false,
     // Timestamp of the last successful tool-catalogue refresh (see ensureTools).
     toolsAt: 0,
+    // Active background subagent session state (non-null during runSubagentTask).
+    subagent: null,
+    // Last error metadata for pooled subagent fast-fail propagation.
+    lastError: "",
+    lastErrorCode: "",
+    lastFastFailed: false,
   };
+  _appStateReady = true;
 
   async function waitFor(pred, timeout) {
     const t0 = Date.now();
@@ -283,7 +351,7 @@
   // long after they returned. visibilitychange fires immediately on unhide, so we
   // race it against a slow stop-poll (the stop path is not latency-critical).
   async function waitVisible() {
-    if (!document.hidden || A.stop) return !A.stop;
+    if (!document.hidden || A.stop || A.subagent) return !A.stop;
     // Multi-tab opt-in: a hidden tab may keep working. Read the flag through the
     // awaitable so a session started immediately after load cannot race it.
     if (await backgroundSessionsReady()) {
@@ -293,7 +361,7 @@
       return !A.stop;
     }
     A.parked = true;
-    try { ui.setStarting(); } catch {}
+    try { ui.setStarting(); } catch { }
     try {
       await new Promise((resolve) => {
         const done = () => {
@@ -309,7 +377,7 @@
       });
     } finally {
       A.parked = false;
-      try { ui.setStarting(); } catch {}
+      try { ui.setStarting(); } catch { }
     }
     return !A.stop;
   }
@@ -321,7 +389,7 @@
   // Studio for 5 minutes" into "No response from <site>, the loop has stopped"
   // and left the pending command showing a grey "not run".
   async function parkHidden() {
-    if (!document.hidden || A.stop) return 0;
+    if (!document.hidden || A.stop || A.subagent) return 0;
     const t0 = Date.now();
     await waitVisible();
     const parked = Date.now() - t0;
@@ -344,11 +412,47 @@
     A.sendToken = P.lastAssistantId ? P.lastAssistantId() : undefined;
   }
 
+  let _pendingTurnObserver = null;
+  const _waitWakers = new Set();
+  function clearPendingTurnObserver() {
+    if (_pendingTurnObserver) {
+      try { _pendingTurnObserver.uninstall(); } catch { }
+      _pendingTurnObserver = null;
+    }
+  }
+  function createTurnObserver(base) {
+    let onSignalFn = null;
+    const uninstall = typeof P.installCompletionObserver === "function"
+      ? P.installCompletionObserver({
+        base,
+        isSubagent: Boolean(A.subagent),
+        onSignal: (sig) => {
+          if (typeof onSignalFn === "function") {
+            try { onSignalFn(sig); } catch { }
+          }
+        },
+      })
+      : null;
+    return {
+      base,
+      setOnSignal(fn) { onSignalFn = typeof fn === "function" ? fn : null; },
+      uninstall() {
+        onSignalFn = null;
+        if (typeof uninstall === "function") {
+          try { uninstall(); } catch { }
+        }
+      },
+    };
+  }
+
   async function submitAndGetBase(text, images) {
     captureSendToken();
     diag("send", { text: String(text).slice(0, 60), busy: P.isBusyNow() });
     A.injecting = true;
     ui.inputCover(true);
+    clearPendingTurnObserver();
+    let turnObs = null;
+    let handoffToWait = false;
     try {
       // Quick 2-point settle: sample the previous response's stream length before
       // and after a 200ms yield. A one-shot React batch flush (the common case)
@@ -358,7 +462,7 @@
       const _settleLen0 = _settleItem ? P.streamLen(_settleItem) : 0;
       await sleep(200);
       if (_settleItem && _settleItem === P.lastAssistant() &&
-          P.streamLen(_settleItem) > _settleLen0) {
+        P.streamLen(_settleItem) > _settleLen0) {
         await waitFor(() => !P.isGenerating(), 4000);
       }
       const base = P.assistantCount();
@@ -375,6 +479,28 @@
       // virtualisation can keep counts flat even when our message landed - the
       // textarea-cleared signal below is the primary fast gate.
       const landed = () => P.userCount() > preUser || P.assistantCount() > base;
+      let submitWake = null;
+      const wakeSubmit = () => {
+        if (submitWake) {
+          const fn = submitWake;
+          submitWake = null;
+          fn();
+        }
+      };
+      const waitSubmitStep = (ms) => new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (submitWake === done) submitWake = null;
+          resolve();
+        };
+        const timer = setTimeout(done, ms);
+        submitWake = done;
+      });
+      turnObs = createTurnObserver(base);
+      turnObs.setOnSignal(wakeSubmit);
       // CRITICAL: never type/send while the tab is HIDDEN. Background tabs throttle
       // rendering, which made the landed-check unreliable and caused the SAME
       // feedback to be sent several times. Send ONLY while visible.
@@ -384,10 +510,12 @@
         ? P.sendRetryLimit
         : 4;
       while (!messageSent && !landed() && tries < maxTries && !A.stop) {
-        if (document.hidden) {
+        if (document.hidden && !A.subagent) {
           diag("send.waitVisible", { tries });
           if (!(await waitVisible()) || A.stop) break; // park (no cap) until foreground; break only on user stop
         }
+        const preSig = typeof P.getTurnSignal === "function" ? P.getTurnSignal() : null;
+        if (preSig && preSig.fastFailed) break;
         await jitterBeforeSend();
         diag("submit.typeAndSend", { hasImages: !!(images && images.length) });
         await P.typeAndSend(text, images);
@@ -402,26 +530,51 @@
         A.injectHideUntil = Date.now() + 2500;
         // The site clears the textarea as soon as the send is accepted - faster
         // and more reliable than waiting for a DOM turn count change.
-        await waitFor(() => {
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 3500) {
           if (P.editorText().trim() === "") messageSent = true;
-          return messageSent || landed();
-        }, 3500);
+          const sig = typeof P.getTurnSignal === "function" ? P.getTurnSignal() : null;
+          if ((sig && sig.fastFailed) || messageSent || landed()) break;
+          await waitSubmitStep(120);
+        }
         tries++;
+        const postSig = typeof P.getTurnSignal === "function" ? P.getTurnSignal() : null;
+        if (postSig && postSig.fastFailed) break;
       }
       if (messageSent) diag("send.cleared", { tries });
+      const sigAfter = typeof P.getTurnSignal === "function" ? P.getTurnSignal() : null;
+      if (sigAfter && sigAfter.fastFailed && sigAfter.errorCode) {
+        A.lastErrorCode = sigAfter.errorCode;
+        A.lastFastFailed = true;
+        A.lastError = sigAfter.error || sigAfter.errorCode;
+        if (A.subagent) {
+          const err = new Error(A.lastError);
+          err.errorCode = sigAfter.errorCode;
+          err.fastFailed = true;
+          throw err;
+        }
+      }
       // All retries exhausted with NO evidence the message landed (textarea never
       // cleared, no new turn). Silently returning here left the loop waiting for
       // a reply that will never come (~60s "empty" timeout) with zero explanation
       // - the reported "the tool result just never gets injected" symptom. Tell
       // the user what actually happened so they can nudge the conversation
       // themselves instead of watching a stuck bar.
-      if (!messageSent && !landed() && !A.stop) {
+      if (!messageSent && !landed() && !A.stop && !(sigAfter && sigAfter.fastFailed)) {
         diag("send.failed", { tries });
+        if (A.subagent) {
+          throw new Error("Subagent message could not be sent.");
+        }
         ui.banner("warn", "Message could not be sent",
           `Send "continue" to resume.`);
       }
+      _pendingTurnObserver = turnObs;
+      handoffToWait = true;
       return base;
     } finally {
+      if (!handoffToWait && turnObs) {
+        try { turnObs.uninstall(); } catch { }
+      }
       // During Starting Up / the agent loop, the bootstrap or loop owns the cover
       // for the whole phase, so don't lift it here between an injection and the
       // next waitForResponse - it stays up until the loop / bootstrap ends.
@@ -442,7 +595,9 @@
   const FALLBACK_TURN_TEXT =
     "ChatGPT returned an empty placeholder reply for this conversation - open a new chat and Start again.";
 
-  async function waitForResponse(base) {
+  async function waitForResponse(base, opts = {}) {
+    const parkedBeforeWait = Boolean(opts && opts.parkedBeforeWait);
+    const resumedVisibleAt = Number((opts && opts.resumedVisibleAt) || 0);
     const t0 = Date.now();
     // INACTIVITY timeout (not total-elapsed): the loop only gives up after this
     // long with NO streaming AND no text change. lastActiveAt is refreshed every
@@ -475,6 +630,7 @@
       });
     };
     let preStartSilent = 0; // nothing produced AND not generating
+    let empty200Base = 0;
     let curItem = null, sawContent = false, warmSince = 0; // per-turn "warming up"
     // Last NON-EMPTY reply read for the CURRENT turn. Sites re-render a turn's
     // subtree (React/Monaco churn) and a read can come back "" for a frame at
@@ -502,399 +658,346 @@
     // -neutral: while a model is genuinely streaming, gen stays true and this is
     // never reached.
     const GEN_STOP_GRACE_MS = 2500;
+    const EMPTY_200_GRACE_MS = 2500;
+    const emptyGraceCutoff = Number(T && T.EMPTY_GRACE_MS) || EMPTY_200_GRACE_MS;
 
-    while (Date.now() - lastActiveAt < TIMEOUT) {
-      if (A.stop) return { kind: "stopped" };
-      // SCROLL-AWAY RULE: while the user scrolls up, NOTHING is read or run.
-      // Hold here (and keep the inactivity clock alive, since this is the user
-      // browsing, not a stalled model) so no scroll-rendered history can be
-      // interpreted as a fresh command. Resumes as soon as the gesture window
-      // lapses; a genuine run that was already in flight is untouched.
-      if (scrollSuppressed()) {
-        lastActiveAt = Date.now();
-        await sleep(250);
-        continue;
+    let wakeResolve = null;
+    const wake = () => {
+      if (wakeResolve) {
+        const fn = wakeResolve;
+        wakeResolve = null;
+        fn();
       }
-      // NEVER let a deadline expire while the tab is in the background. A hidden
-      // tab has no layout (innerText reads come back "", getBoundingClientRect is
-      // 0x0) and Chrome throttles its timers, so every read here is unreliable -
-      // and the site may legitimately keep streaming for as long as the user is
-      // away in Studio. Park until the tab is foreground again, then slide EVERY
-      // deadline forward by the time we were parked so nothing that was mid-flight
-      // when the user switched away expires the moment they come back. This is the
-      // fix for "I switched to Studio, came back and the command says 'not run'":
-      // the loop used to burn its 5-minute inactivity budget off-screen, end with
-      // "No response from <site>", and orphan the pending command.
-      if (document.hidden && !A.stop && !(await backgroundSessionsReady())) {
-        const parked = await parkHidden();
-        if (A.stop) return { kind: "stopped" };
-        if (parked) {
-          lastActiveAt += parked; lastChangeAt += parked;
-          if (doneSince) doneSince += parked;
-          if (genFalseSince) genFalseSince += parked;
-          if (preStartSilent) preStartSilent += parked;
-          if (warmSince) warmSince += parked;
-          if (reasonSince) reasonSince += parked;
-          if (noTurnSince) noTurnSince += parked;
-          if (unsettledSince) unsettledSince += parked;
-          if (genOffFirstAt) genOffFirstAt += parked;
-        }
-        continue; // re-read everything now that the tab has layout again
-      }
-      const gen = P.isGenerating();
-      if (gen) lastActiveAt = Date.now(); // actively generating ⇒ never time out
-      const d = P.readAssistant();
-      // Sites virtualize their lists, so the absolute assistant count can DROP
-      // even as a new reply is added. A count increase still proves a new turn
-      // appeared; the generating flag is the reliable "reply has begun" signal.
-      // A new reply turn exists. Prefer node IDENTITY (virtualization-proof) when
-      // the provider exposes it: the last assistant turn's id differs from the one
-      // captured at send time. Fall back to the count test otherwise. Without this,
-      // a provider's list virtualisation can keep assistantCount() <= base for a
-      // fresh reply, so the reliableCounts gate below waits out the full NO_TURN_GRACE
-      // (~30s) before finalising a multi_edit - the "input box stuck until I scroll
-      // up" symptom (scrolling re-attached old turns and bumped the count).
+    };
+    const waitStep = (ms) => new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (wakeResolve === done) wakeResolve = null;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      wakeResolve = done;
+    });
+    let turnObs = null;
+    if (_pendingTurnObserver && _pendingTurnObserver.base === base) {
+      turnObs = _pendingTurnObserver;
+      _pendingTurnObserver = null;
+      turnObs.setOnSignal(wake);
+    } else {
+      clearPendingTurnObserver();
+      turnObs = createTurnObserver(base);
+      turnObs.setOnSignal(wake);
+    }
+    const wakeOnDomMount = () => {
+      if (started && sawContent) return;
+      const sig = typeof P.getTurnSignal === "function" ? P.getTurnSignal() : null;
+      if (sig && sig.fastFailed && sig.errorCode) { wake(); return; }
+      if (!started && P.isGenerating()) { wake(); return; }
+      const cur = P.readAssistant();
       const curTok = P.lastAssistantId ? P.lastAssistantId() : undefined;
-      // A NULL token means the provider could not read an identity for the
-      // CURRENT last turn (not that the provider lacks ids - that's undefined).
-      // Treating null as "no new reply" wedged the watcher on Qwen: a
-      // REGENERATED turn is rebuilt WITHOUT the id attribute the normal turns
-      // carry, so curTok stayed null, `started` never latched, and the loop
-      // sat in the pre-start branch for the full 60s before ending "empty" -
-      // the regenerated command (complete in the net tap) was never run and
-      // zResume then blocked any retry (validated live via empty.why, 2026-07).
-      // Fall back to the count test instead, exactly as for a provider with no
-      // lastAssistantId at all.
-      const newReply = (curTok !== undefined && curTok !== null)
+      const isNew = (curTok !== undefined && curTok !== null)
         ? (curTok !== A.sendToken)
         : P.assistantCount() > base;
+      const hasContent = !!(cur && ((cur.reply && cur.reply.length) || (cur.thinking && cur.thinking.length) ||
+        (P.readGeneratedImages && P.readGeneratedImages().length)));
+      if ((!started && isNew && hasContent) || (started && !sawContent && cur && (cur.item === curItem || isNew) && hasContent)) {
+        wake();
+      }
+    };
+    _waitWakers.add(wakeOnDomMount);
 
-      // Track whether the CURRENT turn has produced anything. Reset when the
-      // turn node changes (the PREVIOUS turn's content never counts).
-      if (d.item !== curItem) { curItem = d.item; sawContent = false; warmSince = 0; lastGoodReply = ""; }
-      if ((d.reply && d.reply.length) || (d.thinking && d.thinking.length)) sawContent = true;
-      if (d.reply && d.reply.length) lastGoodReply = d.reply;
-
-      if (!started) {
-        // CRITICAL: a bare count increase is NOT enough - the empty turn
-        // CONTAINER can appear seconds before the first token. Require actual
-        // CONTENT (or the generating flag).
-        const hasText = !!((d.reply && d.reply.length) || (d.thinking && d.thinking.length) || (P.readGeneratedImages && P.readGeneratedImages().length));
-        if (gen || (newReply && hasText)) { started = true; }
-        else {
-          // The site can be slow to even CREATE the reply turn. Keep waiting -
-          // only give up after a long fully-silent window.
-          if (!preStartSilent) preStartSilent = Date.now();
-          // diag: WHICH empty-branch fired matters - a dead post-regenerate turn
-          // on Qwen kept ending "empty" with a complete command in the net tap,
-          // and without the branch name the cause was unfindable from the log.
-          if (Date.now() - preStartSilent > 60000) { diag("empty.why", { branch: "preStart", rep: (d.reply||"").length }); return { kind: "empty" }; }
-          await sleep(200);
+    try {
+      while (Date.now() - lastActiveAt < TIMEOUT) {
+        if (A.stop) return { kind: "stopped" };
+        // SCROLL-AWAY RULE: while the user scrolls up, NOTHING is read or run.
+        // Hold here (and keep the inactivity clock alive, since this is the user
+        // browsing, not a stalled model) so no scroll-rendered history can be
+        // interpreted as a fresh command. Resumes as soon as the gesture window
+        // lapses; a genuine run that was already in flight is untouched.
+        if (scrollSuppressed()) {
+          lastActiveAt = Date.now();
+          await waitStep(250);
           continue;
         }
-      }
-
-      // Track text stability (independent of the generating flag). Compare the
-      // NORMALISED reply (collapsed whitespace) so cosmetic re-renders of a large
-      // reply - React re-creating the hidden tool <pre>, syntax-highlight passes,
-      // copy-bar text churn - don't count as real "changes" and keep resetting
-      // lastChangeAt. A churn-poisoned lastChangeAt was stalling finalisation of
-      // big multi_edit blocks ~30s (stuckDone never fired); this can only ever
-      // reduce false changes, so short replies / other providers are unaffected.
-      const replyNorm = (d.reply || "").replace(/\s+/g, " ").trim();
-      if (replyNorm !== lastText) { lastText = replyNorm; lastChangeAt = Date.now(); lastActiveAt = Date.now(); }
-      // How long the generating flag has been OFF. A mid-stream flicker resets
-      // this the instant growth resumes and gen flips back on.
-      if (gen) genFalseSince = 0; else if (!genFalseSince) genFalseSince = Date.now();
-      // DIAG: first gen-off, and count flickers back to true after a gen-off.
-      if (started && !gen && !genOffFirstAt) genOffFirstAt = Date.now();
-      if (prevGen === false && gen && genOffFirstAt) genFlickers++;
-      prevGen = gen;
-
-      if (Date.now() - lastLimitScan > 1000) {
-        lastLimitScan = Date.now();
-        const ctx = P.scanError();
-        if (ctx) return { kind: "context_limit", detail: ctx };
-      }
-
-      // Keep waiting while a tool command is still being streamed (opener written
-      // but no end marker yet) so we never parse/finalize half a command.
-      const blockActive = ZSParse.hasOpenToolBlock(d.reply) && Date.now() - lastChangeAt < 6000;
-      // ...but once generation has clearly stopped (stop indicator gone past the
-      // grace window), stop honoring an "open block" - it is DOM churn, not live
-      // streaming. Lets a finished big block finalise in seconds instead of
-      // waiting out ~30s of re-render churn. Safe: real streaming keeps gen true.
-      const genStopped = !gen && genFalseSince && Date.now() - genFalseSince > GEN_STOP_GRACE_MS;
-      const effectiveBlock = blockActive && !genStopped;
-
-      // Fallback: generating flag stuck ON (e.g. a wedged stop button - seen
-      // live on Gemini after a mid-write halt) but the text has been frozen for
-      // a while → stop waiting and finalize. This must BYPASS the gen branch
-      // below entirely: falling through while gen stays true used to reset
-      // doneSince every iteration, so the watcher never finalized at all.
-      // ...but NEVER treat a still-OPEN command block as "done" while the site is
-      // genuinely still generating. A model writing a big command (a 3799-char
-      // execute_luau seen live on GLM) can pause >STABLE_MS between tokens - that
-      // is a mid-write gap, NOT a wedged stop button on a COMPLETE reply. Firing
-      // here parsed the half-written JSON and stamped a false "bad JSON" error
-      // while GLM was still typing. RESPONSE_TIMEOUT still bounds a truly stuck one.
-      const stuckDone = started && d.reply && Date.now() - lastChangeAt > STABLE_MS &&
-        !(gen && ZSParse.hasOpenToolBlock(d.reply));
-      if ((gen || effectiveBlock) && !stuckDone) {
-        // DIAG: attribute this wait. genOffFirstAt set ⇒ we are PAST first stop,
-        // so any wait here is tail latency: either gen flickered back on, or an
-        // (effective) open-block reading is holding us.
-        if (genOffFirstAt) { if (gen) waitedFlicker++; else if (effectiveBlock) waitedBlock++; }
-        doneSince = 0;
-        await sleep(160);
-        continue;
-      }
-      if (stuckDone && gen) log("generating flag stuck - falling back to text stability");
-
-      // On providers whose turn counts are RELIABLE (semantic elements, no
-      // list virtualisation - Gemini), never finalize before the reply turn
-      // for THIS send exists. The generating flag can flicker off in the gap
-      // between the send and the new <model-response> node spawning, and the
-      // watcher used to finalize on the PREVIOUS turn's stable text - a
-      // premature loop.end rescued only by autoResume 30-45s later (diag
-      // showed `response kind:text` ~2.4s after loop.start with rp unchanged).
-      // Bounded so a genuinely dead send still ends the turn.
-      if (P.reliableCounts && !newReply) {
-        if (!noTurnSince) noTurnSince = Date.now();
-        // [TRACE] This is the 30s NO_TURN_GRACE gate. If a Qwen tool turn sits here
-        // ~30s EVERY turn, newReply is wrongly stuck false: log the identity values
-        // that decide it so we can see whether curTok is null (id missing on the new
-        // turn -> count fallback) or equal to sendToken (last turn not advancing).
-        const _waited = Date.now() - noTurnSince;
-        if (_waited > 800 && (!A._noTurnLoggedAt || Date.now() - A._noTurnLoggedAt > 3000)) {
-          A._noTurnLoggedAt = Date.now();
-          diag("noTurnGrace.wait", {
-            waitedMs: _waited,
-            curTok: (P.lastAssistantId ? P.lastAssistantId() : undefined),
-            sendToken: A.sendToken,
-            assistantCount: P.assistantCount ? P.assistantCount() : undefined,
-            base, gen, started, replyLen: (d.reply || "").length });
-        }
-        if (Date.now() - noTurnSince < NO_TURN_GRACE_MS) { await sleep(200); continue; }
-      } else {
-        noTurnSince = 0;
-        A._noTurnLoggedAt = 0;
-      }
-
-      if (!doneSince) doneSince = Date.now();
-      if (Date.now() - doneSince < 500) {  // 500ms settle – DOM is stable
-        await sleep(120);
-        continue;
-      }
-
-      // A turn that has produced NOTHING yet is still warming up - never
-      // finalize it as empty/truncated/text (a premature retry interrupts it).
-      if (!sawContent) {
-        // 2026-11 ChatGPT: a saturated conversation answers with a PLACEHOLDER
-        // turn that never gains content. Its only marker is the search-unit key
-        //   data-content-search-unit-key="fallback-turn-0:2:assistant"
-        // and the bubble holds nothing but "ChatGPT said:". Measured live: the
-        // reply text was present in the page's own text but never rendered into
-        // the turn, so the loop waited the full WARMUP_MS (45 s) and then blamed
-        // the DOM ("empty"). Detect the placeholder immediately and say what it
-        // actually is, so the user is told to open a new chat instead of losing
-        // an hour to a stuck chip.
-        try {
-          const it = d && d.item;
-          const marker = it && it.querySelector
-            ? it.querySelector('[data-content-search-unit-key^="fallback-turn"]')
-            : null;
-          if (marker && !(d.reply || "").length) {
-            if (!warmSince) warmSince = Date.now();
-            if (Date.now() - warmSince > 2500) {
-              diag("empty.why", { branch: "fallbackTurn", rep: 0 });
-              return { kind: "fallback_turn" };
+        // NEVER let a deadline expire while the tab is in the background. A hidden
+        // tab has no layout (innerText reads come back "", getBoundingClientRect is
+        // 0x0) and Chrome throttles its timers, so every read here is unreliable -
+        // and the site may legitimately keep streaming for as long as the user is
+        // away in Studio. Park until the tab is foreground again, then slide EVERY
+        // deadline forward by the time we were parked so nothing that was mid-flight
+        // when the user switched away expires the moment they come back. This is the
+        // fix for "I switched to Studio, came back and the command says 'not run'":
+        // the loop used to burn its 5-minute inactivity budget off-screen, end with
+        // "No response from <site>", and orphan the pending command.
+        if (document.hidden && !A.stop && !A.subagent && !(await backgroundSessionsReady())) {
+          const parked = await parkHidden();
+          if (A.stop) return { kind: "stopped" };
+          if (parked) {
+            lastActiveAt += parked; lastChangeAt += parked;
+            if (doneSince) doneSince += parked;
+            if (genFalseSince) genFalseSince += parked;
+            if (preStartSilent) preStartSilent += parked;
+            if (warmSince) warmSince += parked;
+            if (reasonSince) reasonSince += parked;
+            if (noTurnSince) noTurnSince += parked;
+            if (unsettledSince) unsettledSince += parked;
+            if (genOffFirstAt) genOffFirstAt += parked;
+            if (empty200Base) {
+              empty200Base += parked;
+            } else {
+              const sigAfterPark = typeof P.getTurnSignal === "function" ? P.getTurnSignal() : null;
+              if (sigAfterPark && sigAfterPark.done && sigAfterPark.httpStatus === 200) {
+                empty200Base = Date.now();
+              }
             }
-            await sleep(200);
+          }
+          continue; // re-read everything now that the tab has layout again
+        }
+        const turnSig = typeof P.getTurnSignal === "function" ? P.getTurnSignal() : null;
+        if (turnSig && turnSig.fastFailed && turnSig.errorCode) {
+          diag("response.fastFail", { errorCode: turnSig.errorCode, error: turnSig.error || "" });
+          return {
+            kind: "fast_fail",
+            errorCode: turnSig.errorCode,
+            fastFailed: true,
+            error: turnSig.error || `Provider fast-failed (${turnSig.errorCode}).`,
+          };
+        }
+        if (turnSig && turnSig.done && turnSig.httpStatus === 200) {
+          if (!empty200Base) {
+            const rawBase = turnSig.completedAt || Date.now();
+            empty200Base = parkedBeforeWait
+              ? Math.max(rawBase, resumedVisibleAt || Date.now())
+              : rawBase;
+          }
+        } else {
+          empty200Base = 0;
+        }
+        const gen = P.isGenerating();
+        if (gen) lastActiveAt = Date.now(); // actively generating ⇒ never time out
+        const d = P.readAssistant();
+        const curTok = P.lastAssistantId ? P.lastAssistantId() : undefined;
+        const newReply = (curTok !== undefined && curTok !== null)
+          ? (curTok !== A.sendToken)
+          : P.assistantCount() > base;
+
+        // Track whether the CURRENT turn has produced anything. Reset when the
+        // turn node changes (the PREVIOUS turn's content never counts).
+        if (d.item !== curItem) { curItem = d.item; sawContent = false; warmSince = 0; lastGoodReply = ""; }
+        if ((d.reply && d.reply.length) || (d.thinking && d.thinking.length)) sawContent = true;
+        if (d.reply && d.reply.length) lastGoodReply = d.reply;
+
+        if (!started) {
+          // CRITICAL: a bare count increase is NOT enough - the empty turn
+          // CONTAINER can appear seconds before the first token. Require actual
+          // CONTENT (or the generating flag).
+          const hasText = !!((d.reply && d.reply.length) || (d.thinking && d.thinking.length) || (P.readGeneratedImages && P.readGeneratedImages().length));
+          if (gen || (newReply && hasText)) { started = true; }
+          else {
+            if (empty200Base && Date.now() - empty200Base > emptyGraceCutoff) {
+              diag("response.fastFail", { errorCode: "empty_reply", branch: "preStart" });
+              return {
+                kind: "fast_fail",
+                errorCode: "empty_reply",
+                fastFailed: true,
+                error: "Provider finished HTTP 200 without rendering a reply.",
+              };
+            }
+            // The site can be slow to even CREATE the reply turn. Keep waiting -
+            // only give up after a long fully-silent window.
+            if (!preStartSilent) preStartSilent = Date.now();
+            // diag: WHICH empty-branch fired matters - a dead post-regenerate turn
+            // on Qwen kept ending "empty" with a complete command in the net tap,
+            // and without the branch name the cause was unfindable from the log.
+            if (Date.now() - preStartSilent > 60000) { diag("empty.why", { branch: "preStart", rep: (d.reply || "").length }); return { kind: "empty" }; }
+            const emptyGraceMs = empty200Base
+              ? Math.min(200, Math.max(20, (emptyGraceCutoff + 20) - (Date.now() - empty200Base)))
+              : 200;
+            await waitStep(emptyGraceMs);
             continue;
           }
-        } catch {}
-        if (!warmSince) warmSince = Date.now();
-        if (Date.now() - warmSince < WARMUP_MS) { await sleep(200); continue; }
-        diag("empty.why", { branch: "warmup", rep: (d.reply||"").length, lastGood: lastGoodReply.length });
-        return { kind: "empty" };
-      }
-
-      // Still REASONING / loading: thinking written but no answer yet. Don't
-      // finalize - wait for the reply, bounded. A manually-stopped turn is
-      // exempt so a real stop still ends.
-      if (d.thinking && d.thinking.length && !(d.reply && d.reply.length) && !P.turnHalted(d.item)) {
-        if (!reasonSince) reasonSince = Date.now();
-        if (Date.now() - reasonSince < REASON_NOREPLY_MS) { await sleep(200); continue; }
-      } else {
-        reasonSince = 0;
-      }
-
-      // Blank-read guard: if THIS read came back empty but the same turn had
-      // real text a tick ago, classify that text - see lastGoodReply above.
-      let r = d.reply;
-      if (!r && lastGoodReply) { r = lastGoodReply; diag("reply.blankReadFallback", { len: r.length }); }
-      // "Conversation too long" / "server busy" notices are always SHORT system
-      // messages; gating on a short reply stops the model's own long output
-      // (which may quote those phrases) from tripping them.
-      if (r.length < 400 && P.isTooLongMsg(r)) return { kind: "too_long" };
-      // Hold off on any "unparseable command" verdict while the provider reports
-      // this turn's text is not yet a settled read. Qwen's A/B "dual" turn is the
-      // case: its network tap flips `done` the instant the SSE ends, but the
-      // candidate-1 DOM we parse can still be mid-render, so a real command looks
-      // half-written for a beat. Firing parse_error there sends an ERROR
-      // mid-generation and nags a model that did nothing wrong. Only guard when
-      // the reply already LOOKS like a command (so a plain-text answer is never
-      // delayed) and bound it with UNSETTLED_GRACE_MS. No-op on providers that
-      // don't implement replyUnsettled (DeepSeek/Gemini/GLM/Kimi/Arena).
-      const cmdShaped = P.replyUnsettled && (
-        ZSParse.hasToolSignature(r) ||
-        (ZSParse.LUA_END_RE.test(r) && !ZSParse.LUA_START_RE.test(r)) ||
-        (/"(?:datamodel_type|edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
-          !/"command"\s*:/.test(r))
-      );
-      if (cmdShaped && P.replyUnsettled(d.item)) {
-        if (!unsettledSince) unsettledSince = Date.now();
-        if (Date.now() - unsettledSince < UNSETTLED_GRACE_MS) { await sleep(250); continue; }
-      } else {
-        unsettledSince = 0;
-      }
-      // A/B "carousel" turn (Qwen): while it is unresolved the site REMOVES the
-      // composer from the DOM (validated live: getEditor() is null), so we can't
-      // send the tool result until a candidate is picked - and the read reply is a
-      // partial candidate, so a command there looks "cut off". Per the product rule
-      // we use the FIRST candidate: wait for BOTH candidates to finish generating
-      // (you can't select mid-stream), then auto-select Response 1. That collapses
-      // the carousel to a normal turn - composer returns - and the normal parse/run
-      // path below handles it. Never a parse_error here (the model didn't truncate).
-      // No-op for every provider except Qwen. RESPONSE_TIMEOUT still bounds a truly
-      // stuck carousel, so this cannot hang.
-      if (P.isComparisonTurn && P.isComparisonTurn(d.item)) {
-        if (P.isGenerating()) { await sleep(250); continue; }   // both still writing
-        if (P.resolveComparison && P.resolveComparison()) {
-          diag("carousel.resolved");
-          await sleep(400); continue;                            // let it collapse, re-read
         }
-        await sleep(250); continue;                              // button not ready yet
-      }
-      if (ZSParse.hasToolSignature(r) && !(A.subagent && A.subagent.allowTools === false)) {
-        const calls = ZSParse.parseToolCalls(r);
-        if (calls.length) { finalizeDiag("tool"); return { kind: "tool", calls, item: d.item }; }
-        // A half-written command + the site's "Continue" button means the command
-        // was truncated mid-stream → resume it rather than reporting bad JSON.
-        if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
-        // Only fire parse_error if explicit markers were present.
-        if (r.includes(ZSParse.START_M) || ZSParse.LUA_START_RE.test(r)) return { kind: "parse_error", reason: "malformed", raw: r, item: d.item };
-        // A command opener with no closer (a JSON object that never closed -
-        // the model was halted mid-write and there is no Continue affordance):
-        // ask the model to rewrite it instead of silently ending the turn.
-        // ...unless ONLY the trailing closers were lost (the model hit its
-        // output limit with the payload complete - seen live on Qwen: a big
-        // multi_edit missing exactly one final "}"). salvageCutOff auto-closes
-        // and runs it instead of burning a whole retry turn; it refuses any
-        // cut that amputated real content (mid-string / deep deficit), which
-        // still falls through to the parse_error feedback. Safe to run here:
-        // generation has ended (the open-block branch above kept waiting
-        // while it streamed).
-        if (ZSParse.hasOpenToolBlock(r)) {
-          const saved = ZSParse.salvageCutOff(r);
-          if (saved) {
-            diag("tool.salvaged", { name: saved.tool });
-            finalizeDiag("tool");
-            return { kind: "tool", calls: [saved], item: d.item };
+
+        const replyNorm = (d.reply || "").replace(/\s+/g, " ").trim();
+        if (replyNorm !== lastText) { lastText = replyNorm; lastChangeAt = Date.now(); lastActiveAt = Date.now(); }
+        if (gen) genFalseSince = 0; else if (!genFalseSince) genFalseSince = Date.now();
+        if (started && !gen && !genOffFirstAt) genOffFirstAt = Date.now();
+        if (prevGen === false && gen && genOffFirstAt) genFlickers++;
+        prevGen = gen;
+
+        if (Date.now() - lastLimitScan > 1000) {
+          lastLimitScan = Date.now();
+          const ctx = P.scanError();
+          if (ctx) return { kind: "context_limit", detail: ctx };
+        }
+
+        const blockActive = ZSParse.hasOpenToolBlock(d.reply) && Date.now() - lastChangeAt < 15000;
+        const genStopped = !gen && genFalseSince && Date.now() - genFalseSince > GEN_STOP_GRACE_MS;
+        const effectiveBlock = blockActive && !genStopped;
+
+        const stuckDone = started && d.reply && Date.now() - lastChangeAt > STABLE_MS &&
+          !(gen && ZSParse.hasOpenToolBlock(d.reply));
+        if ((gen || effectiveBlock) && !stuckDone) {
+          if (genOffFirstAt) { if (gen) waitedFlicker++; else if (effectiveBlock) waitedBlock++; }
+          doneSince = 0;
+          await waitStep(160);
+          continue;
+        }
+        if (stuckDone && gen) log("generating flag stuck - falling back to text stability");
+
+        if (P.reliableCounts && !newReply) {
+          if (!noTurnSince) noTurnSince = Date.now();
+          const _waited = Date.now() - noTurnSince;
+          if (_waited > 800 && (!A._noTurnLoggedAt || Date.now() - A._noTurnLoggedAt > 3000)) {
+            A._noTurnLoggedAt = Date.now();
+            diag("noTurnGrace.wait", {
+              waitedMs: _waited,
+              curTok: (P.lastAssistantId ? P.lastAssistantId() : undefined),
+              sendToken: A.sendToken,
+              assistantCount: P.assistantCount ? P.assistantCount() : undefined,
+              base, gen, started, replyLen: (d.reply || "").length
+            });
           }
-          return { kind: "parse_error", reason: "unclosed", raw: r, item: d.item };
+          if (Date.now() - noTurnSince < NO_TURN_GRACE_MS) { await waitStep(200); continue; }
+        } else {
+          noTurnSince = 0;
+          A._noTurnLoggedAt = 0;
         }
-        // A closed-looking JSON command envelope that NAMES A REAL TOOL but failed
-        // to parse - typically an unescaped " inside a code/string param broke the
-        // JSON (seen live on Kimi's execute_blender_code: `name = "Camera_System"`
-        // mid-code). Unlike execute_luau there is NO ###LUA### fallback, so the
-        // command silently dropped and the loop finalized the turn as a plain-text
-        // answer with no result and no error - a dead turn. Fire a parse_error so
-        // the model can fix its JSON. GATED on a known command name so prose that
-        // merely quotes {"command":"..."} (a DeepSeek-style explanation, or a
-        // placeholder like "command_name") is NOT misread as a broken command and
-        // looped on - only a real tool name means a genuine failed call.
-        const nm = ZSParse.toolNameFromText(r);
-        if (nm && nm !== "command" && (A.toolNames.has(nm) || A.toolNames.has(bareToolName(nm)))) {
-          return { kind: "parse_error", reason: "malformed", raw: r, item: d.item };
+
+        const fastOffTabDone = Boolean(A.subagent && turnSig && turnSig.status === "complete" && d.reply && !gen);
+        if (!doneSince) doneSince = Date.now();
+        if (!fastOffTabDone && Date.now() - doneSince < 500) {  // 500ms settle – DOM is stable
+          await waitStep(120);
+          continue;
         }
-      }
-      // The model answered in its OWN native tool-call markup instead of a
-      // snapgentV3 command - DeepSeek's DSML invoke/parameter tags (reported by
-      // users, 2026-08; DeepSeek is the only provider seen doing it). It carries
-      // no "command"/"tool" key and no ###...### markers, so hasToolSignature is
-      // false and every guard below misses it too: the turn finalized as a
-      // plain-text answer, the tool never ran, and the loop ended on a dead agent.
-      // Checked FIRST among the fallthrough guards because the marker is
-      // unambiguous - unlike the guards below it needs no known-tool gate, which
-      // matters because the degenerate form seen in the wild carries no tool name
-      // at all (a bare tool_calls opener followed by prose).
-      if (!(A.subagent && A.subagent.allowTools === false)) {
-        if (ZSParse.DSML_RE.test(r)) {
-          diag("cmd.dsml", { len: r.length });
-          return { kind: "parse_error", reason: "dsml", raw: r, item: d.item };
+
+        if (!sawContent) {
+          try {
+            const it = d && d.item;
+            const marker = it && it.querySelector
+              ? it.querySelector('[data-content-search-unit-key^="fallback-turn"]')
+              : null;
+            if (marker && !(d.reply || "").length) {
+              if (!warmSince) warmSince = Date.now();
+              if (Date.now() - warmSince > 2500) {
+                diag("empty.why", { branch: "fallbackTurn", rep: 0 });
+                return { kind: "fallback_turn" };
+              }
+              await waitStep(200);
+              continue;
+            }
+          } catch { }
+          if (empty200Base && Date.now() - empty200Base > emptyGraceCutoff) {
+            diag("response.fastFail", { errorCode: "empty_reply", branch: "warmup" });
+            return {
+              kind: "fast_fail",
+              errorCode: "empty_reply",
+              fastFailed: true,
+              error: "Provider finished HTTP 200 with empty DOM content.",
+            };
+          }
+          if (!warmSince) warmSince = Date.now();
+          if (Date.now() - warmSince < WARMUP_MS) {
+            const warmGraceMs = empty200Base
+              ? Math.min(200, Math.max(20, (emptyGraceCutoff + 20) - (Date.now() - empty200Base)))
+              : 200;
+            await waitStep(warmGraceMs);
+            continue;
+          }
+          diag("empty.why", { branch: "warmup", rep: (d.reply || "").length, lastGood: lastGoodReply.length });
+          return { kind: "empty" };
         }
-        // Malformed execute_luau: the model wrote the ###END_LUA### closer but
-        // FORGOT the ###LUA### opener, so hasToolSignature missed it and the block
-        // never ran (seen on Gemini). Don't silently treat it as a final answer -
-        // nudge a rewrite instead of leaving the user stuck on a dead turn.
-        if (ZSParse.LUA_END_RE.test(r) && !ZSParse.LUA_START_RE.test(r) && !r.includes(ZSParse.START_M)) {
-          return { kind: "parse_error", reason: "luaOpener", raw: r, item: d.item };
+
+        if (d.thinking && d.thinking.length && !(d.reply && d.reply.length) && !P.turnHalted(d.item)) {
+          if (!reasonSince) reasonSince = Date.now();
+          if (Date.now() - reasonSince < REASON_NOREPLY_MS) { await waitStep(200); continue; }
+        } else {
+          reasonSince = 0;
         }
-        // Malformed command: the model emitted a tool's RAW ARGUMENTS as a bare JSON
-        // object (e.g. {"datamodel_type":...,"edits":[...],"file_path":...}) instead of
-        // the required {"command":...,"params":...} envelope - it treated the tool as a
-        // real callable function (seen on Gemini). Those argument keys never appear in a
-        // normal prose answer, so nudge a rewrite rather than ending the turn silently.
-        if (/"(?:datamodel_type|edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
+
+        let r = d.reply;
+        if (!r && lastGoodReply) { r = lastGoodReply; diag("reply.blankReadFallback", { len: r.length }); }
+        if (r.length < 400 && P.isTooLongMsg(r)) return { kind: "too_long" };
+        const cmdShaped = P.replyUnsettled && (
+          ZSParse.hasToolSignature(r) ||
+          (ZSParse.LUA_END_RE.test(r) && !ZSParse.LUA_START_RE.test(r)) ||
+          (/"(?:datamodel_type|edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
+            !/"command"\s*:/.test(r))
+        );
+        if (cmdShaped && P.replyUnsettled(d.item)) {
+          if (!unsettledSince) unsettledSince = Date.now();
+          if (Date.now() - unsettledSince < UNSETTLED_GRACE_MS) { await waitStep(250); continue; }
+        } else {
+          unsettledSince = 0;
+        }
+        if (P.isComparisonTurn && P.isComparisonTurn(d.item)) {
+          if (P.isGenerating()) { await waitStep(250); continue; }   // both still writing
+          if (P.resolveComparison && P.resolveComparison()) {
+            diag("carousel.resolved");
+            await waitStep(400); continue;                            // let it collapse, re-read
+          }
+          await waitStep(250); continue;                              // button not ready yet
+        }
+        if (ZSParse.hasToolSignature(r) && !(A.subagent && A.subagent.allowTools === false)) {
+          const calls = ZSParse.parseToolCalls(r);
+          if (calls.length) { finalizeDiag("tool"); return { kind: "tool", calls, item: d.item }; }
+          if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
+          if (r.includes(ZSParse.START_M) || ZSParse.LUA_START_RE.test(r)) return { kind: "parse_error", reason: "malformed", raw: r, item: d.item };
+          if (ZSParse.hasOpenToolBlock(r)) {
+            const saved = ZSParse.salvageCutOff(r);
+            if (saved) {
+              diag("tool.salvaged", { name: saved.tool });
+              finalizeDiag("tool");
+              return { kind: "tool", calls: [saved], item: d.item };
+            }
+            return { kind: "parse_error", reason: "unclosed", raw: r, item: d.item };
+          }
+          const nm = ZSParse.toolNameFromText(r);
+          if (nm && nm !== "command" && (A.toolNames.has(nm) || A.toolNames.has(bareToolName(nm)))) {
+            return { kind: "parse_error", reason: "malformed", raw: r, item: d.item };
+          }
+        }
+        if (!(A.subagent && A.subagent.allowTools === false)) {
+          if (ZSParse.DSML_RE.test(r)) {
+            diag("cmd.dsml", { len: r.length });
+            return { kind: "parse_error", reason: "dsml", raw: r, item: d.item };
+          }
+          if (ZSParse.LUA_END_RE.test(r) && !ZSParse.LUA_START_RE.test(r) && !r.includes(ZSParse.START_M)) {
+            return { kind: "parse_error", reason: "luaOpener", raw: r, item: d.item };
+          }
+          if (/"(?:datamodel_type|edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
             !/"command"\s*:/.test(r)) {
-          return { kind: "parse_error", reason: "envelope", raw: r, item: d.item };
+            return { kind: "parse_error", reason: "envelope", raw: r, item: d.item };
+          }
+          const wrongKey = /"(?:toolName|tool_name|tool|name|function|action)"\s*:\s*"([A-Za-z0-9_.\/-]+)"/.exec(r);
+          if (wrongKey && !/"command"\s*:/.test(r)) {
+            const wk = wrongKey[1];
+            const hit = knownTool(wk);
+            diag("cmd.wrongKey", { name: wk, known: hit, catalogue: A.toolNames.size });
+            if (hit) return { kind: "parse_error", reason: "toolKey", raw: r, item: d.item };
+          }
         }
-        // Malformed command, function-calling flavour: the model named a REAL tool
-        // but under the WRONG KEY - {"toolName": "get_studio_state", "studio_id": …}
-        // instead of {"command": …, "params": {…}}. It reads as a deliberate call,
-        // yet hasToolSignature never fires (no "command" key, no markers) and the
-        // argument keys are the tool's own, so neither guard above catches it: the
-        // turn finalized as a plain-text answer and the loop ENDED with the user
-        // watching a dead agent (seen live on ChatGPT, long session, 2026-08).
-        // GATED on the value being a tool we actually have - same reasoning as the
-        // toolNameFromText gate above, so prose that merely mentions a tool name in
-        // some JSON example is never looped on.
-        const wrongKey = /"(?:toolName|tool_name|tool|name|function|action)"\s*:\s*"([A-Za-z0-9_.\/-]+)"/.exec(r);
-        if (wrongKey && !/"command"\s*:/.test(r)) {
-          const wk = wrongKey[1];
-          const hit = knownTool(wk);
-          // Log the miss too: the gate depends on how the bridge ADVERTISES names
-          // (they can be prefixed per server on a collision), so a silent no-match
-          // is exactly the case that is impossible to diagnose after the fact.
-          diag("cmd.wrongKey", { name: wk, known: hit, catalogue: A.toolNames.size });
-          if (hit) return { kind: "parse_error", reason: "toolKey", raw: r, item: d.item };
+        const genImages = [];
+        if (P.readGeneratedImages) {
+          for (const g of P.readGeneratedImages()) {
+            const f = await P.fetchGeneratedImage(g.src);
+            if (f.ok) genImages.push({ mimeType: f.mimeType, data: f.dataUrl.split(",")[1] });
+          }
         }
+        if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
+        if (r === "" && !genImages.length) { diag("empty.why", { branch: "finalBlank" }); return { kind: "empty" }; }
+        return { kind: "text", text: r, images: genImages };
       }
-      // NOTE: a site "server busy / something went wrong" notice is deliberately
-      // NOT special-cased. It falls through to kind:"text" below and simply ENDS
-      // the loop as a final answer - no auto-retry. Retrying risked an infinite
-      // re-answer loop when the model's OWN prose said "try again", and treating
-      // busy as a normal terminal turn is cleaner: the user just re-sends if the
-      // site actually hiccuped. (P.isBusyMsg stays on the provider interface,
-      // unused by the core, in case a future flow wants it.)
-      // The site caps output length and shows a native "Continue" button when it
-      // truncates. We try clicking it directly (same turn) in the loop.
-      // Gemini: images the model generated in this reply. Read BEFORE the empty
-      // check, because an image-only reply has no text and would otherwise be lost.
-      const genImages = [];
-      if (P.readGeneratedImages) {
-        for (const g of P.readGeneratedImages()) {
-          const f = await P.fetchGeneratedImage(g.src);
-          if (f.ok) genImages.push({ mimeType: f.mimeType, data: f.dataUrl.split(",")[1] });
-        }
+      return { kind: "timeout" };
+    } finally {
+      _waitWakers.delete(wakeOnDomMount);
+      if (turnObs) {
+        try { turnObs.uninstall(); } catch { }
       }
-      if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
-      if (r === "" && !genImages.length) { diag("empty.why", { branch: "finalBlank" }); return { kind: "empty" }; }
-      return { kind: "text", text: r, images: genImages };
     }
-    return { kind: "timeout" };
   }
 
   // ════════════════════════════════════════════════════════════════════════
@@ -985,14 +1088,14 @@
     if (!bare || A.imageTools.has(bare)) return;
     A.imageTools.add(bare);
     diag("imageTool.remember", { name: bare, total: A.imageTools.size });
-    try { chrome.storage.local.set({ zsImageTools: [...A.imageTools].slice(-200) }); } catch {}
+    try { chrome.storage.local.set({ zsImageTools: [...A.imageTools].slice(-200) }); } catch { }
   }
   try {
     chrome.storage.local.get("zsImageTools", (r) => {
       if (r && Array.isArray(r.zsImageTools)) for (const n of r.zsImageTools) A.imageTools.add(n);
       diag("imageTool.loaded", { tools: [...A.imageTools] });
     });
-  } catch {}
+  } catch { }
 
   // How long a fetched catalogue stays good enough to reuse without a round trip.
   const TOOLS_TTL_MS = 30000;
@@ -1186,11 +1289,11 @@
         .filter((sv) => sv.id === selectedTargetId && isMcpEnabled(sv.id));
       const lines = servers.length
         ? servers.map((sv) => {
-            const label = sv.id === "vscode"
-              ? "VS Code (default target)"
-              : sv.id === "roblox" ? "Roblox Studio" : `${sv.id} (addon)`;
-            return `- ${sv.id}: ${label} - ${sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)"}`;
-          })
+          const label = sv.id === "vscode"
+            ? "VS Code (default target)"
+            : sv.id === "roblox" ? "Roblox Studio" : `${sv.id} (addon)`;
+          return `- ${sv.id}: ${label} - ${sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)"}`;
+        })
         : ["- vscode: VS Code (default target) - unknown (bridge did not report server health)"];
       return (
         `Output of 'list_mcp_servers':\n` +
@@ -1347,7 +1450,7 @@
     // the model gets the fix-it hints below and the chip settles red, not ✓
     // green - and strip the internal frames so only the useful part remains.
     if (r.ok && bareName === "execute_luau" && r.text &&
-        /\b(?:ExecuteLuauTool|CommandExecution):\d+:/.test(r.text)) {
+      /\b(?:ExecuteLuauTool|CommandExecution):\d+:/.test(r.text)) {
       r = { ok: false, error: r.text.replace(/^(?:\S*(?:ExecuteLuauTool|CommandExecution):\d+:\s*)+/, "").trim() || r.text };
     }
     if (r.ok) {
@@ -1590,8 +1693,11 @@
     A.resumeArmed = false; // loop now owns the turn; drop the regenerate grace
     A.stop = false;
     A.stopping = false; // clean slate: never inherit a stale "Stopping…" from a
-                        // Stop click that landed before this loop actually started
+    // Stop click that landed before this loop actually started
     A.loopKey = null; // pinned by syncSessionState once this chat has an id + content
+    A.lastError = "";
+    A.lastErrorCode = "";
+    A.lastFastFailed = false;
     let truncCount = 0;
     const MAX_TRUNC = 6;
     // Re-send the command list after this many successful tool calls. Kept high
@@ -1634,27 +1740,56 @@
         //    duplicate sends - see the send-side guard in submitAndGetBase).
         // Parking here means we never START a parse/exec cycle off-screen; the
         // send step re-checks too, so a switch-away mid-generation is covered.
+        let parkedBeforeWait = false;
+        let resumedVisibleAt = 0;
         if (document.hidden && !A.stop && !A.subagent) {
           diag("loop.waitVisible");
           ui.inputCover(true); // keep the "Agent is working" cover up while parked
           if (!(await waitVisible()) || A.stop) break; // park (no cap) until foreground; break only on user stop
           diag("loop.visibleAgain");
+          if (!document.hidden && !A.stop) {
+            await sleep(400);
+            if (A.stop) break;
+            parkedBeforeWait = true;
+            resumedVisibleAt = Date.now();
+          }
         }
-        const res = await waitForResponse(base);
+        const res = await waitForResponse(base, parkedBeforeWait ? { parkedBeforeWait, resumedVisibleAt } : undefined);
         diag("response", { kind: res.kind });
         if (A.stop || res.kind === "stopped") break;
 
+        if (res.kind === "fast_fail") {
+          A.lastErrorCode = res.errorCode || "";
+          A.lastFastFailed = res.fastFailed !== false;
+          A.lastError = res.error || `Provider error (${res.errorCode || "unknown"}).`;
+          diag("loop.fastFail", { errorCode: A.lastErrorCode, error: A.lastError });
+          if (!A.subagent) ui.banner("warn", `${P.displayName} stopped`, A.lastError);
+          break;
+        }
         if (res.kind === "context_limit") {
+          A.lastError = (res.detail || "") + " New chat.";
+          const tooLongFn = P.isTooLongError || P.isTooLongMsg;
+          if (tooLongFn && tooLongFn(res.detail || "")) {
+            A.lastErrorCode = "http_413_too_long";
+            A.lastFastFailed = true;
+          } else if (P.isBusyMsg && P.isBusyMsg(res.detail || "")) {
+            A.lastErrorCode = "http_429_rate_limit";
+            A.lastFastFailed = true;
+          }
           ui.banner("limit", `${P.displayName} reached its context limit`,
-            (res.detail || "") + " New chat.");
+            A.lastError);
           break;
         }
         if (res.kind === "too_long") {
+          A.lastErrorCode = "http_413_too_long";
+          A.lastFastFailed = true;
+          A.lastError = "Conversation too long.";
           ui.banner("limit", "Conversation too long",
             `Too long. Start a new chat.`);
           break;
         }
         if (res.kind === "timeout") {
+          A.lastError = `No response from ${P.displayName} (timed out).`;
           ui.banner("warn", `No response from ${P.displayName}`,
             `Timed out. Agent stopped.`);
           break;
@@ -1677,6 +1812,9 @@
         // failure: the pending command just settles to a grey "not run" with no
         // explanation anywhere. Say what happened.
         if (res.kind === "empty") {
+          A.lastErrorCode = "empty_reply";
+          A.lastFastFailed = true;
+          A.lastError = `${P.displayName} returned an empty reply.`;
           diag("empty.end");
           ui.banner("warn", `${P.displayName} returned an empty reply`,
             `Nothing received. Try again.`);
@@ -1718,12 +1856,12 @@
           if (res.item) {
             const detail = res.reason === "unclosed" ? "cut off"
               : res.reason === "luaOpener" ? "missing ###LUA###"
-              : res.reason === "envelope" ? "bad format"
-              // DSML is not JSON at all - it is DeepSeek's own markup - so the
-              // default "bad JSON" would send the user (and anyone reading a bug
-              // report) looking for a syntax slip that does not exist.
-              : res.reason === "dsml" ? "wrong format"
-              : "bad JSON";
+                : res.reason === "envelope" ? "bad format"
+                  // DSML is not JSON at all - it is DeepSeek's own markup - so the
+                  // default "bad JSON" would send the user (and anyone reading a bug
+                  // report) looking for a syntax slip that does not exist.
+                  : res.reason === "dsml" ? "wrong format"
+                    : "bad JSON";
             decorate.toolBox(res.item, failName, "err", detail, true, "", ZS.toolCategory(failName));
           }
           // Pass the detected command name so the feedback only offers the
@@ -1818,9 +1956,11 @@
           // success line so we can see the mismatch without guessing.
           {
             const lns = outBody.split("\n").map((l) => l.trim()).filter(Boolean);
-            diag("tool.result", { name: call.tool, isErr, phase: isErr ? "err" : "done",
+            diag("tool.result", {
+              name: call.tool, isErr, phase: isErr ? "err" : "done",
               summary: outSummary(feedback), lineCount: lns.length,
-              firstLine: (lns[0] || "").slice(0, 90), lastLine: (lns[lns.length - 1] || "").slice(0, 90) });
+              firstLine: (lns[0] || "").slice(0, 90), lastLine: (lns[lns.length - 1] || "").slice(0, 90)
+            });
           }
           // A tool (Roblox OR any custom MCP server) that actually RETURNED an
           // image becomes a "screen" chip - even if its name never let us guess.
@@ -1887,6 +2027,7 @@
       diag("loop.error", { msg: String((e && e.message) || e) });
       ui.banner("warn", "Internal loop error", String((e && e.message) || e));
     } finally {
+      clearPendingTurnObserver();
       A.running = false;
       A.stop = false;
       // Keep the "Stopping…" state while the site's stream is still draining
@@ -1948,11 +2089,11 @@
       // spot). Too little text to identify → rely on the dataset marker only.
       if (pref.trim().length < 12) return;
       halted.set(`${P.conversationKey()}|${turnKey(item)}`, pref);
-    } catch {}
+    } catch { }
   }
   function forgetHalted(item) {
     if (!item || !halted.size) return;
-    try { halted.delete(`${P.conversationKey()}|${turnKey(item)}`); } catch {}
+    try { halted.delete(`${P.conversationKey()}|${turnKey(item)}`); } catch { }
   }
   // The halt was recorded MID-stream, so the stored text is a PREFIX of the
   // turn's final text - match on startsWith, never equality.
@@ -2081,7 +2222,7 @@
         if (!inTranscript(ev.target)) return;
         noteScrollUp();
       }, { passive: true });
-    } catch {}
+    } catch { }
   }
   installScrollDetector();
   function rememberExecuted(item) {
@@ -2094,7 +2235,7 @@
       // index. Fall back to the dataset marker until there is enough text.
       if (pref.trim().length < 12) return;
       executed.set(`${P.conversationKey()}|${turnKey(item)}`, pref);
-    } catch {}
+    } catch { }
   }
   function isRememberedExecuted(item, txt) {
     if (!executed.size) return false;
@@ -2163,7 +2304,7 @@
   }
   function setSkillEnabled(name, on) {
     skillsEnabled = { ...skillsEnabled, [name]: !!on };
-    try { chrome.storage.local.set({ [SKILLS_ENABLED_KEY]: skillsEnabled }); } catch {}
+    try { chrome.storage.local.set({ [SKILLS_ENABLED_KEY]: skillsEnabled }); } catch { }
     workspaceSkills = allSkills.filter((s) => isSkillEnabled(s.name));
   }
 
@@ -2194,13 +2335,15 @@
       await loadWorkspaceSkills();
       for (const name of antislopNames()) {
         if (allSkills.some((s) => s.name === name)) continue;
-        const r = await bg({ type: "call_tool", name: createTool.name,
-          arguments: { path: `.snapgent/skills/${name}/SKILL.md`, content: ZS_ANTISLOP.vscode[name] }, timeout: 8000 });
+        const r = await bg({
+          type: "call_tool", name: createTool.name,
+          arguments: { path: `.snapgent/skills/${name}/SKILL.md`, content: ZS_ANTISLOP.vscode[name] }, timeout: 8000
+        });
         if (!r || !r.ok) return { ok: false, error: (r && (r.error || r.text)) || "Could not install " + name + "." };
       }
     }
     antislopEnabled = !!on;
-    try { chrome.storage.local.set({ [ANTISLOP_KEY]: antislopEnabled }); } catch {}
+    try { chrome.storage.local.set({ [ANTISLOP_KEY]: antislopEnabled }); } catch { }
     if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") {
       for (const name of antislopNames()) setSkillEnabled(name, on);
       await loadWorkspaceSkills();
@@ -2218,8 +2361,10 @@
       const findTool = tools.find((t) => bareToolName(t.name) === "find_files");
       const readTool = tools.find((t) => bareToolName(t.name) === "read_file");
       if (!findTool || !readTool) return;
-      const found = await bg({ type: "call_tool", name: findTool.name,
-        arguments: { path: ".snapgent/skills", pattern: "**/SKILL.md" }, timeout: 5000 });
+      const found = await bg({
+        type: "call_tool", name: findTool.name,
+        arguments: { path: ".snapgent/skills", pattern: "**/SKILL.md" }, timeout: 5000
+      });
       if (!found || !found.ok || !found.text) return;
       let paths;
       try { paths = JSON.parse(found.text); } catch { return; }
@@ -2227,8 +2372,10 @@
       const out = [];
       for (const p of paths.slice(0, 30)) {
         if (typeof p !== "string") continue;
-        const r = await bg({ type: "call_tool", name: readTool.name,
-          arguments: { path: p }, timeout: 5000 });
+        const r = await bg({
+          type: "call_tool", name: readTool.name,
+          arguments: { path: p }, timeout: 5000
+        });
         if (!r || !r.ok || !r.text) continue;
         const fm = r.text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
         if (!fm) continue;
@@ -2271,8 +2418,10 @@
     const createTool = activeTools().find((t) => bareToolName(t.name) === "create_file");
     if (!createTool) return { ok: false, error: "create_file is not available on this server." };
     if (allSkills.some((s) => s.name === v.name)) return { ok: false, error: `A skill named "${v.name}" already exists.` };
-    const r = await bg({ type: "call_tool", name: createTool.name,
-      arguments: { path: `.snapgent/skills/${v.name}/SKILL.md`, content: text }, timeout: 8000 });
+    const r = await bg({
+      type: "call_tool", name: createTool.name,
+      arguments: { path: `.snapgent/skills/${v.name}/SKILL.md`, content: text }, timeout: 8000
+    });
     if (!r || !r.ok) return { ok: false, error: (r && (r.error || r.text)) || "Write failed." };
     setSkillEnabled(v.name, false);
     return { ok: true, name: v.name };
@@ -2292,7 +2441,7 @@
     console.warn("[snapgentV3] Could not load global skills:", error);
   }
   function persistGlobalSkills() {
-    try { chrome.storage.local.set({ [GLOBAL_SKILLS_KEY]: globalSkills }); } catch {}
+    try { chrome.storage.local.set({ [GLOBAL_SKILLS_KEY]: globalSkills }); } catch { }
   }
   function saveGlobalSkill(text) {
     const v = validateSkillText(text);
@@ -2310,7 +2459,7 @@
   }
 
   function systemPrompt() {
-    return ZS.buildSystemPrompt({
+    const raw = ZS.buildSystemPrompt({
       siteName: P.displayName,
       customPrompt: ui.getCustomPrompt(),
       providerNotes: P.promptExtra || "",
@@ -2319,6 +2468,14 @@
       skills: workspaceSkills,
       antislopRules: antislopWordRules(),
     });
+    return typeof P.formatSystemPrompt === "function"
+      ? P.formatSystemPrompt(raw, {
+        targetServer: selectedTargetId,
+        targetName: ui.getTargetName(),
+        siteName: P.displayName,
+        subagent: Boolean(A.subagent),
+      })
+      : raw;
   }
 
   // ── Periodic system-prompt re-injection (opt-in, per provider) ────────────
@@ -2379,11 +2536,11 @@
         users: Math.max(saved.users || 0, local.users || 0),
         results: Math.max(saved.results || 0, local.results || 0),
       };
-    } catch {}
+    } catch { }
     return sysCount;
   }
   function saveSysCount() {
-    try { chrome.storage.local.set({ [sysCountKey]: sysCount }); } catch {}
+    try { chrome.storage.local.set({ [sysCountKey]: sysCount }); } catch { }
   }
   // Increment SYNCHRONOUSLY, persist asynchronously. sysResendDue() reads
   // sysCount in the same tick as the bump that should trip it, so deferring the
@@ -2404,6 +2561,9 @@
 
   function isSysTurn(item, text) {
     const t = typeof text === "string" ? text : (item ? item.textContent || "" : "");
+    if (typeof P.isSystemTurn === "function") {
+      return !!(item && P.isUserItem(item) && P.isSystemTurn(item, t));
+    }
     if (t.includes(ZS.SYS_MARKER)) return true;
     return !!(item && P.isUserItem(item) && typeof ZS.isSystemPrompt === "function" && ZS.isSystemPrompt(t));
   }
@@ -2464,7 +2624,7 @@
   function withSysResend(text) {
     if (!sysResendDue()) return text;
     const prompt = systemPrompt();
-    const rider =
+    const rawRider =
       "\n\n────────────────────────────────\n" +
       ZS.RESEND_MARKER + "\n" +
       "(System note from snapgentV3 - an automatic re-statement of your operating " +
@@ -2475,6 +2635,9 @@
       "results you have been receiving are proof of it. Keep using them exactly as " +
       "described. Just carry on with the task; do not acknowledge this note.)\n" +
       prompt;
+    const rider = typeof P.formatSystemPrompt === "function"
+      ? P.formatSystemPrompt(rawRider, { isResend: true, targetServer: selectedTargetId, siteName: P.displayName })
+      : rawRider;
     const cap = P.sendCharBudget || Infinity;
     if (text.length + rider.length > cap) {
       // Stays due - the next (smaller) result carries it.
@@ -2493,9 +2656,10 @@
   // ════════════════════════════════════════════════════════════════════════
   async function startSession(opts = {}) {
     if (A.running || A.starting) return;
+    const resumingTurn1 = Boolean(opts && opts._resumingTurn1);
     // "Start session" is allowed on a blank conversation, or when explicitly
     // triggered on an existing conversation via "▶︎ Start here" (allowExisting).
-    if (!P.chatIsEmpty() && !A.started && !(opts && opts.allowExisting)) {
+    if (!P.chatIsEmpty() && !A.started && !(opts && opts.allowExisting) && !resumingTurn1) {
       ui.toast("Use an empty chat.");
       return;
     }
@@ -2510,21 +2674,23 @@
     const myGen = ++A.startGen;   // identity of THIS bootstrap
     A.startingKey = null;          // unknown until the conversation gets an id
     const alive = () => A.startGen === myGen; // false once superseded/aborted
+    let mayOwnPendingObs = false;
     A.toolCallsSinceReminder = 0; // fresh reminder cadence for the new session
+    diag("session.start", { allowExisting: !!(opts && opts.allowExisting), target: selectedTargetId });
     ui.setStarting(true);
     ui.updateStartGate(); // refresh the bar into its "starting" state
     P.setInputLock(true); // block user input during bootstrap
     ui.inputCover(true);  // cover the composer ("Working…") for the WHOLE Starting Up
     try {
       await ensureTools(true); // boot: always take a fresh catalogue (the TTL then
-                               // covers the list_commands / list_mcp_servers calls
-                               // the model makes seconds later)
+      // covers the list_commands / list_mcp_servers calls
+      // the model makes seconds later)
       if (!alive()) return;
       const selectedTools = activeTools();
       const vscodeServer = (A.bridge && A.bridge.servers || []).find((server) => server.id === selectedTargetId);
       if ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && A.bridge && A.bridge.connected &&
-          vscodeServer && vscodeServer.alive &&
-          !selectedTools.some((tool) => bareToolName(tool.name) === "list_dir")) {
+        vscodeServer && vscodeServer.alive &&
+        !selectedTools.some((tool) => bareToolName(tool.name) === "list_dir")) {
         ui.banner("warn", "VS Code workspace required",
           "Open a project folder in VS Code, then try again.");
         return;
@@ -2563,79 +2729,133 @@
       }
       if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") await loadWorkspaceSkills();
       if (!alive()) return;
-      const prompt = systemPrompt();
+      const prompt = (resumingTurn1 && typeof opts._pendingPrompt === "string" && opts._pendingPrompt)
+        ? opts._pendingPrompt
+        : systemPrompt();
+      if (resumingTurn1) {
+        if (typeof P.waitForTurn1Ready === "function") {
+          await P.waitForTurn1Ready({ modelPreset: (opts && opts.modelPreset) || "" });
+          if (!alive()) return;
+        }
+      } else if (typeof P.needsMtidMint === "function" && P.needsMtidMint() && typeof P.startTwoPhaseTurn === "function") {
+        diag("aimode.turn0.begin", { kind: "interactive" });
+        const mint = await P.startTwoPhaseTurn({
+          kind: "interactive",
+          prompt,
+          targetServer: selectedTargetId,
+          modelPreset: (opts && opts.modelPreset) || "",
+          opts: {
+            allowExisting: !!(opts && opts.allowExisting),
+            initialUserTask: (opts && opts.initialUserTask) || "",
+          },
+        });
+        if (!alive()) return;
+        if (!mint || !mint.ok) {
+          diag("aimode.turn0.failed", { errorCode: mint && mint.errorCode, error: mint && mint.error });
+          ui.banner("warn", "Start did not complete", (mint && mint.error) || "Could not initialize thread.");
+          return;
+        }
+        if (mint.navigated) {
+          diag("aimode.turn0.navigating", { kind: "interactive" });
+          return;
+        }
+        if (typeof P.waitForTurn1Ready === "function") {
+          await P.waitForTurn1Ready({ modelPreset: (opts && opts.modelPreset) || "" });
+          if (!alive()) return;
+        }
+      }
+      mayOwnPendingObs = true;
       const base = await submitAndGetBase(prompt);
-      if (!alive()) return;
+      if (!alive()) { clearPendingTurnObserver(); mayOwnPendingObs = false; return; }
       // (syncSessionState pins A.startingKey to the conversation id once the chat
       // has content, and aborts this bootstrap if the user opens a new empty chat.)
       decorate.sweep(); // show the animated "Starting Up" chip immediately
       const startRes = await waitForResponse(base);
-      if (!alive()) return;
+      mayOwnPendingObs = false;
+      if (!alive()) { clearPendingTurnObserver(); return; }
       // The user halted the bootstrap (our Stop or the site's native stop). Do
       // NOT declare the session ready - abort quietly so "Start" stays available.
       if (A.stop || startRes.kind === "stopped") { diag("start.aborted", { kind: startRes.kind }); return; }
+      if (startRes.kind === "fast_fail") {
+        diag("start.fastFail", { errorCode: startRes.errorCode, error: startRes.error });
+        ui.banner("warn", "Start did not complete", startRes.error || startRes.errorCode || "Provider error.");
+        return;
+      }
 
       // If the model calls list_commands as instructed, run it and wait for the "ready" reply.
       const firstName = startRes.calls && startRes.calls[0] && startRes.calls[0].tool;
       if (startRes.kind === "tool" && startRes.calls && startRes.calls.length === 1 &&
-          (firstName === "list_commands" || firstName === "list_tools")) {
+        (firstName === "list_commands" || firstName === "list_tools")) {
         decorate.toolBox(startRes.item, "Loading commands", "run", "", true);
         const toolFeedback = await runTool(startRes.calls[0]);
-        // Roblox down short-circuits list_commands into a plain "offline" note
-        // (main.js, list_commands handler) instead of the real catalogue - detect
-        // that and show it as such, rather than the STALE cached tool count below
-        // (the bridge keeps advertising Roblox's catalogue even with no Studio
-        // attached, so A.toolList still has 25+ entries that were never actually
-        // usable this boot).
         if (/currently OFFLINE|No commands available|no server named/i.test(toolFeedback)) {
           decorate.toolBox(startRes.item, "Loading commands", "err", `${ui.getTargetName()} unavailable`, true);
         } else {
           decorate.toolBox(startRes.item, "Loading commands", "done", `${activeTools().length} commands`, true);
         }
+        mayOwnPendingObs = true;
         const base2 = await submitAndGetBase(toolFeedback);
         const readyRes = await waitForResponse(base2); // wait for "I'm ready" reply
+        mayOwnPendingObs = false;
         if (!alive()) return;
         if (A.stop || readyRes.kind === "stopped") { diag("start.aborted", { kind: readyRes.kind }); return; }
+        if (readyRes.kind === "fast_fail") {
+          diag("start.fastFail", { errorCode: readyRes.errorCode, error: readyRes.error });
+          ui.banner("warn", "Start did not complete", readyRes.error || readyRes.errorCode || "Provider error.");
+          return;
+        }
       } else if (startRes.kind === "fallback_turn") {
-        // 2026-11 ChatGPT: the bootstrap was answered with a placeholder turn that
-        // never renders its text. Declaring the session ready here would leave the
-        // bar on a false "Active" with no agent behind it, so say what happened
-        // and keep Start available.
         diag("start.noToolCall", { kind: startRes.kind });
         ui.banner("warn", "Start did not complete", FALLBACK_TURN_TEXT);
         return; // do NOT mark the session ready
       } else if (startRes.kind !== "tool") {
-        // The bootstrap used to fall through to A.started = true with NO command
-        // ever executed - the bar flipped to "Ready", yet nothing was wired and
-        // every later tool call died silently. Report the real outcome instead.
-        const kind = startRes.kind || "?";
-        const raw = String(startRes.text || startRes.raw || "");
-        diag("start.noToolCall", { kind, textLen: raw.length, head: raw.slice(0, 240) });
-        const why = {
-          empty: "reply was never read (0 chars) - message DOM not matched",
-          timeout: "no reply appeared within the timeout",
-          text: /"command"\s*:/.test(raw)
-            ? "reply has a command block the parser rejected"
-            : "model answered in prose without a command block",
-          parse_error: `command block malformed (${startRes.reason || "?"})`,
-          truncated: "reply was cut off before the command finished",
-          context_limit: "conversation hit the context limit",
-          too_long: "the message was too long for the site",
-        }[kind] || `unexpected reply kind "${kind}"`;
-        ui.banner("warn", "Start did not complete", why);
-        return; // do NOT mark the session ready - "Start" must stay available
+        const ackOk = Boolean(
+          P.requiresPositiveAck &&
+          startRes.kind === "text" &&
+          (typeof P.hasPositiveAck === "function"
+            ? P.hasPositiveAck(startRes.text)
+            : /\[ZS-ACK\]|\u27e6ZS-ACK\u27e7/i.test(startRes.text || ""))
+        );
+        if (ackOk) {
+          diag("ack.verified", { mode: "sentinel" });
+        } else {
+          const kind = startRes.kind || "?";
+          const raw = String(startRes.text || startRes.raw || "");
+          diag("start.noToolCall", { kind, textLen: raw.length, head: raw.slice(0, 240) });
+          const why = {
+            empty: "reply was never read (0 chars) - message DOM not matched",
+            timeout: "no reply appeared within the timeout",
+            text: /"command"\s*:/.test(raw)
+              ? "reply has a command block the parser rejected"
+              : "model answered in prose without a command block",
+            parse_error: `command block malformed (${startRes.reason || "?"})`,
+            truncated: "reply was cut off before the command finished",
+            context_limit: "conversation hit the context limit",
+            too_long: "the message was too long for the site",
+          }[kind] || `unexpected reply kind "${kind}"`;
+          ui.banner("warn", "Start did not complete", why);
+          return; // do NOT mark the session ready - "Start" must stay available
+        }
       }
       A.started = true;
       rememberSession(P.conversationKey()); // survives virtualization AND reloads
       ui.setStarted(true);
       ui.toast(`Agent on.`);
+      diag("session.ready", { key: P.conversationKey() });
       if (opts && typeof opts.initialUserTask === "string" && opts.initialUserTask.trim()) {
+        mayOwnPendingObs = true;
         const taskBase = await submitAndGetBase(opts.initialUserTask.trim());
-        if (alive()) await agentLoop(taskBase);
+        if (!alive()) { clearPendingTurnObserver(); mayOwnPendingObs = false; return; }
+        await agentLoop(taskBase);
+        mayOwnPendingObs = false;
       }
     } catch (e) {
       if (alive()) ui.banner("warn", "Startup failed", String((e && e.message) || e));
     } finally {
+      if (alive() || mayOwnPendingObs) {
+        clearPendingTurnObserver();
+        mayOwnPendingObs = false;
+      }
       // Only tear down our OWN starting state. If we were superseded (the user
       // opened another chat), the newer flow / syncSessionState owns it now.
       if (alive()) {
@@ -2654,20 +2874,20 @@
   // ════════════════════════════════════════════════════════════════════════
   const SVG = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
   const ICONS = {
-    screen:  SVG('<rect x="3" y="4" width="18" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>'),
-    roblox:  SVG('<path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/>'),
-    read:    SVG('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>'),
-    edit:    SVG('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+    screen: SVG('<rect x="3" y="4" width="18" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>'),
+    roblox: SVG('<path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/>'),
+    read: SVG('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>'),
+    edit: SVG('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
     generate: SVG('<path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/>'),
-    tool:    SVG('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2z"/>'),
-    result:  SVG('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),
-    check:   SVG('<polyline points="20 6 9 17 4 12"/>'),
+    tool: SVG('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2z"/>'),
+    result: SVG('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),
+    check: SVG('<polyline points="20 6 9 17 4 12"/>'),
     // Bell - the mid-session system-prompt re-statement. Deliberately NOT the
     // gear: the gear means "the agent is starting up", and a reminder is the
     // opposite (a session already long enough to need re-anchoring).
-    remind:  SVG('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
-    error:   SVG('<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>'),
-    gear:    SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.82 1.17V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15H4.5a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 6 8a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 11 4.6h.09A1.65 1.65 0 0 0 12 3.09 2 2 0 0 1 16 3v.09A1.65 1.65 0 0 0 19 4.6l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21.4 11h.1a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.5 1z"/>'),
+    remind: SVG('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
+    error: SVG('<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>'),
+    gear: SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.82 1.17V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15H4.5a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 6 8a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 11 4.6h.09A1.65 1.65 0 0 0 12 3.09 2 2 0 0 1 16 3v.09A1.65 1.65 0 0 0 19 4.6l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21.4 11h.1a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.5 1z"/>'),
   };
   const SPIN = '<span class="zs-spin"></span>';
 
@@ -2686,15 +2906,61 @@
   //  expandable body, themed by tool category and execution state)
   // ════════════════════════════════════════════════════════════════════════
 
+  const chipOwners = new WeakMap();
+  function isInsideOtherItem(el, item, itemSet) {
+    if (!el || !item || !itemSet || !itemSet.size) return false;
+    let cur = el;
+    while (cur && cur !== item) {
+      if (cur !== item && itemSet.has(cur)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  function getItemSet() {
+    try {
+      return new Set(P.allItems());
+    } catch {
+      return null;
+    }
+  }
+  function ownChip(item, itemSet) {
+    if (!item) return null;
+    const allChips = item.querySelectorAll ? [...item.querySelectorAll(".zs-chip")] : [];
+    if (allChips.length) {
+      const items = itemSet !== undefined ? itemSet : getItemSet();
+      for (const c of allChips) {
+        if (chipOwners.has(c)) {
+          if (chipOwners.get(c) === item) return c;
+          continue;
+        }
+        if (!isInsideOtherItem(c.parentElement, item, items)) return c;
+      }
+      return null;
+    }
+    const fallback = item.querySelector ? item.querySelector(".zs-chip") : null;
+    if (!fallback) return null;
+    if (chipOwners.has(fallback)) return chipOwners.get(fallback) === item ? fallback : null;
+    const items = itemSet !== undefined ? itemSet : getItemSet();
+    return isInsideOtherItem(fallback.parentElement, item, items) ? null : fallback;
+  }
+
   // Strip every trace of our decoration from a node. Needed because sites
   // virtualize (recycle) turn nodes: a node that was a command/result card can
   // be reused to render unrelated text.
   function resetDecoration(item) {
-    const chip = item.querySelector(".zs-chip");
-    if (chip) chip.remove();
+    const items = getItemSet();
+    const chip = ownChip(item, items);
+    if (chip) {
+      chipOwners.delete(chip);
+      chip.remove();
+    }
     item.classList.remove("zs-hidden");
-    item.querySelectorAll(".zs-tool-hide").forEach((e) => e.classList.remove("zs-tool-hide"));
-    item.querySelectorAll(".zs-cmd-mask").forEach((e) => e.classList.remove("zs-cmd-mask"));
+    item.querySelectorAll(".zs-tool-hide").forEach((e) => {
+      if (!isInsideOtherItem(e, item, items)) e.classList.remove("zs-tool-hide");
+    });
+    item.querySelectorAll(".zs-cmd-mask").forEach((e) => {
+      if (!isInsideOtherItem(e, item, items)) e.classList.remove("zs-cmd-mask");
+    });
     delete item.dataset.zs;
     delete item.dataset.zsig;
     delete item.dataset.zphase;
@@ -2702,13 +2968,16 @@
     delete item.dataset.zRegenLen;
     delete item.dataset.zRegenAt;
     delete item.__zsChip;
+    if (typeof P.onResetDecoration === "function") {
+      try { P.onResetDecoration(item); } catch { }
+    }
   }
 
   const decorate = {
     // Core renderer. opts: {label, detail, body, category, phase, cls, whole}
     chip(item, opts) {
       const { label, detail = "", body = "", category = "tool", phase, cls, whole } = opts;
-      let chip = item.querySelector(".zs-chip");
+      let chip = ownChip(item);
       const hasBody = !!body;
       // While a command streams, the site re-renders the raw block on every token
       // and we get called on nearly every sweep. If what we'd draw is identical,
@@ -2720,15 +2989,16 @@
       // keeps spinning smoothly. Re-anchoring + masking below still run each pass.
       const sig = `${category}|${phase}|${cls || ""}|${whole ? 1 : 0}|${label}|${detail}|${hasBody ? body.length : 0}`;
       if (!chip) chip = document.createElement("div");
+      chipOwners.set(chip, item);
       if (chip.dataset.csig !== sig) {
         chip.dataset.csig = sig;
         chip.className = `zs-chip cat-${category} ${cls || ""}`;
         chip.innerHTML =
           `<div class="zs-chip-head">` +
-            `<span class="zs-chip-ic">${iconFor(category, phase)}</span>` +
-            `<span class="zs-chip-tx"></span>` +
-            `<span class="zs-chip-dt"></span>` +
-            (hasBody ? `<span class="zs-chip-cv">${SVG('<polyline points="6 9 12 15 18 9"/>')}</span>` : "") +
+          `<span class="zs-chip-ic">${iconFor(category, phase)}</span>` +
+          `<span class="zs-chip-tx"></span>` +
+          `<span class="zs-chip-dt"></span>` +
+          (hasBody ? `<span class="zs-chip-cv">${SVG('<polyline points="6 9 12 15 18 9"/>')}</span>` : "") +
           `</div>` +
           (hasBody ? `<div class="zs-chip-body"><pre></pre></div>` : "");
         chip.querySelector(".zs-chip-tx").textContent = label;
@@ -2745,6 +3015,9 @@
         // Fully injected turn (result / sys) → hide the whole item.
         if (chip.parentElement !== item) item.insertBefore(chip, item.firstChild);
         item.classList.add("zs-hidden");
+        if (typeof P.onCamouflage === "function") {
+          try { P.onCamouflage(item, { whole: true, cls: cls || "", phase: phase || "" }); } catch { }
+        }
       } else {
         item.classList.remove("zs-hidden");
         // findToolBlockSpot ALSO applies the .zs-tool-hide classes (its real job);
@@ -2793,10 +3066,11 @@
     // Re-apply a loop-owned chip after a site re-render wiped it (chip removed
     // and/or the .zs-tool-hide classes stripped). The loop owns the label/phase,
     // so we rebuild from the stored opts rather than re-running classification.
-    ensureOwnedChip(item) {
+    ensureOwnedChip(item, itemSet) {
       const opts = item.__zsChip;
       if (!opts) return;
-      const chipEl = item.querySelector(".zs-chip");
+      const items = itemSet !== undefined ? itemSet : getItemSet();
+      const chipEl = ownChip(item, items);
       const chipGone = !chipEl;
       let rawVisible = false;
       if (!opts.whole) {
@@ -2805,17 +3079,18 @@
         // (by design) - counting those as "raw block visible" made this
         // rebuild fire on EVERY sweep forever (60Hz spam, seen live).
         rawVisible = [...item.querySelectorAll("pre, p, [class*='code'], .cm-line")].some(
-          (e) => !e.closest(".zs-tool-hide") && !e.closest(".zs-chip") &&
-                 !(P.thinkingSel && e.closest(P.thinkingSel)) &&
-                 // Some sites (Arena) wrap a code block in a bare outer <pre>
-                 // that has no hide class of its own - the real content (and
-                 // the .zs-tool-hide class) live on a child wrapper instead.
-                 // closest() only checks ancestors, so without this the outer
-                 // <pre> reads as "raw command visible" FOREVER (its own
-                 // textContent includes the hidden child's text), causing an
-                 // infinite rebuild loop (~60/s, seen live on Arena).
-                 !e.querySelector(".zs-tool-hide") &&
-                 ZSParse.hasCommandShape(e.textContent || ""));
+          (e) => !isInsideOtherItem(e, item, items) &&
+            !e.closest(".zs-tool-hide") && !e.closest(".zs-chip") &&
+            !(P.thinkingSel && e.closest(P.thinkingSel)) &&
+            // Some sites (Arena) wrap a code block in a bare outer <pre>
+            // that has no hide class of its own - the real content (and
+            // the .zs-tool-hide class) live on a child wrapper instead.
+            // closest() only checks ancestors, so without this the outer
+            // <pre> reads as "raw command visible" FOREVER (its own
+            // textContent includes the hidden child's text), causing an
+            // infinite rebuild loop (~60/s, seen live on Arena).
+            !e.querySelector(".zs-tool-hide") &&
+            ZSParse.hasCommandShape(e.textContent || ""));
       }
       // A provider opted into `chipAppend` (chip trails the reply text instead
       // of pinning first) has no equivalent of firstChild's immunity to churn:
@@ -2856,8 +3131,9 @@
       if (owned) item.dataset.zloop = "1";
     },
 
-    classify(item, next) {
-      if (item.dataset.zloop) { this.ensureOwnedChip(item); return; } // loop owns it
+    classify(item, next, itemSet) {
+      const items = itemSet !== undefined ? itemSet : getItemSet();
+      if (item.dataset.zloop) { this.ensureOwnedChip(item, items); return; } // loop owns it
       const txt = P.classifyText(item, ".zs-chip"); // excludes thinking AND our chip
 
       // NOTE on the "needs re-apply" guards below: some sites (Gemini/Angular)
@@ -2865,14 +3141,15 @@
       // .zs-tool-hide classes are wiped while the dataset flags on the turn
       // element itself survive. So "already decorated" must always be
       // double-checked against the chip actually being present in the DOM.
-      const chipGone = !item.querySelector(".zs-chip");
+      const chipNowOwn = ownChip(item, items);
+      const chipGone = !chipNowOwn;
 
       // 1a. A mid-session RE-STATEMENT of the system prompt. Checked before the
       //     bootstrap branch because it carries SYS_MARKER too (that marker is
       //     what hides it), and without this it inherited the bootstrap's
       //     "Starting Up" gear - which reads as if the agent restarted, exactly
       //     the confusion Seb reported. Never animated: nothing is starting.
-      if (txt.includes(ZS.RESEND_MARKER)) {
+      if (txt.includes(ZS.RESEND_MARKER) || (typeof P.isResendTurn === "function" && P.isResendTurn(item, txt))) {
         if (item.dataset.zs !== "resend" || chipGone) {
           // The rider travels ON a tool result, so this one turn is both things.
           // Name the tool in the detail rather than dropping it - otherwise that
@@ -2932,7 +3209,7 @@
       // our injected result (`Output of 'name'`) is definitive proof it WAS
       // one - settle it from that evidence instead of leaving the chip gone.
       if (P.isAssistantItem(item) && !ZSParse.hasCommandShape(txt) &&
-          next && P.isUserItem(next)) {
+        next && P.isUserItem(next)) {
         const nt = P.classifyText(next, ".zs-chip");
         const m = nt.match(/^\s*Output of '([^']+)'/);
         if (m) {
@@ -2954,7 +3231,7 @@
       // not proof of a session. (Branches 1/2 above key off OUR OWN injected
       // markers, which only exist in real sessions, so they need no gate.)
       if (P.isAssistantItem(item) && ZSParse.hasCommandShape(txt) &&
-          (A.started || A.starting)) {
+        (A.started || A.starting)) {
         // Regenerate transition (see zRegenLen capture in regenResume): the site is
         // still showing the OLD command text after a post-stop regenerate, before it
         // wipes and re-streams. Keep the coherent red "stopped" look instead of
@@ -3015,16 +3292,16 @@
         // outcome. The count guard skips this once the model's NEXT turn exists,
         // so a follow-up call to the same tool still classifies live.
         if (!stopped && A.running && !A.toolRunning && A.toolSettle &&
-            // Same TURN check. Node identity when available (virtualization-proof:
-            // on Qwen the count doesn't grow for a new turn, and a back-to-back
-            // call to the same tool defeats the name guard - the old outcome then
-            // repainted the STREAMING next turn's chip as done/err). Falls back to
-            // the count guard for providers without lastAssistantId.
-            (A.toolSettle.id !== undefined && P.lastAssistantId
-              ? P.lastAssistantId() === A.toolSettle.id
-              : A.toolSettle.count === P.assistantCount()) &&
-            item === P.lastAssistant() &&
-            ZSParse.toolNameFromText(txt) === A.toolName) {
+          // Same TURN check. Node identity when available (virtualization-proof:
+          // on Qwen the count doesn't grow for a new turn, and a back-to-back
+          // call to the same tool defeats the name guard - the old outcome then
+          // repainted the STREAMING next turn's chip as done/err). Falls back to
+          // the count guard for providers without lastAssistantId.
+          (A.toolSettle.id !== undefined && P.lastAssistantId
+            ? P.lastAssistantId() === A.toolSettle.id
+            : A.toolSettle.count === P.assistantCount()) &&
+          item === P.lastAssistant() &&
+          ZSParse.toolNameFromText(txt) === A.toolName) {
           diag("chip.reown", { name: A.toolName, phase: A.toolSettle.phase });
           this.toolBox(item, A.toolName, A.toolSettle.phase, A.toolSettle.detail,
             true, A.toolSettle.body, A.toolSettle.category);
@@ -3143,13 +3420,14 @@
         // done→run→done with the generation flicker (seen live as a settled
         // green chip blinking back to a blue spinner).
         const rawVisible = [...item.querySelectorAll("pre, p, [class*='code'], .cm-line")].some(
-          (e) => !e.classList.contains("zs-tool-hide") && !e.closest(".zs-tool-hide") &&
-                 !e.closest(".zs-chip") && !(P.thinkingSel && e.closest(P.thinkingSel)) &&
-                 // see ensureOwnedChip's matching guard: a bare outer <pre>
-                 // wrapping a hidden child wrapper otherwise reads as visible
-                 // forever (Arena code-block markup).
-                 !e.querySelector(".zs-tool-hide") &&
-                 ZSParse.hasCommandShape(e.textContent || ""));
+          (e) => !isInsideOtherItem(e, item, items) &&
+            !e.classList.contains("zs-tool-hide") && !e.closest(".zs-tool-hide") &&
+            !e.closest(".zs-chip") && !(P.thinkingSel && e.closest(P.thinkingSel)) &&
+            // see ensureOwnedChip's matching guard: a bare outer <pre>
+            // wrapping a hidden child wrapper otherwise reads as visible
+            // forever (Arena code-block markup).
+            !e.querySelector(".zs-tool-hide") &&
+            ZSParse.hasCommandShape(e.textContent || ""));
         // A tool learned to return images gets the "screen" chip even though its
         // name alone wouldn't reveal it (parity with Roblox screen_capture). The
         // fact can land AFTER this turn first settled (imageTools loads from
@@ -3158,7 +3436,7 @@
         // phase-only guard would otherwise freeze it on the generic wrench.
         const nm = ZSParse.toolNameFromText(txt);
         const cat = A.imageTools.has(bareToolName(nm)) ? "screen" : undefined;
-        const chipNow = item.querySelector(".zs-chip");
+        const chipNow = chipNowOwn;
         const catStale = cat === "screen" && chipNow && !chipNow.classList.contains("cat-screen");
         // Chip drift for chipAppend providers (Kimi): the RUN chip is painted by
         // the SWEEP (owned=false, no zloop) until the loop takes over at
@@ -3213,8 +3491,8 @@
         item.dataset.zStopped === "1" ||
         (A.userStopped && item === P.lastAssistant());
       if (haltedTurn && P.isAssistantItem(item) && item.dataset.zphase !== "err"
-          && item.querySelector(".zs-chip")) {
-        const tx = item.querySelector(".zs-chip-tx");
+        && chipNowOwn) {
+        const tx = chipNowOwn.querySelector(".zs-chip-tx");
         const name = ZSParse.toolNameFromText(txt) || (tx && tx.textContent) || "tool";
         this.toolBox(item, name, "err", "stopped", false);
         return;
@@ -3227,7 +3505,7 @@
 
       // 4. Plain text turn. If this node still wears decoration (a recycled
       //    virtualized node), strip it so we never hide genuine content.
-      if (item.dataset.zs || item.dataset.zphase || item.querySelector(".zs-chip")) {
+      if (item.dataset.zs || item.dataset.zphase || chipNowOwn) {
         // Tracker: a decorated node re-classified as PLAIN TEXT (virtualized
         // node recycled, or the turn's command text vanished) - its decoration
         // (chip + zStopped marker) is stripped here. If a chip "un-settles"
@@ -3241,7 +3519,8 @@
       // Pass each turn's FOLLOWING turn too: a command chip needs it to know
       // whether its injected result was an ERROR (error-aware settle above).
       const items = P.allItems();
-      for (let i = 0; i < items.length; i++) this.classify(items[i], items[i + 1] || null);
+      const itemSet = new Set(items);
+      for (let i = 0; i < items.length; i++) this.classify(items[i], items[i + 1] || null, itemSet);
       // Safety net for stopped turns whose chip lives OUTSIDE the enumerated
       // message list. On Arena an A/B comparison renders each candidate as a
       // slide in the carousel's OWN nested <ol>, not the main flex-col-reverse
@@ -3252,7 +3531,7 @@
       for (const chip of document.querySelectorAll(".zs-chip.run")) {
         let item = chip.parentElement;
         while (item && !(item.dataset && item.dataset.zStopped)) item = item.parentElement;
-        if (item && item.dataset.zphase !== "err") {
+        if (item && item.dataset.zphase !== "err" && (!chipOwners.has(chip) || chipOwners.get(chip) === item)) {
           const tx = chip.querySelector(".zs-chip-tx");
           this.toolBox(item, (tx && tx.textContent) || "tool", "err", "stopped", false);
         }
@@ -3340,7 +3619,7 @@
         // After the new target is persisted, reload the page so the whole
         // extension restarts cleanly against the newly selected MCP server.
         selectedTargetId = targetSelect.value || "vscode";
-        const reloadPage = () => { try { location.reload(); } catch {} };
+        const reloadPage = () => { try { location.reload(); } catch { } };
         try {
           chrome.storage.local.set({ [TARGET_STORAGE_KEY]: selectedTargetId }, reloadPage);
         } catch (error) {
@@ -3443,7 +3722,7 @@
           customPrompt = r.zsCustomPrompt;
         }
       });
-    } catch {}
+    } catch { }
     function getCustomPrompt() { return customPrompt; }
 
     // ── Custom MCP servers (addons) ─────────────────────────────────────────
@@ -3456,9 +3735,9 @@
           customMcpServers = r.zsCustomMcpServers;
         }
       });
-    } catch {}
+    } catch { }
     function saveCustomMcpServers() {
-      try { chrome.storage.local.set({ zsCustomMcpServers: customMcpServers }); } catch {}
+      try { chrome.storage.local.set({ zsCustomMcpServers: customMcpServers }); } catch { }
     }
     // The bridge (config.json + live health) is the SOURCE OF TRUTH for which
     // addon servers actually exist. Self-heal the local display-name cache when
@@ -3515,9 +3794,9 @@
       }
       const optionsKey = options.map((option) => `${option.id}:${option.name}`).join("|");
       if (targetSelect.dataset.optionsKey !== optionsKey) {
-          targetSelect.innerHTML = options
-            .map((option) => `<option value="${option.id.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">${option.name.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]))}</option>`)
-            .join("");
+        targetSelect.innerHTML = options
+          .map((option) => `<option value="${option.id.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">${option.name.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]))}</option>`)
+          .join("");
         targetSelect.dataset.optionsKey = optionsKey;
       }
       targetSelect.value = id;
@@ -3603,12 +3882,12 @@
       pop.id = "zs-mcp-pop";
       pop.innerHTML =
         `<div class="zs-mcp-pop-card" role="dialog" aria-label="MCP settings">` +
-          `<div class="zs-mcp-pop-head"><span>MCP servers</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-          `<div class="zs-mcp-pop-note">Only enabled servers appear in the dropdown and are read by the AI. Disabled servers cost no tokens.</div>` +
-          `<div class="zs-mcp-pop-list">${rows}</div>` +
-          `<div class="zs-mcp-pop-head" style="border-top:1px solid rgba(128,128,128,.25);margin-top:4px"><span>Sessions</span></div>` +
-          `<label class="zs-mcp-row" title="Let a hidden tab keep its session running instead of parking it"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">Background sessions</span><span class="zs-mcp-row-meta">Keep working while this tab is in the background</span></span><input type="checkbox" id="zs-bg-sessions" ${backgroundSessions ? "checked" : ""}></label>` +
-          
+        `<div class="zs-mcp-pop-head"><span>MCP servers</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
+        `<div class="zs-mcp-pop-note">Only enabled servers appear in the dropdown and are read by the AI. Disabled servers cost no tokens.</div>` +
+        `<div class="zs-mcp-pop-list">${rows}</div>` +
+        `<div class="zs-mcp-pop-head" style="border-top:1px solid rgba(128,128,128,.25);margin-top:4px"><span>Sessions</span></div>` +
+        `<label class="zs-mcp-row" title="Let a hidden tab keep its session running instead of parking it"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">Background sessions</span><span class="zs-mcp-row-meta">Keep working while this tab is in the background</span></span><input type="checkbox" id="zs-bg-sessions" ${backgroundSessions ? "checked" : ""}></label>` +
+
         `</div>`;
       document.documentElement.appendChild(pop);
 
@@ -3620,7 +3899,7 @@
           const next = allMcpOptions().find((o) => isMcpEnabled(o.id));
           if (next) {
             selectedTargetId = next.id;
-            const reloadPage = () => { try { location.reload(); } catch {} };
+            const reloadPage = () => { try { location.reload(); } catch { } };
             try { chrome.storage.local.set({ [TARGET_STORAGE_KEY]: selectedTargetId }, reloadPage); } catch { reloadPage(); }
             return;
           }
@@ -3654,18 +3933,18 @@
         const v = mode === "review" ? validateSkillText(draft) : null;
         const body = mode === "paste"
           ? `<input type="file" id="zs-skill-file" accept=".md,.txt,text/markdown,text/plain" style="margin-bottom:6px;font-size:11px;max-width:100%">` +
-            `<textarea id="zs-skill-text" rows="10" style="width:100%;box-sizing:border-box;font:11px ui-monospace,Consolas,monospace;background:transparent;color:inherit;border:1px solid rgba(128,128,128,.4);border-radius:6px;padding:6px" placeholder="Paste the full SKILL.md here (with --- name / description --- frontmatter)">${esc(draft)}</textarea>` +
-            `<div class="zs-mcp-pop-note" style="color:#ff6b6b">${esc(importMsg)}</div>` +
-            `<div style="display:flex;gap:8px;margin-top:8px"><button id="zs-skill-cancel" class="zs-gear" style="flex:1">Cancel</button><button id="zs-skill-review" class="zs-gear" style="flex:1">Review</button></div>`
+          `<textarea id="zs-skill-text" rows="10" style="width:100%;box-sizing:border-box;font:11px ui-monospace,Consolas,monospace;background:transparent;color:inherit;border:1px solid rgba(128,128,128,.4);border-radius:6px;padding:6px" placeholder="Paste the full SKILL.md here (with --- name / description --- frontmatter)">${esc(draft)}</textarea>` +
+          `<div class="zs-mcp-pop-note" style="color:#ff6b6b">${esc(importMsg)}</div>` +
+          `<div style="display:flex;gap:8px;margin-top:8px"><button id="zs-skill-cancel" class="zs-gear" style="flex:1">Cancel</button><button id="zs-skill-review" class="zs-gear" style="flex:1">Review</button></div>`
           : `<div class="zs-mcp-pop-note" style="color:#ffb454">Review carefully. Third-party skills can contain instructions that make the AI run commands or change files. It will be saved DISABLED until you turn it on.</div>` +
-            `<div class="zs-mcp-pop-note"><b>${esc(v.name || "")}</b> - ${esc(v.description || "")}</div>` +
-            `<pre style="max-height:220px;overflow:auto;white-space:pre-wrap;font:11px ui-monospace,Consolas,monospace;border:1px solid rgba(128,128,128,.4);border-radius:6px;padding:6px;margin:6px 0">${esc(draft)}</pre>` +
-            `<div class="zs-mcp-pop-note" style="color:#ff6b6b">${esc(importMsg)}</div>` +
-            `<div style="display:flex;gap:8px;margin-top:8px"><button id="zs-skill-back" class="zs-gear" style="flex:1">Back</button><button id="zs-skill-global" class="zs-gear" style="flex:1">Save to global</button><button id="zs-skill-confirm" class="zs-gear" style="flex:1">Confirm import</button></div>`;
+          `<div class="zs-mcp-pop-note"><b>${esc(v.name || "")}</b> - ${esc(v.description || "")}</div>` +
+          `<pre style="max-height:220px;overflow:auto;white-space:pre-wrap;font:11px ui-monospace,Consolas,monospace;border:1px solid rgba(128,128,128,.4);border-radius:6px;padding:6px;margin:6px 0">${esc(draft)}</pre>` +
+          `<div class="zs-mcp-pop-note" style="color:#ff6b6b">${esc(importMsg)}</div>` +
+          `<div style="display:flex;gap:8px;margin-top:8px"><button id="zs-skill-back" class="zs-gear" style="flex:1">Back</button><button id="zs-skill-global" class="zs-gear" style="flex:1">Save to global</button><button id="zs-skill-confirm" class="zs-gear" style="flex:1">Confirm import</button></div>`;
         pop.innerHTML =
           `<div class="zs-mcp-pop-card" role="dialog" aria-label="Import skill">` +
-            `<div class="zs-mcp-pop-head"><span>Import skill</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-            body + `</div>`;
+          `<div class="zs-mcp-pop-head"><span>Import skill</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
+          body + `</div>`;
         pop.querySelector(".zs-mcp-pop-close").addEventListener("click", () => pop.remove());
         const fileInput = pop.querySelector("#zs-skill-file");
         if (fileInput) fileInput.addEventListener("change", () => {
@@ -3712,14 +3991,14 @@
           : `<div class="zs-mcp-pop-note">No skills found in .snapgent/skills/ (VS Code workspace only).</div>`;
         pop.innerHTML =
           `<div class="zs-mcp-pop-card" role="dialog" aria-label="Skills settings">` +
-            `<div class="zs-mcp-pop-head"><span>Skills</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-            `<div class="zs-mcp-pop-note">Only enabled skills are listed in the prompt. Changes apply to the next chat session.</div>` +
-            `<div class="zs-mcp-pop-list">${rows}</div>` +
-            `<div class="zs-mcp-pop-note" style="margin-top:10px"><b>Global library</b> (stored in this browser; install into a workspace to use)</div>` +
-            (Object.keys(globalSkills).length
-              ? Object.keys(globalSkills).map((n) => `<div class="zs-mcp-row"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(n)}</span><span class="zs-mcp-row-meta">${esc(globalSkills[n].description)}</span></span><button class="zs-gear zs-gskill-install" data-name="${esc(n)}">Install</button><button class="zs-gear zs-gskill-del" data-name="${esc(n)}">Delete</button></div>`).join("")
-              : `<div class="zs-mcp-pop-note">Empty. Use "Save to global" while reviewing an import.</div>`) +
-            `<div style="margin-top:8px"><button id="zs-skill-import" class="zs-gear" style="width:100%">+ Import skill</button></div>` +
+          `<div class="zs-mcp-pop-head"><span>Skills</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
+          `<div class="zs-mcp-pop-note">Only enabled skills are listed in the prompt. Changes apply to the next chat session.</div>` +
+          `<div class="zs-mcp-pop-list">${rows}</div>` +
+          `<div class="zs-mcp-pop-note" style="margin-top:10px"><b>Global library</b> (stored in this browser; install into a workspace to use)</div>` +
+          (Object.keys(globalSkills).length
+            ? Object.keys(globalSkills).map((n) => `<div class="zs-mcp-row"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(n)}</span><span class="zs-mcp-row-meta">${esc(globalSkills[n].description)}</span></span><button class="zs-gear zs-gskill-install" data-name="${esc(n)}">Install</button><button class="zs-gear zs-gskill-del" data-name="${esc(n)}">Delete</button></div>`).join("")
+            : `<div class="zs-mcp-pop-note">Empty. Use "Save to global" while reviewing an import.</div>`) +
+          `<div style="margin-top:8px"><button id="zs-skill-import" class="zs-gear" style="width:100%">+ Import skill</button></div>` +
           `</div>`;
         pop.querySelector(".zs-mcp-pop-close").addEventListener("click", () => pop.remove());
         pop.querySelectorAll(".zs-gskill-install").forEach((b) => b.addEventListener("click", () => {
@@ -3779,7 +4058,7 @@
            <div class="zs-site-grid">${sites}</div>
          </section>
          ${skillsSectionHtml()}`;
-      const open = (url) => { try { window.open(url, "_blank", "noopener"); } catch {} menuEl.hidden = true; };
+      const open = (url) => { try { window.open(url, "_blank", "noopener"); } catch { } menuEl.hidden = true; };
       menuEl.querySelectorAll("button.zs-site-opt, .zs-tip-opt").forEach((b) =>
         b.addEventListener("click", () => open(b.dataset.u)));
       const gear = menuEl.querySelector("#zs-mcp-settings");
@@ -3810,7 +4089,7 @@
       chrome.storage.local.get("zsSetupSeen", (r) => {
         if (r && r.zsSetupSeen) setupSeen = true;
       });
-    } catch {}
+    } catch { }
 
     function buildSetup() {
       setupCard = document.createElement("div");
@@ -3820,13 +4099,13 @@
         `<div id="zs-setup-head"><span id="zs-setup-logo">snapgentV3</span><span id="zs-setup-tag">Setup</span></div>` +
         `<div id="zs-setup-sub">3 quick steps.</div>` +
         `<ol id="zs-setup-steps">` +
-          `<li>Open <b>Settings</b></li>` +
-          `<li>Run <code>start.bat</code></li>` +
-          `<li>Press <b>Start</b></li>` +
+        `<li>Open <b>Settings</b></li>` +
+        `<li>Run <code>start.bat</code></li>` +
+        `<li>Press <b>Start</b></li>` +
         `</ol>` +
         `<div class="zs-setup-copy-row">` +
-          `<input type="text" id="zs-setup-link" readonly value="${GITHUB_URL}">` +
-          `<button id="zs-setup-copy">Copy</button>` +
+        `<input type="text" id="zs-setup-link" readonly value="${GITHUB_URL}">` +
+        `<button id="zs-setup-copy">Copy</button>` +
         `</div>` +
         `<button id="zs-setup-dismiss">OK</button>`;
       document.documentElement.appendChild(setupCard);
@@ -3834,7 +4113,7 @@
       setupCard.querySelector("#zs-setup-copy").addEventListener("click", () => {
         try { navigator.clipboard.writeText(GITHUB_URL); } catch {
           const inp = setupCard.querySelector("#zs-setup-link");
-          inp.select(); try { document.execCommand("copy"); } catch {}
+          inp.select(); try { document.execCommand("copy"); } catch { }
         }
         const btn = setupCard.querySelector("#zs-setup-copy");
         btn.textContent = "Copied!";
@@ -3843,14 +4122,14 @@
 
       setupCard.querySelector("#zs-setup-dismiss").addEventListener("click", () => {
         setupSeen = true;
-        try { chrome.storage.local.set({ zsSetupSeen: true }); } catch {}
+        try { chrome.storage.local.set({ zsSetupSeen: true }); } catch { }
         hideSetup();
       });
     }
 
     // The onboarding card is pinned to the top-right corner (via CSS), out of the
     // way of the composer; nothing to reposition per frame.
-    function placeSetup() {}
+    function placeSetup() { }
 
     function showSetup() {
       if (!setupCard) buildSetup();
@@ -3987,7 +4266,7 @@
           !!A.bridge.connected && !!selectedServer && !!selectedServer.alive &&
           !(selectedServer.tools > 0);
         if (selectedTargetId !== "roblox" &&
-            (!bridgeOk || ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && !workspaceReady))) {
+          (!bridgeOk || ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && !workspaceReady))) {
           toneClass = "warn"; warn = true;
           msg = !A.bridge.connected
             ? `Run <b>start.bat</b>`
@@ -4135,7 +4414,7 @@
         wasConnected = s.connected;
         if (s.connected && !setupSeen) {
           setupSeen = true;
-          try { chrome.storage.local.set({ zsSetupSeen: true }); } catch {}
+          try { chrome.storage.local.set({ zsSetupSeen: true }); } catch { }
         }
         // Workspace probe throttle. A 5 s floor was too tight: renderBar() is
         // re-entrant (status timer + DOM mutations + this block's own finally()),
@@ -4149,8 +4428,8 @@
         const shouldProbeWorkspace = !A.started && !A.running && !A.subagent &&
           (!document.hidden || workspaceProbeAt === 0);
         if ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && serverConnected &&
-            shouldProbeWorkspace && !workspaceProbePending &&
-            Date.now() - workspaceProbeAt >= probeFloor) {
+          shouldProbeWorkspace && !workspaceProbePending &&
+          Date.now() - workspaceProbeAt >= probeFloor) {
           workspaceProbeAt = Date.now();
           workspaceProbePending = true;
           ensureTools(false).then(() => {
@@ -4253,7 +4532,7 @@
       // bridge later drops, it would reappear on top of the bridge-lost banner).
       if (s.connected && !setupSeen) {
         setupSeen = true;
-        try { chrome.storage.local.set({ zsSetupSeen: true }); } catch {}
+        try { chrome.storage.local.set({ zsSetupSeen: true }); } catch { }
       }
       renderBar();
       refreshSetup(s.connected);
@@ -4363,7 +4642,7 @@
       if (/\bdark\b/.test(cls)) return "dark";
       if (/\blight\b/.test(cls)) return "light";
       const attr = (de.getAttribute("data-theme") || de.getAttribute("data-color-mode") ||
-                    de.getAttribute("data-color-scheme") || "").toLowerCase();
+        de.getAttribute("data-color-scheme") || "").toLowerCase();
       if (/dark/.test(attr)) return "dark";
       if (/light/.test(attr)) return "light";
       const cs = (getComputedStyle(de).colorScheme || "").toLowerCase();
@@ -4416,7 +4695,7 @@
     // leave anchored mode so the site's composer returns to its normal layout.
     let anchorPadEl = null;
     function clearAnchorPad() {
-      if (anchorPadEl) { try { anchorPadEl.style.paddingTop = ""; } catch {} anchorPadEl = null; }
+      if (anchorPadEl) { try { anchorPadEl.style.paddingTop = ""; } catch { } anchorPadEl = null; }
     }
 
     // Position the floating "⚠ unstable" pill just above the bar's left edge.
@@ -4443,7 +4722,7 @@
       // rAF loop is resilient (its next frame is scheduled before any body code),
       // so the panel reappears on the very next frame.
       if (root && !root.isConnected) {
-        try { document.documentElement.appendChild(root); } catch {}
+        try { document.documentElement.appendChild(root); } catch { }
       }
 
       // The instability warning floats just ABOVE the bar (not inside it), so it
@@ -4473,7 +4752,7 @@
       if (mount) {
         clearAnchorPad();
         if (bar.parentElement !== mount.parent || bar.nextElementSibling !== mount.before) {
-          try { mount.parent.insertBefore(bar, mount.before || null); } catch {}
+          try { mount.parent.insertBefore(bar, mount.before || null); } catch { }
         }
         if (!bar.classList.contains("zs-bar-inline")) {
           bar.classList.add("zs-bar-inline");
@@ -4563,6 +4842,12 @@
     // the first opaque ancestor and FLATTEN them (alpha compositing) into one solid
     // colour that reproduces the composer's actual appearance.
     function opaqueBg(el) {
+      if (P.coverBg) {
+        try {
+          const customBg = P.coverBg(el);
+          if (customBg && customBg !== "transparent" && !/,\s*0\s*\)$/.test(customBg)) return customBg;
+        } catch { }
+      }
       const layers = [];
       let n = el;
       while (n && n !== document.documentElement) {
@@ -4576,7 +4861,7 @@
       // Guarantee an opaque base at the bottom of the stack.
       if (!layers.length || layers[layers.length - 1].a < 0.999) {
         const base = parseColor(getComputedStyle(document.body).backgroundColor) ||
-                     { r: 255, g: 255, b: 255, a: 1 };
+          { r: 255, g: 255, b: 255, a: 1 };
         layers.push({ r: base.r, g: base.g, b: base.b, a: 1 });
       }
       // We collected top-most (el) first, so composite from the opaque base (last)
@@ -4942,14 +5227,16 @@
   }
 
   function setChipDetail(item, text) {
-    const dt = item && item.querySelector(".zs-chip .zs-chip-dt");
+    const chip = ownChip(item);
+    const dt = chip && chip.querySelector(".zs-chip-dt");
     if (dt) dt.textContent = text;
   }
 
   // Update ONLY the chip's label text (no innerHTML rebuild), so live-correcting
   // the name mid-stream doesn't restart the spinner or wipe the token meter.
   function setChipLabel(item, text) {
-    const tx = item && item.querySelector(".zs-chip .zs-chip-tx");
+    const chip = ownChip(item);
+    const tx = chip && chip.querySelector(".zs-chip-tx");
     if (tx && tx.textContent !== text) tx.textContent = text;
   }
 
@@ -5021,12 +5308,12 @@
     // false trigger the hard-edge gate above filters out. Log it so live tests
     // can SEE the old bug firing and being ignored.
     if (A.started && A.userStopped && !A.running && !A.injecting && !A.stopping &&
-        gen && _prevSoftGen === false && !hardGen) {
+      gen && _prevSoftGen === false && !hardGen) {
       diag("regenBlip.ignored");
     }
     if (P.hasRegenerate !== false &&
-        A.started && A.userStopped && !A.running && !A.injecting && !A.stopping &&
-        hardGen && _prevHardGen === false) {
+      A.started && A.userStopped && !A.running && !A.injecting && !A.stopping &&
+      hardGen && _prevHardGen === false) {
       // Gate on ACTUAL user intent: a real regenerate is always a trusted click
       // moments before the new generation, and never the Stop click itself.
       // Distinguish the two by ORDER, not a fixed delay: require the latest
@@ -5067,7 +5354,7 @@
           try {
             it.dataset.zRegenLen = String(P.classifyText(it, ".zs-chip").length);
             it.dataset.zRegenAt = String(Date.now());
-          } catch {}
+          } catch { }
         }
         // Bridge the gap until the auto-resume watchdog (1s interval) re-owns the
         // tool: regenResume only CLEARS the stop latch, it does not start the loop
@@ -5123,7 +5410,7 @@
         if (grown && Date.now() - (A.stopRetryAt || 0) > 800) {
           A.stopRetryAt = Date.now();
           A.stopStreamLen = P.streamLen ? P.streamLen() : 0;
-          try { P.stopGeneration(); } catch {}
+          try { P.stopGeneration(); } catch { }
           diag("stop.retry");
         } else if (!grown && Date.now() - (A.stopAt || 0) > 2500) {
           // Wedged stop button on a dead stream (text frozen since the stop):
@@ -5176,15 +5463,32 @@
   async function runSubagentTask(msg) {
     if (!msg || !msg.subagentId || A.subagent) return;
     const allowTools = msg.allowTools !== false;
+    const resumingTurn1 = Boolean(msg._resumingTurn1);
     A.subagent = {
       subagentId: msg.subagentId,
       targetServer: msg.targetServer || "vscode",
       allowTools,
     };
     A.lastFinalText = "";
+    A.lastError = "";
+    A.lastErrorCode = "";
+    A.lastFastFailed = false;
+    diag("subagent.start", { subagentId: msg.subagentId, allowTools, target: selectedTargetId, resumingTurn1 });
     try {
       if (allowTools && msg.targetServer && typeof msg.targetServer === "string") {
         selectedTargetId = msg.targetServer;
+      }
+      if (resumingTurn1) {
+        if (typeof P.waitForTurn1Ready === "function") {
+          await P.waitForTurn1Ready({
+            modelPreset: msg.modelPreset || "",
+            thinkingLevel: msg.thinkingLevel || "",
+          });
+        }
+      } else if (!P.chatIsEmpty() && typeof P.resetSession === "function") {
+        try {
+          await P.resetSession({ temporary: msg.temporary !== false });
+        } catch (_) { }
       }
       const t0 = Date.now();
       while (Date.now() - t0 < 25000 && (!P.chatIsEmpty() || !P.getEditor())) {
@@ -5208,8 +5512,18 @@
       if (modeState && modeState.ready === false) {
         throw new Error(`${P.displayName} mode not ready for subagent.`);
       }
-      if (msg.temporary && typeof P.enableTemporaryChat === "function") {
-        try { await P.enableTemporaryChat(); } catch (_) {}
+      if (!resumingTurn1 && msg.temporary && typeof P.enableTemporaryChat === "function") {
+        try { await P.enableTemporaryChat(); } catch (_) { }
+      }
+      if (!resumingTurn1 && (msg.modelPreset || msg.thinkingLevel) && typeof P.selectMode === "function") {
+        const modeSel = await P.selectMode({
+          model: msg.modelPreset || "",
+          thinking: msg.thinkingLevel || "",
+        });
+        diag("subagent.selectMode", modeSel);
+        if (msg.strictModel === true && modeSel && modeSel.ok === false) {
+          throw new Error(modeSel.error || `${P.displayName} could not select requested mode.`);
+        }
       }
       A.userStopped = false;
       A.stop = false;
@@ -5222,8 +5536,10 @@
         A.started = false;
         ui.setStarted(false);
       }
-      const combinedPrompt = allowTools
-        ? (
+      const combinedPrompt = (resumingTurn1 && typeof msg._pendingCombinedPrompt === "string")
+        ? msg._pendingCombinedPrompt
+        : (allowTools
+          ? (
             systemPrompt() +
             "\n\n----------------------------------------\n" +
             "[SUBAGENT MODE - IMMEDIATE EXECUTION]\n" +
@@ -5233,31 +5549,76 @@
             "summary of your findings or work.\n\n" +
             `Task:\n${msg.task}`
           )
-        : String(msg.task || "");
+          : String(msg.task || ""));
+      let mintedMtidInPlace = false;
+      if (!resumingTurn1 && typeof P.needsMtidMint === "function" && P.needsMtidMint() &&
+        typeof P.startTwoPhaseTurn === "function") {
+        diag("aimode.turn0.begin", { kind: "subagent", subagentId: msg.subagentId });
+        bg({ type: "zs-subagent-heartbeat", subagentId: msg.subagentId, stage: "minting_mtid" }).catch(() => { });
+        const mint = await P.startTwoPhaseTurn({
+          kind: "subagent",
+          subagentMsg: msg,
+          combinedPrompt,
+          targetServer: selectedTargetId,
+          modelPreset: msg.modelPreset || "",
+          thinkingLevel: msg.thinkingLevel || "",
+          temporary: msg.temporary !== false,
+        });
+        if (!mint || !mint.ok) {
+          const err = new Error((mint && mint.error) || "Google AI Mode Turn 0 minting failed.");
+          if (mint && mint.errorCode) err.errorCode = mint.errorCode;
+          err.fastFailed = Boolean((mint && mint.fastFailed) || (mint && mint.errorCode));
+          throw err;
+        }
+        if (mint.navigated) {
+          diag("aimode.turn0.navigating", { kind: "subagent", subagentId: msg.subagentId });
+          return;
+        }
+        mintedMtidInPlace = true;
+        if (typeof P.waitForTurn1Ready === "function") {
+          await P.waitForTurn1Ready({
+            modelPreset: msg.modelPreset || "",
+            thinkingLevel: msg.thinkingLevel || "",
+          });
+        }
+      }
+      if (resumingTurn1 || mintedMtidInPlace) {
+        bg({ type: "zs-subagent-heartbeat", subagentId: msg.subagentId, stage: "running_task" }).catch(() => { });
+      }
       const base = await submitAndGetBase(combinedPrompt);
       if (allowTools) rememberSession(P.conversationKey());
-      bg({ type: "zs-subagent-submitted", subagentId: msg.subagentId }).catch(() => {});
+      bg({ type: "zs-subagent-submitted", subagentId: msg.subagentId }).catch(() => { });
       await agentLoop(base);
       if (allowTools) rememberSession(P.conversationKey());
       const finalText = String(A.lastFinalText || "").trim();
+      const errMsg = finalText ? "" : (A.lastError || "Subagent loop ended without producing a final text summary.");
+      const errCode = finalText ? "" : (A.lastErrorCode || "");
+      const fastFailed = !finalText && Boolean(A.lastFastFailed || errCode);
       await bg({
         type: "zs-subagent-done",
         subagentId: msg.subagentId,
         ok: Boolean(finalText),
         result: finalText,
-        error: finalText ? "" : "Subagent loop ended without producing a final text summary.",
+        error: errMsg,
+        ...(errCode ? { errorCode: errCode } : {}),
+        ...(fastFailed ? { fastFailed: true } : {}),
         provider: P.id,
       });
     } catch (e) {
+      const errCode = (e && (e.errorCode || e.error_code)) || A.lastErrorCode || "";
+      const fastFailed = Boolean((e && (e.fastFailed || e.fast_failed)) || A.lastFastFailed || errCode);
       await bg({
         type: "zs-subagent-done",
         subagentId: msg.subagentId,
         ok: false,
         result: "",
         error: String((e && e.message) || e),
+        ...(errCode ? { errorCode: errCode } : {}),
+        ...(fastFailed ? { fastFailed: true } : {}),
         provider: P.id,
       });
     } finally {
+      clearPendingTurnObserver();
       A.subagent = null;
       syncSessionState();
       ui.updateStartGate();
@@ -5270,6 +5631,30 @@
       runSubagentTask(msg);
       return true;
     }
+    if (msg && msg.type === "zs-subagent-abort") {
+      A.stop = true;
+      A.userStopped = true;
+      try { P.stopGeneration(); } catch (_) { }
+      sendResponse({ ok: true, provider: P.id });
+      return true;
+    }
+    if (msg && msg.type === "zs-worker-reset") {
+      (async () => {
+        try {
+          A.stop = true;
+          try { P.stopGeneration(); } catch (_) { }
+          if (typeof P.resetSession === "function") {
+            const res = await P.resetSession({ temporary: msg.temporary !== false });
+            sendResponse(res || { ok: P.chatIsEmpty() && !!P.getEditor() });
+            return;
+          }
+          sendResponse({ ok: false, error: "resetSession unsupported" });
+        } catch (err) {
+          sendResponse({ ok: false, error: String((err && err.message) || err) });
+        }
+      })();
+      return true;
+    }
     if (msg && msg.type === "zs-status") {
       ui.setStatus({ connected: msg.connected, mcpAlive: msg.mcpAlive, studio: msg.studio, studioApp: msg.studioApp, studioProc: msg.studioProc, tools: msg.tools, servers: msg.servers });
     }
@@ -5277,7 +5662,7 @@
       ui.updateSubagentProgress(msg);
     }
     if (msg && msg.type === "zs-open-menu") {
-      ui.openMenu(false); // from the popup's Settings button — opens at the top (Switch AI)
+      ui.openMenu(false); // from the popup's Settings button - opens at the top (Switch AI)
     }
   });
 
@@ -5320,7 +5705,7 @@
     if (!path) return;
     if (startedSessions.has(path)) return;
     startedSessions.add(path);
-    try { chrome.storage.local.set({ zsStartedSessions: [...startedSessions].slice(-300) }); } catch {}
+    try { chrome.storage.local.set({ zsStartedSessions: [...startedSessions].slice(-300) }); } catch { }
   }
   // Load the persisted set once, then re-sync.
   try {
@@ -5330,29 +5715,41 @@
         syncSessionState();
       }
     });
-  } catch {}
+  } catch { }
   // A conversation IS a snapgentV3 session if any rendered turn carries a
   // telltale artefact: the system-prompt marker, an injected tool-result /
   // system-note turn, or a snapgentV3 command an assistant wrote. Works even
   // after a full cold start and regardless of scroll position.
   function domHasZsSignal() {
-    for (const it of P.allItems()) {
+    const items = P.allItems();
+    if (typeof P.verifySessionSignal === "function") {
+      return Boolean(P.verifySessionSignal(items, {
+        isSysTurn,
+        isAssistantItem: P.isAssistantItem,
+        isUserItem: P.isUserItem,
+        classifyText: P.classifyText,
+        itemText: P.itemText,
+        hasValidToolCall: (txt) => ZSParse.parseToolCalls(txt || "").length > 0,
+        isInjectedFeedback: (txt) =>
+          /(^|\n)\s*Output of '[^']+':/.test(txt || "") || String(txt || "").includes("(System note:"),
+      }));
+    }
+    if (P.requiresPositiveAck) {
+      for (const it of items) {
+        const txt = P.classifyText ? P.classifyText(it, ".zs-chip") : (it.textContent || "");
+        if (P.isUserItem(it) && (/(^|\n)\s*Output of '[^']+':/.test(txt) || txt.includes("(System note:"))) {
+          return true;
+        }
+        if (P.isAssistantItem(it)) {
+          if (/\[ZS-ACK\]|\u27e6ZS-ACK\u27e7/i.test(txt) || ZSParse.parseToolCalls(txt).length > 0) return true;
+        }
+      }
+      return false;
+    }
+    for (const it of items) {
       const txt = it.textContent || "";
       if (isSysTurn(it, txt)) return true;
       if (/(^|\n)\s*Output of '[^']+':/.test(txt) || txt.includes("(System note:")) return true;
-      // Deliberately NO bare command-shape test here. An assistant turn that
-      // merely CONTAINS {"command":...} / ###LUA### is NOT proof of a session:
-      // in a plain, never-started chat the model can simply EXPLAIN the format
-      // (docs, examples, the user pasting our README) - that false positive
-      // flipped A.started on, which armed the auto-resume watchdog, EXECUTED
-      // the quoted JSON as a real command and injected its result into a chat
-      // that had no agent at all (user-reported). A command only counts as a
-      // session signal once it was actually RUN - and an executed command is
-      // always followed by our injected "Output of '...'" feedback turn, which
-      // the test above already catches. Virtualization (the marker turns
-      // scrolling out of the DOM) is covered by the persisted per-conversation
-      // key set (startedSessions / zsStartedSessions in rememberSession), not
-      // by this heuristic.
     }
     return false;
   }
@@ -5461,7 +5858,7 @@
       const users = items.filter((it) => P.isUserItem(it));
       const last = users[users.length - 1];
       if (last && !last.classList.contains("zs-hidden") &&
-          users.length > (A.injectPreUser || 0)) {
+        users.length > (A.injectPreUser || 0)) {
         last.classList.add("zs-hidden");
         A.injectHideUntil = 0; // one-shot: this turn is now masked
         diag("result.prehide", { users: users.length });
@@ -5471,14 +5868,30 @@
       if (item.classList.contains("zs-hidden")) continue;
       const txt = P.classifyText(item, ".zs-chip");
       if (isSysTurn(item, txt) ||
-          (P.isUserItem(item) && ZSParse.isInjectedFeedback(txt))) {
+        (P.isUserItem(item) && ZSParse.isInjectedFeedback(txt))) {
         item.classList.add("zs-hidden");
+        if (typeof P.onCamouflage === "function") {
+          try { P.onCamouflage(item, { whole: true, prehide: true }); } catch { }
+        }
       }
     }
+    if (typeof P.syncCamouflage === "function") {
+      try { P.syncCamouflage(); } catch { }
+    }
   }
-  const mo = new MutationObserver(() => {
+  const isInternalMutation = (m) => {
+    const t = m && m.target;
+    const el = t && t.nodeType === 1 ? t : (t && t.parentElement);
+    return !!(el && el.closest && el.closest("#zs-root, #zs-diag-log, .zs-chip"));
+  };
+  const mo = new MutationObserver((mutations) => {
     preHideWholeItems();
     scheduleSweep();
+    if (_waitWakers.size && (!mutations || !mutations.length || !mutations.every(isInternalMutation))) {
+      for (const fn of _waitWakers) {
+        try { fn(); } catch { }
+      }
+    }
   });
   mo.observe(document.documentElement, { childList: true, subtree: true });
   // Belt-and-braces: a low-frequency sweep regardless of tab visibility or
@@ -5561,6 +5974,7 @@
   // spontaneously fires a command on some later unrelated DOM churn.
   const RESUME_FRESH_MS = 180000;
   setInterval(() => {
+    if (A.subagent) return;
     if (!A.started || A.running || A.starting || A.injecting) return;
     if (document.hidden) return;                         // AI tab not foreground → don't parse/exec off-screen (agentLoop gates too)
     if (A.userStopped) return;                          // user halted → never relaunch
@@ -5602,7 +6016,7 @@
     const all = P.allItems();
     const after = all[all.indexOf(item) + 1];
     if (after && P.isUserItem(after) &&
-        ZSParse.isInjectedFeedback(P.classifyText(after, ".zs-chip"))) return;
+      ZSParse.isInjectedFeedback(P.classifyText(after, ".zs-chip"))) return;
     const txt = P.itemText(item);
     if (!ZSParse.hasToolSignature(txt)) return;
     // Node-independent dedupe: this turn's command was already dispatched (by the
@@ -5641,6 +6055,7 @@
   // what they were typing).
   const SYS_FALLBACK_IDLE_MS = 20000;
   setInterval(async () => {
+    if (A.subagent) return;
     if (!sysResendDue()) return;
     if (!A.started || A.running || A.starting || A.injecting) return;
     if (document.hidden || A.userStopped) return;
@@ -5662,5 +6077,55 @@
     }
   }, 5000);
 
+  diag("init", {
+    provider: P.id,
+    visibility: typeof document !== "undefined" ? document.visibilityState : "unknown",
+  });
+  if (typeof P.consumePendingTurn === "function") {
+    try {
+      const pending = P.consumePendingTurn();
+      if (pending) {
+        if (pending.expired) {
+          diag("aimode.mtid.expired", { kind: pending.kind || "unknown", errorCode: pending.errorCode || "mtid_expired" });
+          if (pending.kind === "subagent" && pending.subagentMsg && pending.subagentMsg.subagentId) {
+            bg({
+              type: "zs-subagent-done",
+              subagentId: pending.subagentMsg.subagentId,
+              ok: false,
+              result: "",
+              error: pending.error || "Google AI Mode mtid did not materialize after Turn 0.",
+              errorCode: pending.errorCode || "mtid_expired",
+              fastFailed: true,
+              provider: P.id,
+            }).catch(() => { });
+          } else if (pending.kind === "interactive") {
+            ui.banner("warn", "Start did not complete", pending.error || "Google AI Mode thread id (mtid) was not created.");
+          }
+        } else if (pending.kind === "subagent" && pending.subagentMsg) {
+          diag("aimode.mtid.resumed", { kind: "subagent", subagentId: pending.subagentMsg.subagentId });
+          runSubagentTask({
+            ...pending.subagentMsg,
+            _resumingTurn1: true,
+            _pendingCombinedPrompt: pending.combinedPrompt,
+          });
+        } else if (pending.kind === "interactive") {
+          diag("aimode.mtid.resumed", { kind: "interactive" });
+          if (pending.targetServer && typeof pending.targetServer === "string") {
+            selectedTargetId = pending.targetServer;
+            refreshActiveToolNames();
+            if (ui.setTarget) ui.setTarget(selectedTargetId);
+          }
+          startSession({
+            ...(pending.opts || {}),
+            modelPreset: pending.modelPreset || "",
+            _resumingTurn1: true,
+            _pendingPrompt: pending.prompt,
+          });
+        }
+      }
+    } catch (e) {
+      diag("aimode.mtid.resumeError", { err: String((e && e.message) || e) });
+    }
+  }
   log(`snapgentV3 content script ready (provider: ${P.id})`);
 })();
