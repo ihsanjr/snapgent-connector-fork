@@ -484,16 +484,20 @@ const ZSProvider = (() => {
   async function enableTemporaryChat() {
     const isTempBtn = (el) => {
       if (!el || el.offsetParent === null) return false;
+      if (el.closest && el.closest("temp-chat-button")) return true;
       const label = (
         (el.getAttribute("aria-label") || "") + " " +
         (el.getAttribute("mattooltip") || "") + " " +
         (el.textContent || "")
       ).toLowerCase();
-      if (/temporary\s*chat|chat\s*sementara|incognito|obrolan\s*sementara/.test(label)) return true;
+      if (/temporary\s*chat|chat\s*sementara|percakapan\s*sementara|incognito|obrolan\s*sementara/.test(label)) return true;
       const ic = iconName(el);
       return ic === "chat_dashed" || ic === "visibility_off" || ic === "incognito";
     };
-    const findBtn = () => [...document.querySelectorAll("button, [role='button']")].find(isTempBtn) || null;
+    const findBtn = () => {
+      const semantic = [...document.querySelectorAll("temp-chat-button button")].find((b) => b.offsetParent !== null);
+      return semantic || [...document.querySelectorAll("button, [role='button']")].find(isTempBtn) || null;
+    };
     let btn = findBtn();
     if (!btn) {
       await waitFor(() => !!(btn = findBtn()), 3000);
@@ -501,6 +505,11 @@ const ZSProvider = (() => {
     if (!btn) {
       diag("temp_chat.notFound", { provider: "gemini" });
       return false;
+    }
+    const pressed = btn.getAttribute("aria-pressed");
+    if (pressed === "true") {
+      diag("temp_chat.alreadyActive", { provider: "gemini" });
+      return true;
     }
     try {
       btn.click();
@@ -512,6 +521,139 @@ const ZSProvider = (() => {
       diag("temp_chat.err", { provider: "gemini", error: String((e && e.message) || e) });
       return false;
     }
+  }
+
+  function findModeSwitcherBtn() {
+    return (
+      document.querySelector('bard-mode-switcher button[data-test-id="bard-mode-menu-button"]') ||
+      document.querySelector("bard-mode-switcher button") ||
+      null
+    );
+  }
+
+  function matchGeminiModelItem(items, requested) {
+    const clean = String(requested || "").trim();
+    if (!clean) return null;
+    const low = clean.toLowerCase();
+    if (/argon/i.test(clean)) {
+      const byId = items.find((e) => (e.getAttribute("data-test-id") || "").includes("argon"));
+      if (byId) return byId;
+    }
+    if (/carbon/i.test(clean)) {
+      const byText = items.find((e) => /\b4\s*carbon\b|\bcarbon\b/i.test(e.innerText || e.textContent || ""));
+      if (byText) return byText;
+    }
+    if (/neon/i.test(clean)) {
+      const byText = items.find((e) => /\b4\s*neon\b|\bneon\b/i.test(e.innerText || e.textContent || ""));
+      if (byText) return byText;
+    }
+    if (/hydrogen/i.test(clean)) {
+      const byText = items.find((e) => /\bhydrogen\b/i.test(e.innerText || e.textContent || ""));
+      if (byText) return byText;
+    }
+    if (/\bpro\b/i.test(clean)) {
+      const byText = items.find((e) => /\bpro\b/i.test(e.innerText || e.textContent || ""));
+      if (byText) return byText;
+    }
+    return items.find((e) => (e.innerText || e.textContent || "").toLowerCase().includes(low)) || null;
+  }
+
+  async function selectMode(opts = {}) {
+    const modelReq = String((opts && opts.model) || "").trim();
+    const thinkReq = String((opts && opts.thinking) || "").trim().toLowerCase();
+    const switcher = findModeSwitcherBtn();
+    if (!switcher || switcher.offsetParent === null) {
+      diag("selectMode.noButton", { provider: "gemini", modelReq, thinkReq });
+      return { ok: false, error: "Gemini mode switcher not found", available: [] };
+    }
+    const readBadge = () => ((switcher.innerText || switcher.getAttribute("aria-label") || "").trim().replace(/\s+/g, " "));
+    if (!modelReq && !thinkReq) {
+      return { ok: true, model: readBadge(), available: [] };
+    }
+
+    const openMenu = async () => {
+      if (switcher.getAttribute("aria-expanded") !== "true") switcher.click();
+      await waitFor(
+        () => [...document.querySelectorAll('gem-menu-item[role="menuitemradio"], gem-menu-item[role="menuitem"]')].some((e) => e.offsetParent !== null),
+        2000
+      );
+      return [...document.querySelectorAll('gem-menu-item[role="menuitemradio"], [role="menuitemradio"]')].filter((e) => e.offsetParent !== null);
+    };
+
+    let available = [];
+    let pickedModel = readBadge();
+    let modelOk = !modelReq;
+    if (modelReq) {
+      const items = await openMenu();
+      available = items.map((e) => (e.innerText || e.textContent || "").trim().replace(/\s+/g, " "));
+      const target = matchGeminiModelItem(items, modelReq);
+      if (target) {
+        pickedModel = (target.innerText || target.textContent || "").trim().replace(/\s+/g, " ");
+        if (target.getAttribute("aria-checked") !== "true") {
+          target.click();
+          await sleep(500);
+        }
+        modelOk = true;
+      } else {
+        modelOk = false;
+      }
+    }
+
+    let pickedThink = "";
+    let thinkOk = !thinkReq;
+    if (thinkReq && /^(high|medium|low)$/.test(thinkReq)) {
+      await openMenu();
+      const thinkTrigger = [...document.querySelectorAll('gem-menu-item[role="menuitem"], [role="menuitem"]')]
+        .filter((e) => e.offsetParent !== null)
+        .find((e) => /tingkat\s*penalaran|reasoning\s*level|thinking\s*level/i.test((e.innerText || e.textContent || "").trim()));
+      if (thinkTrigger) {
+        thinkTrigger.click();
+        await sleep(450);
+        const thinkRe = thinkReq === "high"
+          ? /tinggi|high|sangat menyeluruh|thorough/i
+          : (thinkReq === "medium" ? /menengah|medium|seimbang|balanced/i : /rendah|low|cepat|fast/i);
+        const subItems = [...document.querySelectorAll('gem-menu-item[role="menuitemradio"]:not([data-test-id]), [role="menuitemradio"]:not([data-test-id])')]
+          .filter((e) => e.offsetParent !== null);
+        const targetT = subItems.find((e) => thinkRe.test((e.innerText || e.textContent || "").trim()));
+        if (targetT) {
+          pickedThink = (targetT.innerText || targetT.textContent || "").trim().replace(/\s+/g, " ");
+          if (targetT.getAttribute("aria-checked") !== "true") {
+            targetT.click();
+            await sleep(350);
+          }
+          thinkOk = true;
+        }
+      }
+    }
+
+    try {
+      if (switcher.getAttribute("aria-expanded") === "true") {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      }
+    } catch {}
+    await sleep(150);
+    const verifiedBadge = readBadge();
+    diag("selectMode.done", { provider: "gemini", modelReq, thinkReq, modelOk, thinkOk, verifiedBadge, pickedThink });
+    return {
+      ok: modelOk && thinkOk,
+      model: verifiedBadge || pickedModel,
+      thinking: pickedThink || thinkReq,
+      available,
+    };
+  }
+
+  async function resetSession(opts = {}) {
+    const temp = opts && typeof opts.temporary === "boolean" ? opts.temporary : true;
+    const newBtn = [...document.querySelectorAll('a[href="/app"][aria-label], a[href="/"][aria-label]')]
+      .find((e) => e.offsetParent !== null && !e.closest("#zs-root"));
+    if (newBtn) {
+      newBtn.click();
+      await waitFor(() => chatIsEmpty() && !!getEditor(), 5000);
+    }
+    if (temp) {
+      await enableTemporaryChat();
+    }
+    return { ok: chatIsEmpty() && !!getEditor() };
   }
 
   // ── Error / limit detection (site chrome only) ────────────────────────────
@@ -800,8 +942,8 @@ const ZSProvider = (() => {
     // composer / state
     getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barMount,
     setInputLock, typeAndSend, stopGeneration,
-    isGenerating, isBusyNow, isHardGenerating,
-    enforceComposer, ensureComposerReady, enableTemporaryChat,
+    isGenerating, isBusyNow, isHardGenerating, isComplete: () => !genActive(),
+    enforceComposer, ensureComposerReady, enableTemporaryChat, selectMode, resetSession,
     turnHalted, findContinueBtn, clickContinueBtn,
     scanError, isTooLongMsg, isBusyMsg,
     // actions

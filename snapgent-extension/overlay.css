@@ -85,14 +85,46 @@ html.zs-light #zs-bar.zs-bar-anchored {
   border-bottom: 1px solid rgba(0, 0, 0, 0.08);
 }
 
-/* Per-site tuning. On Gemini the default system stack looked foreign next to
+/* Per-site tuning. On Gemini and Google AI Mode the default system stack looked foreign next to
    Google Sans, and weight 700 read heavy - match the host for a native feel.
    DeepSeek is left exactly as-is (it already blends well). */
-#zs-bar.zs-prov-gemini {
+#zs-bar.zs-prov-gemini,
+#zs-bar.zs-prov-aimode {
   font-family: "Google Sans Text", "Google Sans", Roboto, ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
 }
 #zs-bar.zs-prov-gemini #zs-action,
-#zs-bar.zs-prov-gemini #zs-state b { font-weight: 500; }
+#zs-bar.zs-prov-gemini #zs-state b,
+#zs-bar.zs-prov-aimode #zs-action,
+#zs-bar.zs-prov-aimode #zs-state b { font-weight: 500; }
+
+#zs-bar.zs-prov-aimode.zs-bar-inline {
+  background: rgba(54, 56, 64, 0.72);
+  border: 1px solid rgba(78, 80, 89, 0.9);
+  border-radius: 16px;
+  padding: 6px 10px 6px 14px;
+  margin: 0 0 8px;
+}
+html.zs-light #zs-bar.zs-prov-aimode.zs-bar-inline {
+  background: rgba(241, 243, 244, 0.9);
+  border-color: rgba(0, 0, 0, 0.14);
+}
+html.zs-site-aimode div[data-xid="aim-mars-turn-root"] {
+  padding-bottom: 64px;
+}
+html.zs-site-aimode .zs-banner {
+  top: 68px;
+}
+html.zs-site-aimode #zs-input-cover {
+  padding-left: 20px;
+  border: 1px solid rgba(78, 80, 89, 0.9);
+  color: rgba(232, 234, 242, 0.65);
+  font-family: "Google Sans Text", "Google Sans", Roboto, ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
+}
+html.zs-light.zs-site-aimode #zs-input-cover {
+  border-color: rgba(0, 0, 0, 0.14);
+  color: rgba(31, 36, 48, 0.65);
+}
+.zs-cmd-mask .aiModeUiCodeBlock__Container { display: none !important; }
 
 /* ChatGPT's composer surface is a CSS grid. Its template was, until 2026-09:
      "header header header" / "leading primary trailing" / ". footer ."

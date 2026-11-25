@@ -9,7 +9,9 @@ Provides:
 """
 
 import asyncio
+import inspect
 import json
+import math
 import os
 import re
 import time
@@ -18,7 +20,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 from snapgent_security import (
     classify_tool_action,
@@ -39,6 +41,7 @@ DEFAULT_BROWSER_PROVIDERS = (
     "claude",
     "chatgpt",
     "gemini",
+    "aimode",
     "deepseek",
     "qwen",
     "grok",
@@ -49,6 +52,295 @@ DEFAULT_BROWSER_PROVIDERS = (
     "arena",
     "ptero",
 )
+BROWSER_PROVIDER_ALIASES = {
+    "gpt": "chatgpt",
+    "openai": "chatgpt",
+    "chatgpt-cm": "chatgpt",
+    "anthropic": "claude",
+    "google": "gemini",
+    "ai-mode": "aimode",
+    "aimode": "aimode",
+    "google-ai-mode": "aimode",
+    "google-ai": "aimode",
+    "google_ai_mode": "aimode",
+    "aim": "aimode",
+    "carbon": "aimode",
+    "zai": "glm",
+    "z.ai": "glm",
+    "chatglm": "glm",
+    "qwen-net": "qwen",
+    "meta-ai": "meta",
+    "lechat": "mistral",
+}
+BROWSER_MODEL_ALIASES = {
+    "4-carbon": "4 Carbon",
+    "carbon": "4 Carbon",
+    "4-argon": "4 Argon",
+    "argon": "4 Argon",
+    "4-neon": "4 Neon",
+    "neon": "4 Neon",
+    "4-hydrogen": "4 Hydrogen",
+    "hydrogen": "4 Hydrogen",
+    "3.1-pro": "3.1 Pro",
+    "pro": "3.1 Pro",
+    "auto": "auto",
+}
+BROWSER_PROVIDER_CAPABILITIES: Dict[str, Dict[str, Any]] = {
+    "aimode": {
+        "transport": "get_folif",
+        "max_url_bytes": 56000,
+        "max_encoded_query_bytes": 53000,
+        "max_prompt_chars": 36000,
+        "overflow_reroute": "gemini:4-argon:high",
+    },
+}
+BROWSER_FAST_FAIL_CODES = frozenset({
+    "capability_exceeded",
+    "http_413_too_long",
+    "http_429_rate_limit",
+    "captcha_sorry",
+    "google_refusal",
+    "empty_reply",
+    "mtid_expired",
+    "tab_discarded",
+})
+BROWSER_ERROR_COOLDOWNS_S: Dict[str, float] = {
+    "http_429_rate_limit": 120.0,
+    "captcha_sorry": 180.0,
+    "empty_reply": 60.0,
+}
+_BROWSER_ROLE_TAG_RE = re.compile(r"\[(SYSTEM|USER|ASSISTANT|TOOL_RESULT)\b", re.IGNORECASE)
+
+
+def _parse_browser_target(raw: str) -> Tuple[str, str, str]:
+    """Parse 'browser/<provider>[:<model_preset>[:<thinking>]]' into (provider, preset, thinking)."""
+    token = str(raw or "").strip()
+    if token.startswith("browser:") or token.startswith("browser/"):
+        token = token.split(":", 1)[1] if token.startswith("browser:") else token.split("/", 1)[1]
+    token = token.strip()
+    if not token:
+        return "", "", ""
+    parts = [p.strip() for p in re.split(r"[:/]", token) if p.strip()]
+    raw_prov = parts[0].lower() if parts else ""
+    provider = BROWSER_PROVIDER_ALIASES.get(raw_prov, raw_prov)
+    preset_raw = parts[1] if len(parts) > 1 else ""
+    preset = BROWSER_MODEL_ALIASES.get(preset_raw.lower(), preset_raw.replace("-", " ").strip()) if preset_raw else ""
+    thinking = parts[2].lower() if len(parts) > 2 else ""
+    if thinking not in ("", "high", "medium", "low"):
+        thinking = ""
+    return provider, preset, thinking
+
+
+def get_browser_provider_capabilities(provider: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Return capability limits for a canonical browser provider or alias, if registered."""
+    canon_prov, _, _ = _parse_browser_target(provider or "")
+    caps = BROWSER_PROVIDER_CAPABILITIES.get(canon_prov)
+    return dict(caps) if isinstance(caps, dict) else None
+
+
+def _sanitize_browser_role_tags(value: str) -> str:
+    return _BROWSER_ROLE_TAG_RE.sub("[\u200b\\1", value)
+
+
+def _flatten_browser_messages(
+    messages: List[Dict[str, Any]],
+    redact_outbound_secrets: bool = True,
+) -> str:
+    """Flatten OpenAI messages into the exact prompt string sent by bridge.execute_browser_chat."""
+    if not isinstance(messages, list):
+        return ""
+    parts: List[str] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "user").strip().lower()
+        content = m.get("content")
+        if isinstance(content, list):
+            text = "\n".join(
+                str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("text")
+            )
+        else:
+            text = str(content or "")
+        text = _sanitize_browser_role_tags(text.strip())
+        tool_calls = m.get("tool_calls")
+        if role == "assistant" and isinstance(tool_calls, list) and tool_calls:
+            tc_lines: List[str] = []
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_id = str(tc.get("id") or "")
+                tc_name = str(fn.get("name") or tc.get("name") or "")
+                tc_args = fn.get("arguments")
+                if isinstance(tc_args, str):
+                    try:
+                        tc_args_obj = json.loads(tc_args) if tc_args.strip() else {}
+                    except json.JSONDecodeError:
+                        tc_args_obj = {"_raw": tc_args}
+                elif isinstance(tc_args, dict):
+                    tc_args_obj = tc_args
+                else:
+                    tc_args_obj = {}
+                tc_payload = {"id": tc_id, "name": tc_name, "arguments": tc_args_obj}
+                tc_lines.append(f"<tool_call>{json.dumps(tc_payload, ensure_ascii=False)}</tool_call>")
+            tc_block = "\n".join(tc_lines)
+            text = f"{text}\n{tc_block}".strip() if text else tc_block
+        elif role == "tool":
+            tc_id = str(m.get("tool_call_id") or "").strip()
+            t_name = str(m.get("name") or "").strip()
+            header_bits = ["TOOL_RESULT"]
+            if t_name:
+                header_bits.append(f"name={t_name}")
+            if tc_id:
+                header_bits.append(f"tool_call_id={tc_id}")
+            parts.append(f"[{' '.join(header_bits)}]\n{text or '(empty tool output)'}")
+            continue
+        if not text:
+            continue
+        if len(messages) == 1 and role == "user":
+            parts.append(text)
+        else:
+            parts.append(f"[{role.upper()}]\n{text}")
+    prompt = "\n\n".join(parts).strip()
+    if not prompt:
+        return ""
+    if redact_outbound_secrets:
+        prompt = redact_secrets(prompt)
+    return prompt
+
+
+def _measure_browser_prompt(
+    messages: List[Dict[str, Any]],
+    redact_outbound_secrets: bool = True,
+) -> Dict[str, int]:
+    """Measure raw char length and URL-encoded query byte length for a browser prompt."""
+    prompt = _flatten_browser_messages(messages, redact_outbound_secrets=redact_outbound_secrets)
+    raw_chars = len(prompt)
+    encoded_query_bytes = len(quote_plus(prompt).encode("utf-8")) if prompt else 0
+    return {
+        "raw_chars": raw_chars,
+        "encoded_query_bytes": encoded_query_bytes,
+    }
+
+
+def _browser_provider_attempted(attempts_list: List[Dict[str, Any]], prov: str) -> bool:
+    target = str(prov or "").strip().lower()
+    if not target:
+        return False
+    for att in attempts_list:
+        if not isinstance(att, dict):
+            continue
+        p = str(att.get("provider") or "").strip().lower()
+        m = str(att.get("model") or "").strip().lower()
+        if p == f"browser/{target}" or p.startswith(f"browser/{target}:"):
+            return True
+        if p == "browser" and (m == target or m.startswith(f"{target}:")):
+            return True
+    return False
+
+
+def _classify_browser_error(bres: Any) -> Tuple[str, bool, str]:
+    """Normalize explicit worker error codes or infer them from error text."""
+    if not isinstance(bres, dict):
+        return "", False, "Browser extension execution failed."
+    err_msg = str(bres.get("error") or "").strip() or "Browser extension execution failed."
+    raw_code = str(
+        bres.get("error_code") or bres.get("errorCode") or bres.get("code") or bres.get("reason") or ""
+    ).strip().lower()
+    code = ""
+    if raw_code:
+        if raw_code in BROWSER_FAST_FAIL_CODES:
+            code = raw_code
+        elif raw_code in ("413", "http_413", "too_long", "payload_too_large"):
+            code = "http_413_too_long"
+        elif raw_code in ("429", "http_429", "rate_limit", "rate_limited"):
+            code = "http_429_rate_limit"
+        elif raw_code in ("sorry", "captcha", "recaptcha"):
+            code = "captcha_sorry"
+        elif raw_code in ("refusal", "no_response_available"):
+            code = "google_refusal"
+        elif raw_code in ("empty", "empty_response"):
+            code = "empty_reply"
+        elif raw_code in ("mtid_missing", "mtid_lost"):
+            code = "mtid_expired"
+        elif raw_code in ("discarded", "tab_discard"):
+            code = "tab_discarded"
+    if not code and bres.get("discarded") is True:
+        code = "tab_discarded"
+    if not code and err_msg:
+        if re.search(
+            r"http_413_too_long|\b413\b|too long|request entity too large|try shortening|shorten|character limit|context limit",
+            err_msg,
+            re.IGNORECASE,
+        ):
+            code = "http_413_too_long"
+        elif re.search(
+            r"http_429_rate_limit|\b429\b|rate[\s_-]?limit|too many requests|temporarily unavailable|try again later",
+            err_msg,
+            re.IGNORECASE,
+        ):
+            code = "http_429_rate_limit"
+        elif re.search(r"captcha_sorry|/sorry\b|sorry\.google\.com|captcha", err_msg, re.IGNORECASE):
+            code = "captcha_sorry"
+        elif re.search(r"no response available|google_refusal|refused the prompt", err_msg, re.IGNORECASE):
+            code = "google_refusal"
+        elif re.search(
+            r"mtid_expired|"
+            r"\bmtid\b.*(?:expired|reverted|lost|missing|disappeared|not present|did not materialize|was not created)|"
+            r"(?:expired|reverted|lost|missing|did not mint(?:\s+an)?|not mint)\b.*\bmtid\b|"
+            r"before\s+mtid\s+settled|"
+            r"google ai mode backoff active",
+            err_msg,
+            re.IGNORECASE,
+        ):
+            code = "mtid_expired"
+        elif re.search(r"discarded|tab_discarded", err_msg, re.IGNORECASE):
+            code = "tab_discarded"
+        elif re.search(
+            r"empty[\s_-]?reply|empty[\s_-]?response|without producing a final text|"
+            r"without rendering a reply|empty dom content|\bno reply\b(?!.*within the timeout)",
+            err_msg,
+            re.IGNORECASE,
+        ):
+            code = "empty_reply"
+        elif re.search(r"capability_exceeded", err_msg, re.IGNORECASE):
+            code = "capability_exceeded"
+    fast_failed = bool(
+        bres.get("fast_failed") or bres.get("fastFailed") or (code in BROWSER_FAST_FAIL_CODES)
+    )
+    return code, fast_failed, err_msg
+
+
+def _estimate_usage(
+    messages: List[Dict[str, Any]],
+    content: str = "",
+    tool_calls: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, int]:
+    """Estimate non-zero OpenAI token usage using 4 chars/token when upstream omits usage."""
+    prompt_chars = 0
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        prompt_chars += 16
+        c = m.get("content")
+        if isinstance(c, str):
+            prompt_chars += len(c)
+        elif isinstance(c, list):
+            for p in c:
+                if isinstance(p, dict):
+                    prompt_chars += len(str(p.get("text") or ""))
+        if isinstance(m.get("tool_calls"), list):
+            prompt_chars += len(json.dumps(m["tool_calls"], ensure_ascii=False))
+    comp_chars = len(str(content or ""))
+    if isinstance(tool_calls, list) and tool_calls:
+        comp_chars += len(json.dumps(tool_calls, ensure_ascii=False))
+    prompt_tokens = max(1, math.ceil(prompt_chars / 4))
+    completion_tokens = max(1, math.ceil(comp_chars / 4)) if comp_chars > 0 else 1
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
 READONLY_TOOL_NAMES = frozenset({
     "get_workspace_info",
     "get_project_info",
@@ -185,8 +477,39 @@ def _decode_json_objects(text: str) -> List[Any]:
     return objs
 
 
+def _escape_json_ctrl_in_strings(raw: str) -> str:
+    """Escape raw newlines/tabs inside JSON string literals when upstream model output omits escaping."""
+    out: List[str] = []
+    in_str = False
+    esc = False
+    for ch in raw:
+        if in_str:
+            if esc:
+                esc = False
+                out.append(ch)
+            elif ch == "\\":
+                esc = True
+                out.append(ch)
+            elif ch == '"':
+                in_str = False
+                out.append(ch)
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    return "".join(out)
+
+
 def _load_tolerant_json_items(raw_text: str) -> List[Any]:
-    """Parse JSON tolerating optional fences, code-header chrome, trailing commas, and curly quotes."""
+    """Parse JSON tolerating optional fences, code-header chrome, trailing commas, raw control chars, and curly quotes."""
     base = TREE_GLYPH_RE.sub("", _strip_optional_code_fence(raw_text)).strip()
     if not base:
         return []
@@ -206,6 +529,9 @@ def _load_tolerant_json_items(raw_text: str) -> List[Any]:
             no_trailing = re.sub(r",(\s*[}\]])", r"\1", q_variant)
             if no_trailing not in candidates:
                 candidates.append(no_trailing)
+            ctrl_escaped = _escape_json_ctrl_in_strings(no_trailing)
+            if ctrl_escaped not in candidates:
+                candidates.append(ctrl_escaped)
 
     for cand in candidates:
         try:
@@ -275,7 +601,7 @@ def _format_tools_for_browser(specs: List[Dict[str, Any]]) -> str:
         raw_desc = str(spec.get("description") or "").replace("\r\n", "\n").split("\n", 1)[0].strip()
         desc = (raw_desc[:157] + "...") if len(raw_desc) > 160 else raw_desc
         sig = f"- {spec['name']}({', '.join(sig_parts)})"
-        lines.append(f"{sig} — {desc}" if desc else sig)
+        lines.append(f"{sig} - {desc}" if desc else sig)
     return "\n".join(lines)
 
 
@@ -302,6 +628,51 @@ def _normalize_openai_tool_specs(tools: Optional[List[Dict[str, Any]]]) -> List[
     return specs
 
 
+ATTR_TOOL_CALL_TAG_RE = re.compile(
+    r"<tool_call\s+([^>]*?)>([\s\S]*?)</tool_call>",
+    re.IGNORECASE,
+)
+TOOL_NAME_ATTR_RE = re.compile(r"""\bname\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+ARG_TAG_RE = re.compile(
+    r"""<arg\s+name\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</arg>""",
+    re.IGNORECASE,
+)
+
+
+def _coerce_arg_value(raw_val: str, schema: Any) -> Any:
+    """Coerce an unescaped <arg> string payload according to its OpenAI JSON Schema property type."""
+    cleaned = re.sub(r"\r?\n$", "", re.sub(r"^\r?\n", "", raw_val))
+    if not isinstance(schema, dict):
+        return cleaned
+    ptype = schema.get("type")
+    if isinstance(ptype, list):
+        ptype = next((t for t in ptype if t and t != "null"), "string")
+    s_stripped = cleaned.strip()
+    if ptype == "integer":
+        try:
+            return int(s_stripped)
+        except ValueError:
+            return cleaned
+    if ptype == "number":
+        try:
+            return float(s_stripped)
+        except ValueError:
+            return cleaned
+    if ptype == "boolean":
+        if s_stripped.lower() in ("true", "1", "yes"):
+            return True
+        if s_stripped.lower() in ("false", "0", "no"):
+            return False
+        return cleaned
+    if ptype in ("array", "object"):
+        parsed_list = _load_tolerant_json_items(s_stripped)
+        if parsed_list:
+            return parsed_list[0] if ptype == "object" and isinstance(parsed_list[0], dict) else (
+                parsed_list if ptype == "array" and len(parsed_list) > 1 else parsed_list[0]
+            )
+    return cleaned
+
+
 def _inject_browser_tools_prompt(
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]],
@@ -313,18 +684,23 @@ def _inject_browser_tools_prompt(
 
     tools_block = _format_tools_for_browser(specs)
     protocol_instruction = (
-        "[OPENAI FUNCTION-CALLING BRIDGE — HOST TOOLS AVAILABLE]\n"
+        "[OPENAI FUNCTION-CALLING BRIDGE - HOST TOOLS AVAILABLE]\n"
         "You are serving an OpenAI-compatible `/v1/chat/completions` API request from an external host application "
         "(such as Craft Anything or an MCP/OpenAI client). The host application has provided the following callable tools "
         "and will execute them directly when you emit a `<tool_call>` block.\n"
         "IMPORTANT:\n"
         "1. These tools ARE available right now through the calling host application (independent of any VS Code or IDE MCP target).\n"
-        "2. Whenever you need to call one or more of these tools, emit each call inside `<tool_call>...</tool_call>` tags wrapping a fenced ```json code block containing a valid JSON object with ASCII straight double quotes (`\"`), `\"name\"`, and `\"arguments\"` keys:\n"
-        "<tool_call>\n"
-        "```json\n"
-        "{\"name\":\"tool_name_here\",\"arguments\":{\"param\":\"value\"}}\n"
-        "```\n"
-        "</tool_call>\n"
+        "2. Emit each call using ONE of these two formats:\n"
+        "   Format A (RECOMMENDED for file writes, code, or multiline text - zero JSON escaping needed):\n"
+        "   <tool_call name=\"tool_name_here\">\n"
+        "   <arg name=\"param\">raw text or code here</arg>\n"
+        "   </tool_call>\n"
+        "   Format B (compact single-line or small JSON):\n"
+        "   <tool_call>\n"
+        "   ```json\n"
+        "   {\"name\":\"tool_name_here\",\"arguments\":{\"param\":\"value\"}}\n"
+        "   ```\n"
+        "   </tool_call>\n"
         "3. Do NOT claim the tools are unavailable or blocked by a target server. After emitting `<tool_call>` blocks, stop your turn and wait for the `[TOOL_RESULT]` message.\n"
         "4. When no further tool calls are needed, reply normally with your final answer.\n\n"
         f"Available Host Tools:\n{tools_block}"
@@ -342,14 +718,14 @@ def _parse_browser_tool_calls(
     content: str,
     tools: Optional[List[Dict[str, Any]]],
 ) -> Tuple[str, List[Dict[str, Any]]]:
-    """Parse `<tool_call>` blocks (or matching JSON tool call blocks) from a browser reply into OpenAI `tool_calls`."""
+    """Parse `<tool_call>` blocks (both raw `<arg>` delimited and JSON blocks) into OpenAI `tool_calls`."""
     specs = _normalize_openai_tool_specs(tools)
     if not specs or not isinstance(content, str) or not content.strip():
         return content, []
 
-    allowed_names = {s["name"] for s in specs}
-    parsed_calls: List[Dict[str, Any]] = []
-    spans_to_strip: List[Tuple[int, int]] = []
+    spec_map = {s["name"]: s for s in specs}
+    allowed_names = set(spec_map.keys())
+    found_blocks: List[Tuple[int, int, List[Dict[str, Any]]]] = []
 
     def _try_extract_call(raw_json: str) -> List[Dict[str, Any]]:
         items = _load_tolerant_json_items(raw_json)
@@ -394,18 +770,75 @@ def _parse_browser_tool_calls(
             )
         return extracted
 
+    for match in ATTR_TOOL_CALL_TAG_RE.finditer(content):
+        attrs_raw, body = match.group(1), match.group(2)
+        name_m = TOOL_NAME_ATTR_RE.search(attrs_raw)
+        if not name_m:
+            continue
+        tname = name_m.group(1).strip()
+        if tname not in allowed_names:
+            continue
+        props = (spec_map[tname].get("parameters") or {}).get("properties") or {}
+        arg_matches = list(ARG_TAG_RE.finditer(body))
+        if arg_matches:
+            args_dict: Dict[str, Any] = {}
+            for am in arg_matches:
+                aname = am.group(1).strip()
+                if aname:
+                    args_dict[aname] = _coerce_arg_value(am.group(2), props.get(aname))
+            call_id = f"call_{uuid.uuid4().hex[:12]}"
+            found_blocks.append((
+                match.start(),
+                match.end(),
+                [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": tname,
+                        "arguments": json.dumps(args_dict, ensure_ascii=False),
+                    },
+                }],
+            ))
+        else:
+            parsed_raw = _load_tolerant_json_items(body)
+            if parsed_raw and isinstance(parsed_raw[0], dict):
+                entry = parsed_raw[0]
+                if "name" not in entry and "tool" not in entry:
+                    args_obj = entry.get("arguments") if isinstance(entry.get("arguments"), dict) else entry
+                    call_id = f"call_{uuid.uuid4().hex[:12]}"
+                    found_blocks.append((
+                        match.start(),
+                        match.end(),
+                        [{
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": tname,
+                                "arguments": json.dumps(args_obj, ensure_ascii=False),
+                            },
+                        }],
+                    ))
+
     for match in TOOL_CALL_TAG_RE.finditer(content):
+        if any(match.start() >= s and match.end() <= e for s, e, _ in found_blocks):
+            continue
         calls = _try_extract_call(match.group(1))
         if calls:
-            parsed_calls.extend(calls)
-            spans_to_strip.append(match.span())
+            found_blocks.append((match.start(), match.end(), calls))
 
-    if not parsed_calls:
+    if not found_blocks:
         return content, []
+
+    found_blocks.sort(key=lambda b: (b[0], b[1]))
+    parsed_calls: List[Dict[str, Any]] = []
+    spans_to_strip: List[Tuple[int, int]] = []
+    for start, end, calls in found_blocks:
+        parsed_calls.extend(calls)
+        spans_to_strip.append((start, end))
 
     cleaned_parts: List[str] = []
     last_idx = 0
-    for start, end in sorted(spans_to_strip):
+    for start, end in spans_to_strip:
         if start > last_idx:
             cleaned_parts.append(content[last_idx:start])
         last_idx = max(last_idx, end)
@@ -434,10 +867,13 @@ class AIGateway:
             "defaultProvider": "",
             "fallbackChain": [],
             "subagentRouting": {},
+            "browserModels": {},
+            "temporaryBrowserChat": True,
         }
         self._started_at: float = time.monotonic()
         self._cooldowns: Dict[str, float] = {}
         self._tool_cache: Dict[str, Tuple[float, str]] = {}
+        self._external_tool_outputs: Dict[str, Dict[str, Any]] = {}
         self._metrics: Dict[str, Any] = {
             "total_requests": 0,
             "total_errors": 0,
@@ -463,6 +899,8 @@ class AIGateway:
             "defaultProvider": "",
             "fallbackChain": [],
             "subagentRouting": {},
+            "browserModels": {},
+            "temporaryBrowserChat": True,
         }
         self.security = load_security_config(self.config_path)
         if not self.config_path.exists():
@@ -516,6 +954,13 @@ class AIGateway:
             subagent_routing = raw_routing.get("subagentRouting")
             if not isinstance(subagent_routing, dict):
                 subagent_routing = {}
+            browser_models_raw = raw_routing.get("browserModels")
+            browser_models: Dict[str, str] = {}
+            if isinstance(browser_models_raw, dict):
+                for bk, bv in browser_models_raw.items():
+                    if isinstance(bk, str) and isinstance(bv, str) and bk.strip() and bv.strip():
+                        browser_models[bk.strip().lower()] = bv.strip()
+            temporary_browser_chat = bool(raw_routing.get("temporaryBrowserChat", True))
             default_browser_provider = str(raw_routing.get("defaultBrowserProvider") or "gemini").strip().lower()
             self.force_browser = bool(raw_routing.get("forceBrowser", False))
             self.routing = {
@@ -524,6 +969,8 @@ class AIGateway:
                 "forceBrowser": self.force_browser,
                 "fallbackChain": fallback_chain,
                 "subagentRouting": subagent_routing,
+                "browserModels": browser_models,
+                "temporaryBrowserChat": temporary_browser_chat,
             }
             if isinstance(raw_routing.get("cooldownSeconds"), (int, float)) and raw_routing["cooldownSeconds"] >= 0:
                 self.rate_limit_cooldown_s = float(raw_routing["cooldownSeconds"])
@@ -608,31 +1055,61 @@ class AIGateway:
             )
         return result
 
+    def get_external_tool_output(self, handle_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a bounded externalized tool output record by handle id."""
+        rec = self._external_tool_outputs.get(str(handle_id or "").strip())
+        return dict(rec) if isinstance(rec, dict) else None
+
     def list_models(self, browser_providers: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Return OpenAI-compatible /v1/models entries for API + browser providers."""
         now = int(time.time())
         models: List[Dict[str, Any]] = []
+        seen_ids = set()
         for pid, cfg in self.providers.items():
             if not cfg.get("enabled"):
                 continue
             for model_name in cfg.get("models") or ([cfg["defaultModel"]] if cfg.get("defaultModel") else []):
+                mid = f"{pid}/{model_name}"
+                seen_ids.add(mid)
                 models.append(
                     {
-                        "id": f"{pid}/{model_name}",
+                        "id": mid,
                         "object": "model",
                         "created": now,
                         "owned_by": pid,
                     }
                 )
         for bprov in browser_providers or list(DEFAULT_BROWSER_PROVIDERS):
-            models.append(
-                {
-                    "id": f"browser/{bprov}",
+            mid = f"browser/{bprov}"
+            if mid not in seen_ids:
+                seen_ids.add(mid)
+                entry: Dict[str, Any] = {
+                    "id": mid,
                     "object": "model",
                     "created": now,
                     "owned_by": "snapgent-browser",
                 }
-            )
+                caps = get_browser_provider_capabilities(mid)
+                if caps is not None:
+                    entry["capabilities"] = caps
+                models.append(entry)
+        for preset_id in (
+            "browser/aimode:4-carbon",
+            "browser/gemini:argon:high",
+            "browser/gemini:pro:high",
+        ):
+            if preset_id not in seen_ids:
+                seen_ids.add(preset_id)
+                preset_entry: Dict[str, Any] = {
+                    "id": preset_id,
+                    "object": "model",
+                    "created": now,
+                    "owned_by": "snapgent-browser",
+                }
+                caps = get_browser_provider_capabilities(preset_id)
+                if caps is not None:
+                    preset_entry["capabilities"] = caps
+                models.append(preset_entry)
         return models
 
     def is_api_provider(self, provider: Optional[str]) -> bool:
@@ -658,16 +1135,43 @@ class AIGateway:
         candidates: List[Tuple[str, str]] = []
         browser_fallback: Optional[str] = None
         seen = set()
+        browser_models = self.routing.get("browserModels") if isinstance(self.routing.get("browserModels"), dict) else {}
+
+        def _normalize_browser_token(raw_tok: str) -> str:
+            tok = raw_tok.strip()
+            if tok.startswith("browser:") or tok.startswith("browser/"):
+                tok = tok.split(":", 1)[1] if tok.startswith("browser:") else tok.split("/", 1)[1]
+            tok = tok.strip()
+            if not tok:
+                return ""
+            parts = [p.strip() for p in re.split(r"[:/]", tok) if p.strip()]
+            if not parts:
+                return ""
+            canon_prov = BROWSER_PROVIDER_ALIASES.get(parts[0].lower(), parts[0].lower())
+            if len(parts) == 1:
+                return canon_prov
+            return ":".join([canon_prov] + [p.lower() for p in parts[1:]])
+
+        def _is_bare_browser_target(tok: str) -> bool:
+            if not tok or "/" in tok and tok.split("/", 1)[0] in self.providers:
+                return False
+            head = re.split(r"[:/]", tok.strip(), maxsplit=1)[0].lower()
+            if head in self.providers:
+                return False
+            return head in DEFAULT_BROWSER_PROVIDERS or head in BROWSER_PROVIDER_ALIASES
 
         def _add_target(target: str, explicit_model: Optional[str] = None) -> None:
             nonlocal browser_fallback
             token = target.strip()
             if not token:
                 return
-            if token.startswith("browser:") or token.startswith("browser/"):
-                bname = token.split(":", 1)[1] if ":" in token else token.split("/", 1)[1]
+            mapped = browser_models.get(token.lower())
+            if isinstance(mapped, str) and (mapped.lower().startswith("browser/") or mapped.lower().startswith("browser:")):
+                token = mapped.strip()
+            if token.startswith("browser:") or token.startswith("browser/") or _is_bare_browser_target(token):
+                bname = _normalize_browser_token(token)
                 if bname and browser_fallback is None:
-                    browser_fallback = bname.strip().lower()
+                    browser_fallback = bname
                 return
             pid = token
             mname = explicit_model or ""
@@ -689,8 +1193,17 @@ class AIGateway:
         raw_provider = (provider or "").strip()
         raw_model = (model or "").strip()
 
-        # Support OpenAI-style model="browser/gemini" or "browser:gemini" when provider is omitted.
-        if not raw_provider and (raw_model.startswith("browser/") or raw_model.startswith("browser:")):
+        if not raw_provider and raw_model:
+            mapped_model = browser_models.get(raw_model.lower())
+            if isinstance(mapped_model, str) and (mapped_model.lower().startswith("browser/") or mapped_model.lower().startswith("browser:")):
+                raw_model = mapped_model.strip()
+
+        # Support OpenAI-style model="browser/gemini" or "browser:gemini" or bare browser target when provider is omitted.
+        if not raw_provider and (
+            raw_model.startswith("browser/")
+            or raw_model.startswith("browser:")
+            or _is_bare_browser_target(raw_model)
+        ):
             raw_provider, raw_model = raw_model, ""
 
         # Support OpenAI-style model="ollama/qwen2.5-coder:7b" when provider is omitted.
@@ -699,13 +1212,17 @@ class AIGateway:
             if maybe_pid in self.providers:
                 raw_provider, raw_model = maybe_pid, maybe_model
 
-        explicit_browser = raw_provider.startswith("browser/") or raw_provider.startswith("browser:")
+        explicit_browser = (
+            raw_provider.startswith("browser/")
+            or raw_provider.startswith("browser:")
+            or _is_bare_browser_target(raw_provider)
+        )
 
         if force_browser or self.force_browser:
             if explicit_browser:
                 _add_target(raw_provider, None)
             if browser_fallback is None:
-                default_browser = str(self.routing.get("defaultBrowserProvider") or "gemini").strip().lower()
+                default_browser = _normalize_browser_token(str(self.routing.get("defaultBrowserProvider") or "gemini"))
                 if default_browser:
                     browser_fallback = default_browser
             return [], browser_fallback
@@ -729,7 +1246,7 @@ class AIGateway:
                     if cfg.get("enabled"):
                         _add_target(pid, raw_model or None)
             if browser_fallback is None:
-                default_browser = str(self.routing.get("defaultBrowserProvider") or "gemini").strip().lower()
+                default_browser = _normalize_browser_token(str(self.routing.get("defaultBrowserProvider") or "gemini"))
                 if default_browser:
                     browser_fallback = default_browser
 
@@ -744,9 +1261,10 @@ class AIGateway:
         max_tokens: Optional[int] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         fallback: bool = True,
-        timeout: float = 120.0,
+        timeout: float = 300.0,
         profile: Optional[str] = None,
         force_browser: bool = False,
+        reasoning_effort: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute an OpenAI-compatible chat completion with automatic fallback."""
         self._metrics["total_requests"] += 1
@@ -765,85 +1283,325 @@ class AIGateway:
                 candidates = healthy + cooled
         attempts: List[Dict[str, Any]] = []
 
+        async def _invoke_browser_executor(
+            exec_provider: str,
+            exec_messages: List[Dict[str, Any]],
+            preset: str,
+            thinking: str,
+            temporary_flag: bool,
+        ) -> Any:
+            exec_kwargs: Dict[str, Any] = {
+                "provider": exec_provider,
+                "messages": exec_messages,
+                "timeout": timeout,
+            }
+            try:
+                sig = inspect.signature(self.browser_executor)
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                if accepts_var_kw or "temporary" in sig.parameters:
+                    exec_kwargs["temporary"] = temporary_flag
+                if accepts_var_kw or "model_preset" in sig.parameters:
+                    exec_kwargs["model_preset"] = preset
+                if accepts_var_kw or "thinking_level" in sig.parameters:
+                    exec_kwargs["thinking_level"] = thinking
+                if accepts_var_kw or "reuse_worker" in sig.parameters:
+                    exec_kwargs["reuse_worker"] = True
+            except (ValueError, TypeError):
+                pass
+            async with self._browser_semaphore:
+                return await self.browser_executor(**exec_kwargs)
+
         async def _try_browser() -> Optional[Dict[str, Any]]:
+            nonlocal browser_fallback
             if not browser_fallback or not self.browser_executor:
                 return None
             if self._browser_semaphore is None:
                 self._browser_semaphore = asyncio.Semaphore(max(1, self.max_browser_concurrency))
+            target_prov, target_preset, target_thinking = _parse_browser_target(browser_fallback)
+            exec_prov = target_prov or browser_fallback
+            browser_models = self.routing.get("browserModels") if isinstance(self.routing.get("browserModels"), dict) else {}
+            if not target_preset and isinstance(browser_models.get(exec_prov), str):
+                mapped_p = browser_models[exec_prov].strip()
+                if mapped_p and not mapped_p.lower().startswith(("browser/", "browser:")):
+                    target_preset = BROWSER_MODEL_ALIASES.get(mapped_p.lower(), mapped_p)
+            if not target_thinking and isinstance(reasoning_effort, str):
+                re_norm = reasoning_effort.strip().lower()
+                if re_norm in ("high", "medium", "low"):
+                    target_thinking = re_norm
+            temporary_flag = bool(self.routing.get("temporaryBrowserChat", True))
+            redact_outbound = bool(self.security.get("redactOutboundSecrets", True))
             browser_messages = _inject_browser_tools_prompt(messages, tools) if tools else messages
-            started_b = time.monotonic()
-            try:
-                async with self._browser_semaphore:
-                    bres = await self.browser_executor(
-                        provider=browser_fallback,
-                        messages=browser_messages,
-                        timeout=timeout,
+
+            rerouted_from = ""
+            reroute_reason = ""
+            caps = get_browser_provider_capabilities(exec_prov)
+            if caps:
+                measured = _measure_browser_prompt(browser_messages, redact_outbound_secrets=redact_outbound)
+                raw_chars = measured["raw_chars"]
+                encoded_bytes = measured["encoded_query_bytes"]
+                max_chars = int(caps.get("max_prompt_chars") or 0)
+                max_encoded = int(caps.get("max_encoded_query_bytes") or 0)
+                exceeds_chars = max_chars > 0 and raw_chars > max_chars
+                exceeds_bytes = max_encoded > 0 and encoded_bytes > max_encoded
+                if exceeds_chars or exceeds_bytes:
+                    reasons = []
+                    if exceeds_chars:
+                        reasons.append(f"raw_chars={raw_chars}>{max_chars}")
+                    if exceeds_bytes:
+                        reasons.append(f"encoded_query_bytes={encoded_bytes}>{max_encoded}")
+                    detail = ", ".join(reasons)
+                    transport = str(caps.get("transport") or "get_folif")
+                    ceiling_msg = (
+                        f"Browser provider '{exec_prov}' capability exceeded for {transport} "
+                        f"({detail}; limits: {max_chars} chars / {max_encoded} URL-encoded bytes)."
                     )
-            except Exception as berr:
-                attempts.append(
-                    {
+                    reroute_spec = str(caps.get("overflow_reroute") or "").strip()
+                    reroute_prov, reroute_preset, reroute_thinking = _parse_browser_target(reroute_spec)
+                    can_reroute = (
+                        bool(fallback)
+                        and bool(reroute_prov)
+                        and not _browser_provider_attempted(attempts, reroute_prov)
+                    )
+                    if not can_reroute:
+                        attempts.append(
+                            {
+                                "provider": f"browser/{browser_fallback}",
+                                "model": browser_fallback,
+                                "ok": False,
+                                "error": ceiling_msg,
+                                "error_code": "capability_exceeded",
+                                "fast_failed": True,
+                                "raw_chars": raw_chars,
+                                "encoded_query_bytes": encoded_bytes,
+                                "duration_ms": 0,
+                            }
+                        )
+                        return None
+                    attempts.append(
+                        {
+                            "provider": f"browser/{browser_fallback}",
+                            "model": browser_fallback,
+                            "ok": False,
+                            "skipped": True,
+                            "error": ceiling_msg,
+                            "error_code": "capability_exceeded",
+                            "fast_failed": True,
+                            "rerouted_to": f"browser/{reroute_spec}",
+                            "raw_chars": raw_chars,
+                            "encoded_query_bytes": encoded_bytes,
+                            "duration_ms": 0,
+                        }
+                    )
+                    self._log(
+                        f"[gateway] pre-flight overflow on browser/{exec_prov} ({detail}); "
+                        f"rerouting to browser/{reroute_spec}"
+                    )
+                    rerouted_from = exec_prov
+                    reroute_reason = f"capability_exceeded ({detail})"
+                    browser_fallback = reroute_spec
+                    exec_prov = reroute_prov
+                    target_preset = reroute_preset
+                    target_thinking = reroute_thinking
+
+            async def _run_single_browser_attempt() -> Optional[Dict[str, Any]]:
+                nonlocal browser_fallback, exec_prov, target_preset, target_thinking, rerouted_from, reroute_reason
+                started_b = time.monotonic()
+                try:
+                    bres = await _invoke_browser_executor(
+                        exec_prov, browser_messages, target_preset, target_thinking, temporary_flag
+                    )
+                except Exception as berr:
+                    err_text_ex = str(berr) or type(berr).__name__
+                    err_code_ex, fast_failed_ex, _ = _classify_browser_error({"error": err_text_ex})
+                    ex_entry: Dict[str, Any] = {
                         "provider": f"browser/{browser_fallback}",
                         "model": browser_fallback,
                         "ok": False,
-                        "error": str(berr) or type(berr).__name__,
+                        "error": err_text_ex,
                         "duration_ms": int((time.monotonic() - started_b) * 1000),
                     }
-                )
-                return None
-            duration_b = int((time.monotonic() - started_b) * 1000)
-            if isinstance(bres, dict) and bres.get("ok"):
-                raw_content_b = str(bres.get("content") or bres.get("result") or "")
-                content_b, parsed_tool_calls = _parse_browser_tool_calls(raw_content_b, tools)
-                used_b = str(bres.get("provider") or browser_fallback)
-                if tools:
-                    self._log(
-                        f"[gateway] browser/{used_b} parsed_tool_calls={len(parsed_tool_calls)} "
-                        f"raw_chars={len(raw_content_b)} clean_chars={len(content_b)}"
-                    )
-                attempts.append(
-                    {
+                    if err_code_ex:
+                        ex_entry["error_code"] = err_code_ex
+                    if fast_failed_ex:
+                        ex_entry["fast_failed"] = True
+                    if rerouted_from:
+                        ex_entry["rerouted_from"] = rerouted_from
+                        ex_entry["reroute_reason"] = reroute_reason
+                    attempts.append(ex_entry)
+                    if err_code_ex in BROWSER_ERROR_COOLDOWNS_S:
+                        self.mark_rate_limited(
+                            f"browser/{exec_prov}",
+                            cooldown_s=BROWSER_ERROR_COOLDOWNS_S[err_code_ex],
+                        )
+                    return None
+                duration_b = int((time.monotonic() - started_b) * 1000)
+                if isinstance(bres, dict) and bres.get("ok"):
+                    raw_content_b = str(bres.get("content") or bres.get("result") or "")
+                    content_b, parsed_tool_calls = _parse_browser_tool_calls(raw_content_b, tools)
+                    used_b = str(bres.get("provider") or exec_prov)
+
+                    # Guard against truncated or malformed <tool_call> tags leaking into upstream history.
+                    if tools and not parsed_tool_calls and re.search(r"<tool_call\b", raw_content_b, re.IGNORECASE):
+                        retry_msgs = list(browser_messages) + [
+                            {"role": "assistant", "content": raw_content_b[:600]},
+                            {
+                                "role": "user",
+                                "content": (
+                                    "Your previous <tool_call> block was truncated or malformed and could not be parsed. "
+                                    'Retry ONCE using exact delimiters: <tool_call name="TOOL_NAME"><arg name="arg_name">value</arg></tool_call>. '
+                                    "Put multiline code/text verbatim inside <arg>...</arg> without JSON string escaping."
+                                ),
+                            },
+                        ]
+                        retry_caps = get_browser_provider_capabilities(exec_prov)
+                        retry_allowed = True
+                        if retry_caps:
+                            retry_measured = _measure_browser_prompt(retry_msgs, redact_outbound_secrets=redact_outbound)
+                            r_max_chars = int(retry_caps.get("max_prompt_chars") or 0)
+                            r_max_encoded = int(retry_caps.get("max_encoded_query_bytes") or 0)
+                            if (r_max_chars > 0 and retry_measured["raw_chars"] > r_max_chars) or (
+                                r_max_encoded > 0 and retry_measured["encoded_query_bytes"] > r_max_encoded
+                            ):
+                                retry_allowed = False
+                                self._log(
+                                    f"[gateway] skipping malformed <tool_call> retry on browser/{used_b}: "
+                                    f"retry prompt exceeds ceiling ({retry_measured['raw_chars']} chars / "
+                                    f"{retry_measured['encoded_query_bytes']} bytes)"
+                                )
+                        if retry_allowed:
+                            self._log(
+                                f"[gateway] browser/{used_b} emitted malformed/truncated <tool_call>; retrying once with delimiter reminder"
+                            )
+                            try:
+                                bres_retry = await _invoke_browser_executor(
+                                    exec_prov, retry_msgs, target_preset, target_thinking, temporary_flag
+                                )
+                            except Exception:
+                                bres_retry = None
+                            if isinstance(bres_retry, dict) and bres_retry.get("ok"):
+                                raw_retry = str(bres_retry.get("content") or bres_retry.get("result") or "")
+                                content_retry, calls_retry = _parse_browser_tool_calls(raw_retry, tools)
+                                if calls_retry or not re.search(r"<tool_call\b", raw_retry, re.IGNORECASE):
+                                    raw_content_b = raw_retry
+                                    content_b = content_retry
+                                    parsed_tool_calls = calls_retry
+                                    bres = bres_retry
+                        if not parsed_tool_calls and re.search(r"<tool_call\b", content_b, re.IGNORECASE):
+                            stripped = re.sub(r"<tool_call\b[\s\S]*$", "", content_b, flags=re.IGNORECASE).strip()
+                            content_b = stripped or (
+                                "[Snapgent Gateway] Browser output had a truncated or malformed <tool_call> block and was discarded after retry."
+                            )
+
+                    if tools:
+                        self._log(
+                            f"[gateway] browser/{used_b} parsed_tool_calls={len(parsed_tool_calls)} "
+                            f"raw_chars={len(raw_content_b)} clean_chars={len(content_b)}"
+                        )
+                    ok_attempt: Dict[str, Any] = {
                         "provider": f"browser/{used_b}",
                         "model": used_b,
                         "ok": True,
                         "duration_ms": duration_b,
                     }
-                )
-                assistant_message: Dict[str, Any] = {"role": "assistant", "content": content_b}
-                if parsed_tool_calls:
-                    assistant_message["tool_calls"] = parsed_tool_calls
-                return {
-                    "ok": True,
-                    "provider": "browser",
-                    "model": used_b,
-                    "content": content_b,
-                    "message": assistant_message,
-                    "usage": {},
-                    "raw": bres,
-                    "attempts": attempts,
-                }
-            err_b = (bres.get("error") if isinstance(bres, dict) else None) or "Browser extension execution failed."
-            attempts.append(
-                {
+                    if rerouted_from:
+                        ok_attempt["rerouted_from"] = rerouted_from
+                        ok_attempt["reroute_reason"] = reroute_reason
+                    attempts.append(ok_attempt)
+                    assistant_message: Dict[str, Any] = {"role": "assistant", "content": content_b}
+                    if parsed_tool_calls:
+                        assistant_message["tool_calls"] = parsed_tool_calls
+                    usage_b = _estimate_usage(messages, content_b, parsed_tool_calls)
+                    res_obj: Dict[str, Any] = {
+                        "ok": True,
+                        "provider": "browser",
+                        "model": used_b,
+                        "route_target": browser_fallback,
+                        "content": content_b,
+                        "message": assistant_message,
+                        "usage": usage_b,
+                        "raw": bres,
+                        "attempts": attempts,
+                    }
+                    if rerouted_from:
+                        res_obj["rerouted_from"] = rerouted_from
+                        res_obj["reroute_reason"] = reroute_reason
+                    return res_obj
+
+                err_code, fast_failed, err_b = _classify_browser_error(bres)
+                fail_entry: Dict[str, Any] = {
                     "provider": f"browser/{browser_fallback}",
                     "model": browser_fallback,
                     "ok": False,
-                    "error": str(err_b),
+                    "error": err_b,
                     "duration_ms": duration_b,
                 }
-            )
-            return None
+                if err_code:
+                    fail_entry["error_code"] = err_code
+                if fast_failed:
+                    fail_entry["fast_failed"] = True
+                if rerouted_from:
+                    fail_entry["rerouted_from"] = rerouted_from
+                    fail_entry["reroute_reason"] = reroute_reason
+                attempts.append(fail_entry)
+
+                if err_code in BROWSER_ERROR_COOLDOWNS_S:
+                    self.mark_rate_limited(
+                        f"browser/{exec_prov}",
+                        cooldown_s=BROWSER_ERROR_COOLDOWNS_S[err_code],
+                    )
+
+                if err_code == "http_413_too_long" and exec_prov == "aimode" and fallback:
+                    prov_caps = get_browser_provider_capabilities(exec_prov)
+                    rr_spec = str((prov_caps or {}).get("overflow_reroute") or "").strip()
+                    rr_prov, rr_preset, rr_thinking = _parse_browser_target(rr_spec)
+                    if rr_prov and not _browser_provider_attempted(attempts, rr_prov):
+                        fail_entry["rerouted_to"] = f"browser/{rr_spec}"
+                        self._log(
+                            f"[gateway] post-execution http_413_too_long on browser/{exec_prov}; "
+                            f"rerouting once to browser/{rr_spec}"
+                        )
+                        rerouted_from = exec_prov
+                        reroute_reason = "http_413_too_long"
+                        browser_fallback = rr_spec
+                        exec_prov = rr_prov
+                        target_preset = rr_preset
+                        target_thinking = rr_thinking
+                        return await _run_single_browser_attempt()
+
+                return None
+
+            return await _run_single_browser_attempt()
+
+        def _attach_error_meta(err_payload: Dict[str, Any]) -> Dict[str, Any]:
+            if attempts:
+                last_att = attempts[-1]
+                if last_att.get("error_code"):
+                    err_payload["error_code"] = last_att["error_code"]
+                if "fast_failed" in last_att or last_att.get("error_code") in BROWSER_FAST_FAIL_CODES:
+                    err_payload["fast_failed"] = bool(last_att.get("fast_failed", True))
+                if last_att.get("rerouted_from"):
+                    err_payload["rerouted_from"] = last_att["rerouted_from"]
+                    err_payload["reroute_reason"] = last_att.get("reroute_reason", "")
+            return err_payload
 
         if not candidates:
             browser_res = await _try_browser()
             if browser_res:
+                if browser_res.get("rerouted_from") or len(attempts) > 1:
+                    self._metrics["total_fallbacks"] += 1
                 return browser_res
+            self._metrics["total_errors"] += 1
             last_err = attempts[-1]["error"] if attempts else "No enabled OpenAI-compatible provider matched the request."
-            return {
-                "ok": False,
-                "error": last_err,
-                "attempts": attempts,
-                "fallback_browser": browser_fallback,
-            }
+            return _attach_error_meta(
+                {
+                    "ok": False,
+                    "error": last_err,
+                    "attempts": attempts,
+                    "fallback_browser": browser_fallback,
+                }
+            )
         for pid, mname in candidates:
             cfg = self.providers[pid]
             base_url = _validate_base_url(cfg["baseUrl"]).rstrip("/")
@@ -935,13 +1693,19 @@ class AIGateway:
             )
             if len(attempts) > 1:
                 self._metrics["total_fallbacks"] += 1
+            raw_usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+            api_usage = raw_usage if raw_usage.get("total_tokens") else _estimate_usage(
+                messages,
+                str(content or ""),
+                message.get("tool_calls") if isinstance(message, dict) else None,
+            )
             return {
                 "ok": True,
                 "provider": pid,
                 "model": mname,
                 "content": str(content or ""),
                 "message": message if isinstance(message, dict) else {"role": "assistant", "content": str(content or "")},
-                "usage": data.get("usage") if isinstance(data.get("usage"), dict) else {},
+                "usage": api_usage,
                 "raw": data,
                 "attempts": attempts,
             }
@@ -954,12 +1718,14 @@ class AIGateway:
 
         self._metrics["total_errors"] += 1
         last_err = attempts[-1]["error"] if attempts else "All providers failed."
-        return {
-            "ok": False,
-            "error": f"All API providers failed. Last error: {last_err}",
-            "attempts": attempts,
-            "fallback_browser": browser_fallback,
-        }
+        return _attach_error_meta(
+            {
+                "ok": False,
+                "error": f"All API providers failed. Last error: {last_err}",
+                "attempts": attempts,
+                "fallback_browser": browser_fallback,
+            }
+        )
 
     async def run_subagent(
         self,
@@ -973,10 +1739,18 @@ class AIGateway:
         max_turns: int = 8,
         approved_destructive: bool = False,
         check_stopped: Optional[Callable[[], bool]] = None,
+        fallback: bool = True,
     ) -> Dict[str, Any]:
         """Run an isolated headless subagent via OpenAI-compatible API or thin browser pipe with MCP tool loop."""
         server = mcp_servers.get(target_server) if allow_tools else None
         openai_tools = _mcp_tools_to_openai(server.tools) if (server and server.alive and server.tools) else None
+
+        def _target_is_aimode(prov_arg: Optional[str], model_arg: Optional[str], allow_fb: bool) -> bool:
+            cands, b_fb = self.resolve_route(provider=prov_arg, model=model_arg, fallback=allow_fb)
+            if not cands and b_fb:
+                b_prov, _, _ = _parse_browser_target(b_fb)
+                return b_prov == "aimode"
+            return False
 
         system_prompt = (
             "You are a concise, autonomous Snapgent subagent delegated by a parent AI session. "
@@ -984,6 +1758,17 @@ class AIGateway:
         )
         if openai_tools:
             system_prompt += f" You have access to MCP tools on target server '{target_server}'."
+            if _target_is_aimode(provider, model, bool(fallback)):
+                tool_names = {
+                    str((t.get("function") or {}).get("name") or "")
+                    for t in openai_tools
+                    if isinstance(t, dict)
+                }
+                if tool_names & {"read_file", "read_files", "read_file_lines", "search_files"}:
+                    system_prompt += (
+                        " Prefer targeted read_file_lines or search_files over full read_file calls "
+                        "to keep prompts compact."
+                    )
 
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
@@ -991,10 +1776,13 @@ class AIGateway:
         ]
 
         deadline = time.monotonic() + max(10.0, timeout)
+        redact_outbound = bool(self.security.get("redactOutboundSecrets", True))
         active_provider = provider
         active_model = model
         last_provider = provider or ""
         last_model = model or ""
+        first_reroute_from = ""
+        first_reroute_reason = ""
 
         for _turn in range(max_turns):
             if check_stopped and check_stopped():
@@ -1012,16 +1800,17 @@ class AIGateway:
                     "model": last_model,
                     "error": "Gateway subagent timed out.",
                 }
+            turn_fallback = (_turn == 0) and bool(fallback)
             res = await self.chat_completion(
                 messages=messages,
                 provider=active_provider,
                 model=active_model,
                 tools=openai_tools,
-                fallback=(_turn == 0),
+                fallback=turn_fallback,
                 timeout=min(remaining, 120.0),
             )
             if not res.get("ok"):
-                return {
+                err_out: Dict[str, Any] = {
                     "ok": False,
                     "provider": last_provider,
                     "model": last_model,
@@ -1029,22 +1818,116 @@ class AIGateway:
                     "fallback_browser": res.get("fallback_browser"),
                     "attempts": res.get("attempts", []),
                 }
+                if res.get("error_code"):
+                    err_out["error_code"] = res["error_code"]
+                if "fast_failed" in res:
+                    err_out["fast_failed"] = bool(res["fast_failed"])
+                if res.get("rerouted_from") or first_reroute_from:
+                    err_out["rerouted_from"] = res.get("rerouted_from") or first_reroute_from
+                    err_out["reroute_reason"] = res.get("reroute_reason") or first_reroute_reason
+                return err_out
 
             last_provider = res["provider"]
             last_model = res["model"]
-            active_provider = f"browser/{last_model}" if last_provider == "browser" else last_provider
+            route_target = str(res.get("route_target") or last_model or "").strip()
+            active_provider = f"browser/{route_target}" if last_provider == "browser" else last_provider
             active_model = "" if last_provider == "browser" else last_model
+            if res.get("rerouted_from") and not first_reroute_from:
+                first_reroute_from = str(res.get("rerouted_from") or "")
+                first_reroute_reason = str(res.get("reroute_reason") or "")
             assistant_msg = res["message"]
             tool_calls = assistant_msg.get("tool_calls") if isinstance(assistant_msg, dict) else None
 
             if not tool_calls or not server or not server.alive:
-                return {
+                ok_out: Dict[str, Any] = {
                     "ok": True,
                     "provider": last_provider,
                     "model": last_model,
                     "result": str(res.get("content") or "").strip(),
                     "via": "gateway",
                 }
+                if first_reroute_from:
+                    ok_out["rerouted_from"] = first_reroute_from
+                    ok_out["reroute_reason"] = first_reroute_reason
+                return ok_out
+
+            next_is_aimode = _target_is_aimode(active_provider, active_model, False)
+
+            def _format_tool_output_for_turn(
+                t_call_id: str,
+                t_name: str,
+                t_args: Dict[str, Any],
+                raw_text: str,
+            ) -> str:
+                if not next_is_aimode:
+                    return raw_text[:32000]
+                aimode_caps = BROWSER_PROVIDER_CAPABILITIES["aimode"]
+                max_chars = int(aimode_caps["max_prompt_chars"])
+                max_bytes = int(aimode_caps["max_encoded_query_bytes"])
+                safe_chars = max(1000, max_chars - 1500)
+                safe_bytes = max(1500, max_bytes - 2500)
+                cand_msgs = messages + [
+                    {
+                        "role": "tool",
+                        "tool_call_id": t_call_id,
+                        "name": t_name,
+                        "content": raw_text,
+                    }
+                ]
+                cand_prompt_msgs = _inject_browser_tools_prompt(cand_msgs, openai_tools) if openai_tools else cand_msgs
+                cand_measured = _measure_browser_prompt(cand_prompt_msgs, redact_outbound_secrets=redact_outbound)
+                if (
+                    len(raw_text) <= 6000
+                    and cand_measured["raw_chars"] <= safe_chars
+                    and cand_measured["encoded_query_bytes"] <= safe_bytes
+                ):
+                    return raw_text
+
+                handle_id = f"tool_{uuid.uuid4().hex[:12]}"
+                total_lines = raw_text.count("\n") + 1
+                while len(self._external_tool_outputs) >= 64:
+                    oldest_key = next(iter(self._external_tool_outputs))
+                    self._external_tool_outputs.pop(oldest_key, None)
+                self._external_tool_outputs[handle_id] = {
+                    "handle_id": handle_id,
+                    "server": target_server,
+                    "tool_name": t_name,
+                    "arguments": t_args,
+                    "content": raw_text,
+                    "chars": len(raw_text),
+                    "lines": total_lines,
+                    "created_at": time.time(),
+                }
+                path_hint = str(t_args.get("path") or t_args.get("file_path") or "").strip()
+                range_hint = (
+                    f"Use read_file_lines(path={path_hint!r}, start_line=1, end_line=120) or search_files to inspect targeted lines."
+                    if path_hint
+                    else "Use read_file_lines (with start_line/end_line) or search_files to inspect targeted lines."
+                )
+                notice = ""
+                for preview_len in (400, 120, 0):
+                    preview = raw_text[:preview_len]
+                    notice = (
+                        f"[EXTERNALIZED_TOOL_OUTPUT handle={handle_id} tool={t_name} "
+                        f"chars={len(raw_text)} lines={total_lines}]\n"
+                        f"Full output stored under gateway handle '{handle_id}' to respect aimode prompt budget. "
+                        f"{range_hint}"
+                    )
+                    if preview:
+                        notice += f"\nPreview (first {len(preview)} chars):\n{preview}"
+                    test_msgs = messages + [
+                        {
+                            "role": "tool",
+                            "tool_call_id": t_call_id,
+                            "name": t_name,
+                            "content": notice,
+                        }
+                    ]
+                    test_prompt_msgs = _inject_browser_tools_prompt(test_msgs, openai_tools) if openai_tools else test_msgs
+                    test_measured = _measure_browser_prompt(test_prompt_msgs, redact_outbound_secrets=redact_outbound)
+                    if test_measured["raw_chars"] <= max_chars and test_measured["encoded_query_bytes"] <= max_bytes:
+                        return notice
+                return notice
 
             messages.append(assistant_msg)
             for call in tool_calls:
@@ -1143,7 +2026,7 @@ class AIGateway:
                             if isinstance(item, dict) and item.get("type") == "text"
                         ]
                         tool_text = "\n".join(text_parts) or json.dumps(tool_res, ensure_ascii=False)
-                        if self.security.get("redactOutboundSecrets", True):
+                        if redact_outbound:
                             tool_text = redact_secrets(tool_text)
                         if cache_key and not tool_res.get("isError"):
                             self._tool_cache[cache_key] = (time.monotonic() + self.tool_cache_ttl_s, tool_text)
@@ -1155,7 +2038,7 @@ class AIGateway:
                         "role": "tool",
                         "tool_call_id": call_id,
                         "name": tool_name,
-                        "content": tool_text[:32000],
+                        "content": _format_tool_output_for_turn(call_id, tool_name, parsed_args, tool_text),
                     }
                 )
 
@@ -1198,6 +2081,7 @@ class AIGateway:
                 item_target = str(item.get("target_server") or target_server)
                 item_allow_tools = item.get("allow_tools", allow_tools) is not False
                 item_timeout = float(item.get("timeout") or timeout)
+                item_fallback = item.get("fallback", True) is not False
             else:
                 task_text = str(item or "").strip()
                 item_provider = provider
@@ -1205,6 +2089,7 @@ class AIGateway:
                 item_target = target_server
                 item_allow_tools = allow_tools
                 item_timeout = timeout
+                item_fallback = True
             if not task_text:
                 return {"index": index, "ok": False, "error": f"Task at index {index} is empty."}
             out = await self.run_subagent(
@@ -1217,6 +2102,7 @@ class AIGateway:
                 timeout=item_timeout,
                 approved_destructive=approved_destructive,
                 check_stopped=check_stopped,
+                fallback=item_fallback,
             )
             return {"index": index, **out}
 
@@ -1455,6 +2341,9 @@ async def start_http_gateway(
                 payload = {
                     "providers": bridge.gateway.list_providers(),
                     "routing": bridge.gateway.routing,
+                    "browser_capabilities": {
+                        k: dict(v) for k, v in BROWSER_PROVIDER_CAPABILITIES.items()
+                    },
                 }
                 writer.write(_http_response(200, "OK", json.dumps(payload).encode("utf-8"), cors_origin=cors_origin))
                 await writer.drain()
@@ -1618,6 +2507,7 @@ async def start_http_gateway(
                             tools=req_json.get("tools"),
                             fallback=req_json.get("fallback", True),
                             force_browser=force_browser,
+                            reasoning_effort=req_json.get("reasoning_effort"),
                         )
                     )
                     try:
@@ -1634,7 +2524,20 @@ async def start_http_gateway(
                     completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
                     created = int(time.time())
                     if not result.get("ok"):
-                        err_ev = {"error": {"message": result.get("error") or "Gateway error", "type": "gateway_error"}}
+                        err_code = str(result.get("error_code") or "").strip()
+                        is_cap_err = err_code == "capability_exceeded"
+                        err_obj: Dict[str, Any] = {
+                            "message": result.get("error") or "Gateway error",
+                            "type": "capability_exceeded" if is_cap_err else "gateway_error",
+                        }
+                        if err_code:
+                            err_obj["code"] = err_code
+                            err_obj["error_code"] = err_code
+                        if "fast_failed" in result:
+                            err_obj["fast_failed"] = bool(result.get("fast_failed"))
+                        if result.get("attempts"):
+                            err_obj["attempts"] = result.get("attempts")
+                        err_ev = {"error": err_obj}
                         writer.write(f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode("utf-8"))
                         await writer.drain()
                         return
@@ -1642,6 +2545,9 @@ async def start_http_gateway(
                     msg_obj = result.get("message") if isinstance(result.get("message"), dict) else {}
                     tool_calls_out = msg_obj.get("tool_calls") if isinstance(msg_obj.get("tool_calls"), list) else []
                     finish_reason = "tool_calls" if tool_calls_out else "stop"
+                    usage_out = result.get("usage") if isinstance(result.get("usage"), dict) and result.get("usage") else _estimate_usage(
+                        messages, str(result.get("content") or ""), tool_calls_out
+                    )
                     delta_payload: Dict[str, Any] = {"role": "assistant"}
                     if result.get("content") or not tool_calls_out:
                         delta_payload["content"] = result.get("content", "")
@@ -1671,10 +2577,20 @@ async def start_http_gateway(
                         "created": created,
                         "model": model_label,
                         "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+                        "usage": usage_out,
+                    }
+                    usage_chunk = {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model_label,
+                        "choices": [],
+                        "usage": usage_out,
                     }
                     sse_body = (
                         f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
                         f"data: {json.dumps(done_chunk, ensure_ascii=False)}\n\n"
+                        f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n"
                         "data: [DONE]\n\n"
                     ).encode("utf-8")
                     writer.write(sse_body)
@@ -1690,16 +2606,25 @@ async def start_http_gateway(
                     tools=req_json.get("tools"),
                     fallback=req_json.get("fallback", True),
                     force_browser=force_browser,
+                    reasoning_effort=req_json.get("reasoning_effort"),
                 )
                 if not result.get("ok"):
-                    err_payload = {
-                        "error": {
-                            "message": result.get("error") or "Gateway error",
-                            "type": "gateway_error",
-                            "attempts": result.get("attempts", []),
-                        }
+                    err_code = str(result.get("error_code") or "").strip()
+                    is_cap_err = err_code == "capability_exceeded"
+                    err_obj_ns: Dict[str, Any] = {
+                        "message": result.get("error") or "Gateway error",
+                        "type": "capability_exceeded" if is_cap_err else "gateway_error",
+                        "attempts": result.get("attempts", []),
                     }
-                    writer.write(_http_response(502, "Bad Gateway", json.dumps(err_payload).encode("utf-8"), cors_origin=cors_origin))
+                    if err_code:
+                        err_obj_ns["code"] = err_code
+                        err_obj_ns["error_code"] = err_code
+                    if "fast_failed" in result:
+                        err_obj_ns["fast_failed"] = bool(result.get("fast_failed"))
+                    err_payload = {"error": err_obj_ns}
+                    http_status = 413 if is_cap_err else 502
+                    http_reason = "Payload Too Large" if is_cap_err else "Bad Gateway"
+                    writer.write(_http_response(http_status, http_reason, json.dumps(err_payload).encode("utf-8"), cors_origin=cors_origin))
                     await writer.drain()
                     return
 
@@ -1708,6 +2633,17 @@ async def start_http_gateway(
                 model_label = f"{result['provider']}/{result['model']}"
                 msg_obj = result.get("message") if isinstance(result.get("message"), dict) else {"role": "assistant", "content": result.get("content", "")}
                 finish_reason = "tool_calls" if isinstance(msg_obj.get("tool_calls"), list) and msg_obj.get("tool_calls") else "stop"
+
+                snapgent_meta: Dict[str, Any] = {
+                    "provider": result["provider"],
+                    "model": result["model"],
+                    "attempts": result.get("attempts", []),
+                }
+                if result.get("rerouted_from"):
+                    snapgent_meta["rerouted_from"] = result["rerouted_from"]
+                    snapgent_meta["reroute_reason"] = result.get("reroute_reason", "")
+                if result.get("route_target"):
+                    snapgent_meta["route_target"] = result["route_target"]
 
                 resp_payload = {
                     "id": completion_id,
@@ -1718,11 +2654,7 @@ async def start_http_gateway(
                         {"index": 0, "message": msg_obj, "finish_reason": finish_reason}
                     ],
                     "usage": result.get("usage") or {},
-                    "snapgent_meta": {
-                        "provider": result["provider"],
-                        "model": result["model"],
-                        "attempts": result.get("attempts", []),
-                    },
+                    "snapgent_meta": snapgent_meta,
                 }
                 writer.write(_http_response(200, "OK", json.dumps(resp_payload, ensure_ascii=False).encode("utf-8"), cors_origin=cors_origin))
                 await writer.drain()

@@ -393,6 +393,64 @@
       font-size: 10.5px;
       background: rgba(255, 255, 255, 0.08);
     }
+
+    /* Worker & Model Picker */
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text);
+      margin-bottom: 10px;
+      cursor: pointer;
+    }
+    .checkbox-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .picker-grid {
+      display: grid;
+      grid-template-columns: 1.3fr 1fr;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .picker-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 10.5px;
+      color: #b8b8c4;
+    }
+    .picker-full { margin-bottom: 8px; }
+    .picker-select,
+    .picker-input {
+      width: 100%;
+      min-height: 30px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 11.5px;
+    }
+    .picker-select:focus-visible,
+    .picker-input:focus-visible,
+    .checkbox-row input[type="checkbox"]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .picker-actions {
+      display: flex;
+      justify-content: flex-end;
+    }
+    #pickerSaveStatus {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--ok);
+    }
   </style>
 </head>
 <body>
@@ -460,6 +518,60 @@
       </div>
       <div class="metrics-grid" id="metricsGrid"></div>
       <div class="metrics-detail" id="metricsDetail"></div>
+    </section>
+
+    <section class="card" id="workerModelCard">
+      <div class="panel-head">
+        <span>Worker &amp; Model Picker</span>
+        <span id="pickerSaveStatus" aria-live="polite"></span>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="tempPoolToggle" checked />
+        <span>Temporary worker pool (1 background tab)</span>
+      </label>
+      <div class="picker-grid">
+        <label class="picker-field">
+          <span>Provider</span>
+          <select class="picker-select" id="pickerProvider">
+            <option value="aimode">Google AI Mode</option>
+            <option value="gemini">Gemini</option>
+            <option value="claude">Claude</option>
+            <option value="chatgpt">ChatGPT</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="qwen">Qwen</option>
+            <option value="grok">Grok</option>
+            <option value="kimi">Kimi</option>
+            <option value="glm">GLM</option>
+            <option value="mistral">Mistral</option>
+            <option value="meta">Meta AI</option>
+            <option value="arena">Arena</option>
+            <option value="ptero">Ptero</option>
+          </select>
+        </label>
+        <label class="picker-field">
+          <span>Thinking</span>
+          <select class="picker-select" id="pickerThinking">
+            <option value="">Web default</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </label>
+      </div>
+      <label class="picker-field picker-full">
+        <span>Model preset (depends on provider web UI)</span>
+        <input class="picker-input" id="pickerModel" type="text" placeholder="e.g. 4 Carbon, 4 Argon, 3.1 Pro" list="pickerModelSuggestions" autocomplete="off" />
+        <datalist id="pickerModelSuggestions">
+          <option value="4 Carbon"></option>
+          <option value="4 Argon"></option>
+          <option value="4 Hydrogen"></option>
+          <option value="3.1 Pro"></option>
+          <option value="Auto"></option>
+        </datalist>
+      </label>
+      <div class="picker-actions">
+        <button class="panel-link" id="pickerSaveBtn" type="button">Save Preset</button>
+      </div>
     </section>
 
     <div class="actions">

@@ -363,7 +363,7 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
   function toolsReminder(tools, targetName = "VS Code", serverId = "vscode") {
     const toolsString =
       `  list_commands(server: "${serverId}") - list available ${targetName} commands with full parameter details\n` +
-      `  spawn_subagent(task, provider?, model?, fallback?, auto_close?, temporary?) - delegate an isolated subtask to a local/OpenAI-compatible gateway provider (e.g. ollama, lmstudio, openrouter, auto) or a browser tab (claude, chatgpt, qwen, deepseek, gemini, grok, mistral, meta, kimi, glm, arena, ptero) and get its final summary\n` +
+      `  spawn_subagent(task, provider?, model?, fallback?, auto_close?, temporary?) - delegate an isolated subtask to a local/OpenAI-compatible gateway provider (e.g. ollama, lmstudio, openrouter, auto) or a browser tab (aimode, claude, chatgpt, qwen, deepseek, gemini, grok, mistral, meta, kimi, glm, arena, ptero) and get its final summary\n` +
       `  spawn_subagents(tasks, provider?, model?, fallback?, auto_close?, temporary?) - run multiple subtasks in parallel across gateway API providers or browser tabs (up to 6) and return all summaries\n` +
       compactTools(tools);
     return (

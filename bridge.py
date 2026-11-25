@@ -1525,7 +1525,11 @@ class Bridge:
         self,
         provider: str,
         messages: List[Dict[str, Any]],
-        timeout: float = 180.0,
+        timeout: float = 300.0,
+        temporary: bool = True,
+        model_preset: str = "",
+        thinking_level: str = "",
+        reuse_worker: bool = True,
     ) -> Dict[str, Any]:
         async with self._client_lock:
             ext_candidates = [
@@ -1641,7 +1645,9 @@ class Bridge:
         has_pure = "browser_chat_pure_inference" in (chosen_meta.get("capabilities") or [])
         log(
             f"[browser_chat] -> start id={req_id} provider={provider} client={client_label} "
-            f"ver={client_ver} pure={has_pure} msgs={len(messages)} prompt_chars={len(prompt)} timeout_ms={timeout_ms}"
+            f"ver={client_ver} pure={has_pure} temp={bool(temporary)} "
+            f"model={model_preset or 'default'} think={thinking_level or 'default'} "
+            f"msgs={len(messages)} prompt_chars={len(prompt)} timeout_ms={timeout_ms}"
         )
         if not has_pure:
             log(
@@ -1658,6 +1664,10 @@ class Bridge:
                 "timeout": timeout_ms,
                 "allow_tools": False,
                 "auto_close": True,
+                "temporary": bool(temporary),
+                "model_preset": str(model_preset or ""),
+                "thinking_level": str(thinking_level or ""),
+                "reuse_worker": bool(reuse_worker),
             },
         )
         try:
@@ -1665,9 +1675,27 @@ class Bridge:
         except asyncio.TimeoutError:
             self._browser_pending.pop(req_id, None)
             self._browser_pending_clients.pop(req_id, None)
+            try:
+                await self._send_client(
+                    client,
+                    {"type": "browser_chat_cancel", "id": req_id, "provider": provider, "reason": "timeout"},
+                )
+            except Exception:
+                pass
             dur_ms = int((time.monotonic() - started_at) * 1000)
             log(f"[browser_chat] <- timeout id={req_id} provider={provider} duration_ms={dur_ms}")
             return {"ok": False, "error": f"Browser provider '{provider}' timed out."}
+        except asyncio.CancelledError:
+            self._browser_pending.pop(req_id, None)
+            self._browser_pending_clients.pop(req_id, None)
+            try:
+                await self._send_client(
+                    client,
+                    {"type": "browser_chat_cancel", "id": req_id, "provider": provider, "reason": "cancelled"},
+                )
+            except Exception:
+                pass
+            raise
         dur_ms = int((time.monotonic() - started_at) * 1000)
         if isinstance(res, dict) and res.get("ok"):
             used_provider = str(res.get("provider") or provider)
