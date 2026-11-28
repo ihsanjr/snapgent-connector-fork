@@ -1687,6 +1687,27 @@
   // ════════════════════════════════════════════════════════════════════════
   //  AGENTIC LOOP
   // ════════════════════════════════════════════════════════════════════════
+  // Sends the next queued message once the agent finished cleanly. A user Stop or an
+  // error pauses the queue instead (the user decides via Resume). Never runs in subagents.
+  async function queueMaybeFlush() {
+    if (A.queueFlushing || A.running || A.starting || A.injecting || A.subagent || !A.started) return;
+    if (!ui.queue || ui.queue.size() === 0 || ui.queue.isPaused()) return;
+    if (!A.queueClean) { ui.queue.pause(); diag("queue.paused"); return; }
+    A.queueFlushing = true;
+    try {
+      const text = ui.queue.shift();
+      if (!text) return;
+      diag("queue.send", { text: text.slice(0, 60), left: ui.queue.size() });
+      const base = await submitAndGetBase(text);
+      await agentLoop(base);
+    } catch (e) {
+      diag("queue.error", { msg: String((e && e.message) || e) });
+      ui.queue.pause();
+    } finally {
+      A.queueFlushing = false;
+    }
+  }
+
   async function agentLoop(base) {
     if (A.running) return;
     A.running = true;
@@ -2028,7 +2049,7 @@
       ui.banner("warn", "Internal loop error", String((e && e.message) || e));
     } finally {
       clearPendingTurnObserver();
-      A.running = false;
+      A.queueClean = !A.stop && !A.userStopped && !A.lastError && !A.subagent; A.running = false;
       A.stop = false;
       // Keep the "Stopping…" state while the site's stream is still draining
       // after a user stop: the loop often ends BEFORE the native stop takes
@@ -2047,7 +2068,7 @@
       clearInterval(_wd);
       ui.inputCover(false); // lift the "Agent is working" cover when the loop ends
       P.setInputLock(false); // always unlock, even on error or stop
-      diag("loop.end");
+      diag("loop.end"); setTimeout(() => { queueMaybeFlush().catch(() => { }); }, 800);
     }
   }
 
@@ -5202,7 +5223,93 @@
     }
 
     build();
-    return { setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    // ── Message queue: type while the agent works; sent one by one after a clean finish ──
+    const queueApi = (() => {
+      const MAX = 10;
+      const items = [];
+      let paused = false, bar = null, listEl = null, inputEl = null, hintEl = null, resumeBtn = null;
+      const keyNow = () => { try { return P.conversationKey ? P.conversationKey() : ""; } catch { return ""; } };
+      function render() {
+        if (!bar) return;
+        listEl.textContent = "";
+        items.forEach((it, i) => {
+          const chip = document.createElement("div");
+          chip.style.cssText = "display:flex;align-items:center;gap:6px;padding:3px 6px;margin-bottom:4px;background:rgba(128,128,128,.25);border-radius:6px";
+          const t = document.createElement("span");
+          t.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+          t.textContent = (i + 1) + ". " + it.text.slice(0, 80);
+          const x = document.createElement("button");
+          x.textContent = "\u00d7";
+          x.title = "Remove from queue";
+          x.style.cssText = "background:none;border:0;color:inherit;cursor:pointer;font-size:14px";
+          x.addEventListener("click", () => { const k = items.indexOf(it); if (k >= 0) items.splice(k, 1); render(); });
+          chip.append(t, x);
+          listEl.appendChild(chip);
+        });
+        hintEl.textContent = paused ? "Queue paused (stopped or error)" : (items.length ? items.length + " queued" : "Type a message to queue it");
+        resumeBtn.style.display = paused && items.length ? "" : "none";
+      }
+      function ensureBar() {
+        if (bar) return;
+        bar = document.createElement("div");
+        bar.id = "zs-queue-bar";
+        bar.style.cssText = "position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:min(560px,92vw);z-index:2147483000;font:12px system-ui,sans-serif;background:#1f1f23;color:#eee;border:1px solid rgba(128,128,128,.5);border-radius:10px;padding:8px;box-shadow:0 4px 18px rgba(0,0,0,.4);display:none";
+        listEl = document.createElement("div");
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;gap:6px;align-items:center";
+        inputEl = document.createElement("input");
+        inputEl.type = "text";
+        inputEl.placeholder = "Queue next message (Enter)";
+        inputEl.style.cssText = "flex:1;padding:5px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.5);background:#2a2a30;color:#eee;font:inherit";
+        const stopKeys = (e) => e.stopPropagation();
+        inputEl.addEventListener("keydown", (e) => {
+          e.stopPropagation();
+          if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); add(inputEl.value); inputEl.value = ""; }
+        });
+        inputEl.addEventListener("keyup", stopKeys);
+        inputEl.addEventListener("keypress", stopKeys);
+        const addBtn = document.createElement("button");
+        addBtn.textContent = "Queue";
+        addBtn.style.cssText = "padding:5px 10px;border-radius:6px;border:0;cursor:pointer";
+        addBtn.addEventListener("click", () => { add(inputEl.value); inputEl.value = ""; });
+        resumeBtn = document.createElement("button");
+        resumeBtn.textContent = "Resume";
+        resumeBtn.style.cssText = "padding:5px 10px;border-radius:6px;border:0;cursor:pointer;display:none";
+        resumeBtn.addEventListener("click", () => resume());
+        hintEl = document.createElement("div");
+        hintEl.style.cssText = "margin-top:5px;opacity:.7";
+        row.append(inputEl, addBtn, resumeBtn);
+        bar.append(listEl, row, hintEl);
+        document.documentElement.appendChild(bar);
+        render();
+      }
+      function add(text) {
+        const clean = String(text || "").trim();
+        if (!clean || items.length >= MAX) return false;
+        items.push({ text: clean, key: keyNow() });
+        render();
+        return true;
+      }
+      function shift() {
+        // Only messages queued in THIS chat are sent here; others are dropped.
+        while (items.length) {
+          const it = items.shift();
+          if (!it.key || it.key === keyNow()) { render(); return it.text; }
+        }
+        render();
+        return "";
+      }
+      function pause() { paused = true; render(); }
+      function resume() { paused = false; A.queueClean = true; render(); queueMaybeFlush(); }
+      setInterval(() => {
+        const show = !!(A.running || A.starting || items.length);
+        if (show) ensureBar();
+        if (bar) bar.style.display = show ? "block" : "none";
+      }, 600);
+      return { add, shift, pause, resume, size: () => items.length, isPaused: () => paused };
+    })();
+
+    return { queue: queueApi, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The
