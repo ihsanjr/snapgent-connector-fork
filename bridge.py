@@ -38,6 +38,8 @@ from snapgent_security import (
     is_allowed_host,
     is_allowed_origin,
     load_security_config,
+    mode_auto_approves,
+    normalize_approval_mode,
     redact_secrets,
     rotate_tokens,
     verify_ws_credential,
@@ -382,11 +384,15 @@ class Bridge:
         self._reject_log: Dict[str, List[float]] = {}
         self.security = load_security_config(CONFIG_PATH)
         self.emergency_stopped = False
+        # Runtime approval mode ("ask" | "auto_edit" | "turbo"). Held only in memory so it
+        # always resets to "ask" on restart; changeable solely by an approver client.
+        self.approval_mode = "ask"
         self.gateway = AIGateway(
             CONFIG_PATH,
             logger=log,
             browser_executor=self.execute_browser_chat,
             approval_requester=self.request_tool_approval,
+            approval_mode_getter=lambda: self.approval_mode,
         )
 
     def _reject_ws_http(
@@ -557,6 +563,14 @@ class Bridge:
         if self.emergency_stopped:
             log(f"[security] emergency stop activated: {reason or 'manual'}")
             await self.broadcast({"type": "cancel_subagents", "reason": reason or "Emergency stop activated."})
+            # An emergency stop always drops auto-approval modes back to "ask".
+            if self.approval_mode != "ask":
+                previous_mode = self.approval_mode
+                self.approval_mode = "ask"
+                log(f"[security] approval mode {previous_mode} -> ask (emergency stop)")
+                await self.broadcast(
+                    {"type": "approval_mode_changed", "mode": "ask", "previous": previous_mode}
+                )
             # Also cancel any pending tool approvals immediately.
             for approval_id in list(self._pending_approvals):
                 await self._cancel_pending_approval(approval_id, reason="emergency_stop")
@@ -1080,6 +1094,61 @@ class Bridge:
             )
         elif kind == "approval_decision":
             await self.resolve_tool_approval(websocket, request)
+        elif kind in ("set_approval_mode", "get_approval_mode"):
+            meta = self._client_meta.get(websocket, {})
+            if kind == "set_approval_mode":
+                if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                    log(
+                        f"[security] rejected set_approval_mode from non-approver client "
+                        f"{meta.get('client_id') or '?'}"
+                    )
+                    await self._send_client(
+                        websocket,
+                        {
+                            "type": "approval_mode",
+                            "id": request_id,
+                            "ok": False,
+                            "mode": self.approval_mode,
+                            "error": "Client is not authorized to change the approval mode (approver token required).",
+                        },
+                    )
+                    return
+                requested = str(request.get("mode") or "").strip().lower().replace("-", "_")
+                new_mode = normalize_approval_mode(requested)
+                if requested != new_mode:
+                    await self._send_client(
+                        websocket,
+                        {
+                            "type": "approval_mode",
+                            "id": request_id,
+                            "ok": False,
+                            "mode": self.approval_mode,
+                            "error": "Invalid mode. Use one of: ask, auto_edit, turbo.",
+                        },
+                    )
+                    return
+                previous = self.approval_mode
+                self.approval_mode = new_mode
+                log(
+                    f"[security] approval mode {previous} -> {new_mode} "
+                    f"by {meta.get('client_id') or meta.get('client_type') or 'approver'}"
+                )
+                await self.broadcast(
+                    {
+                        "type": "approval_mode_changed",
+                        "mode": new_mode,
+                        "previous": previous,
+                    }
+                )
+            await self._send_client(
+                websocket,
+                {
+                    "type": "approval_mode",
+                    "id": request_id,
+                    "ok": True,
+                    "mode": self.approval_mode,
+                },
+            )
         elif kind == "studio_status":
             studio, studio_app, studio_proc = await self._studio_status()
             await self._send_client(
@@ -1215,9 +1284,23 @@ class Bridge:
                     "error": "Missing command",
                 })
                 return
+            terminal_turbo = normalize_approval_mode(self.approval_mode) == "turbo"
+            if terminal_turbo:
+                log(f"[security] AUTO-APPROVED by mode=turbo ide/run_terminal: {command_text[:200]}")
+                await self.broadcast(
+                    {
+                        "type": "tool_auto_approved",
+                        "id": request_id,
+                        "server": "ide",
+                        "tool": "run_terminal",
+                        "category": "destructive_tool",
+                        "mode": "turbo",
+                    }
+                )
             if (
                 self.security.get("requireApprovalForDestructive", True)
                 and not self.security.get("autoApproveDestructive", False)
+                and not terminal_turbo
             ):
                 req_label = str(meta.get("client_id") or meta.get("client_type") or "approver")
                 approval = await self.request_tool_approval(
@@ -1788,9 +1871,28 @@ class Bridge:
         # Never trust caller-supplied `"approved": true`. High-impact tools and
         # sensitive config/secret paths must be resolved out-of-DOM by an
         # authenticated approver UI via a server-issued approval_id.
+        # The runtime approval mode is server-held and approver-only, so it is the one
+        # sanctioned way to skip the prompt; it is always logged and broadcast.
+        mode_skips_prompt = mode_auto_approves(self.approval_mode, tool_name, decision, arguments)
+        if mode_skips_prompt:
+            log(
+                f"[security] AUTO-APPROVED by mode={self.approval_mode} "
+                f"{server.server_id}/{tool_name} category={decision.category}"
+            )
+            await self.broadcast(
+                {
+                    "type": "tool_auto_approved",
+                    "id": request_id,
+                    "server": server.server_id,
+                    "tool": tool_name,
+                    "category": decision.category,
+                    "mode": self.approval_mode,
+                }
+            )
         if (
             self.security.get("requireApprovalForDestructive", True)
             and not self.security.get("autoApproveDestructive", False)
+            and not mode_skips_prompt
             and decision.requires_approval
         ):
             meta = self._client_meta.get(websocket, {})

@@ -29,6 +29,7 @@ from snapgent_security import (
     is_allowed_host,
     is_allowed_origin,
     load_security_config,
+    mode_auto_approves,
     redact_secrets,
     verify_token,
 )
@@ -857,11 +858,13 @@ class AIGateway:
         logger: Optional[Callable[[str], None]] = None,
         browser_executor: Optional[Callable[..., Any]] = None,
         approval_requester: Optional[Callable[..., Any]] = None,
+        approval_mode_getter: Optional[Callable[[], str]] = None,
     ) -> None:
         self.config_path = config_path
         self._log = logger or (lambda _msg: None)
         self.browser_executor = browser_executor
         self.approval_requester = approval_requester
+        self.approval_mode_getter = approval_mode_getter
         self.providers: Dict[str, Dict[str, Any]] = {}
         self.routing: Dict[str, Any] = {
             "defaultProvider": "",
@@ -1959,9 +1962,22 @@ class AIGateway:
                     extra_destructive=self.security.get("extraDestructiveTools"),
                     gate_sensitive_paths=bool(self.security.get("gateSensitivePaths", True)),
                 )
+                live_mode = "ask"
+                if callable(self.approval_mode_getter):
+                    try:
+                        live_mode = str(self.approval_mode_getter() or "ask")
+                    except Exception:
+                        live_mode = "ask"
+                mode_skips_prompt = mode_auto_approves(live_mode, tool_name, decision, parsed_args)
+                if mode_skips_prompt:
+                    self._log(
+                        f"[security] AUTO-APPROVED by mode={live_mode} "
+                        f"{target_server}/{tool_name} category={decision.category} (gateway)"
+                    )
                 if (
                     self.security.get("requireApprovalForDestructive", True)
                     and not self.security.get("autoApproveDestructive", False)
+                    and not mode_skips_prompt
                     and decision.requires_approval
                 ):
                     if callable(self.approval_requester):

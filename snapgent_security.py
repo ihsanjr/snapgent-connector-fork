@@ -681,6 +681,65 @@ def compute_args_hash(arguments: Optional[Mapping[str, Any]]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+APPROVAL_MODES: Tuple[str, ...] = ("ask", "auto_edit", "turbo")
+DEFAULT_APPROVAL_MODE = "ask"
+
+# File-mutation tools that `auto_edit` mode may approve without prompting, but only
+# when the gate flagged them for a non-sensitive reason (never sensitive paths).
+AUTO_EDIT_TOOLS: Set[str] = {
+    "write_file",
+    "edit_file",
+    "apply_patch",
+    "create_file",
+    "move_file",
+    "copy_file",
+    "create_directory",
+    "write_binary_file",
+    "multi_edit",
+}
+
+SENSITIVE_CATEGORIES: Set[str] = {"sensitive_write", "sensitive_read"}
+
+
+def normalize_approval_mode(value: Any) -> str:
+    """Return a valid approval mode, falling back to the safe default `ask`."""
+    cleaned = str(value or "").strip().lower().replace("-", "_")
+    return cleaned if cleaned in APPROVAL_MODES else DEFAULT_APPROVAL_MODE
+
+
+def mode_auto_approves(
+    mode: Any,
+    tool_name: str,
+    decision: ToolGateDecision,
+    arguments: Optional[Mapping[str, Any]] = None,
+) -> bool:
+    """Return True if the runtime approval `mode` lets this gated call run without a prompt.
+
+    - `ask`: never (current behavior).
+    - `auto_edit`: only file-mutation tools, and never when the gate flagged a sensitive path.
+    - `turbo`: everything the gate would otherwise ask about, sensitive paths included.
+
+    The mode itself may only be changed by an authenticated approver client; callers can
+    never assert it per request.
+    """
+    if not decision.requires_approval:
+        return False
+    resolved = normalize_approval_mode(mode)
+    if resolved == "turbo":
+        return True
+    if resolved == "auto_edit":
+        bare = tool_name.split("/", 1)[-1].strip().lower()
+        if bare not in AUTO_EDIT_TOOLS or decision.category in SENSITIVE_CATEGORIES:
+            return False
+        # The gate checks destructive tools before paths, so a destructive-category call
+        # (e.g. write_binary_file) aimed at a sensitive path is not labelled sensitive.
+        # Re-check the arguments here so auto_edit can never skip those paths.
+        if arguments and check_sensitive_write_path(arguments):
+            return False
+        return True
+    return False
+
+
 def redact_secrets(text: str) -> str:
     """Mask common API keys, tokens, and private key blocks before sending text to external web chats."""
     if not isinstance(text, str) or not text:

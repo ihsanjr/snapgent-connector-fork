@@ -300,6 +300,22 @@ function render(s) {
     emStopBtn.textContent = s.emergencyStopped ? "▶ Clear Emergency Stop" : "■ Emergency Stop";
     emStopBtn.dataset.active = s.emergencyStopped ? "1" : "0";
   }
+  const modeSel = document.getElementById("approvalMode");
+  const modeHint = document.getElementById("approvalModeHint");
+  if (modeSel) {
+    const mode = ["ask", "auto_edit", "turbo"].includes(s.approvalMode) ? s.approvalMode : "ask";
+    if (document.activeElement !== modeSel) modeSel.value = mode;
+    modeSel.disabled = !s.connected || !s.canApprove;
+    modeSel.dataset.mode = mode;
+    if (modeHint) {
+      modeHint.textContent = !s.canApprove
+        ? "Approver access required to change the mode."
+        : mode === "turbo" ? "TURBO ON: everything is approved automatically, sensitive paths included."
+        : mode === "auto_edit" ? "Auto-accept edits: file edits skip approval; commands and sensitive paths still ask."
+        : "Ask: every gated action needs your approval.";
+      modeHint.style.color = mode === "turbo" ? "#d33" : "";
+    }
+  }
   const ver = document.getElementById("ver");
   const extVer = chrome.runtime.getManifest().version;
   ver.textContent = !s.connected ? `ext v${extVer}`
@@ -462,6 +478,22 @@ if (emStopBtn) {
       { type: "emergency_stop", active: !isStopped, reason: "Toggled from extension popup." },
       () => setTimeout(refresh, 250)
     );
+  });
+}
+
+const approvalModeSel = document.getElementById("approvalMode");
+if (approvalModeSel) {
+  approvalModeSel.addEventListener("change", () => {
+    const next = approvalModeSel.value;
+    const prev = approvalModeSel.dataset.mode || "ask";
+    if (next === "turbo" && !window.confirm("Turbo approves EVERYTHING automatically, including commands, deletes and sensitive files (.env, SSH keys, workflows). It resets to Ask on bridge restart or Emergency Stop. Enable Turbo?")) {
+      approvalModeSel.value = prev;
+      return;
+    }
+    sendBg({ type: "set_approval_mode", mode: next }, (r) => {
+      if (!r || !r.ok) approvalModeSel.value = prev;
+      setTimeout(refresh, 250);
+    });
   });
 }
 

@@ -570,6 +570,7 @@ let emergencyStopped = false;
 let nativePairAttempted = false;
 let authBootPromise = null;
 const pendingApprovals = new Map(); // approval_id -> request payload
+let approvalMode = "ask"; // runtime approval mode mirrored from the bridge ("ask" | "auto_edit" | "turbo")
 let reconnectDelay = RECONNECT_MIN;
 let reconnectTimer = null;
 let heartbeatTimer = null;
@@ -1119,6 +1120,17 @@ function handleBridgeMessage(msg) {
     }
     return;
   }
+  if (msg.type === "approval_mode") {
+    if (msg.mode) approvalMode = String(msg.mode);
+    resolvePending(msg.id, { ok: !!msg.ok, mode: approvalMode, error: msg.error });
+    broadcastStatus();
+    return;
+  }
+  if (msg.type === "approval_mode_changed") {
+    if (msg.mode) approvalMode = String(msg.mode);
+    broadcastStatus();
+    return;
+  }
   if (msg.type === "approval_decision_ack") {
     resolvePending(msg.id, { ok: !!msg.ok, approval_id: msg.approval_id, approved: !!msg.approved, error: msg.error });
     return;
@@ -1443,6 +1455,7 @@ function statusObj(forContentTab = false) {
     authHalted,
     authErrorCode,
     emergencyStopped,
+    approvalMode,
     pendingApprovalCount: pendingApprovals.size,
     pendingApprovals: forContentTab ? [] : [...pendingApprovals.values()],
   };
@@ -2899,6 +2912,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (r && r.ok && msg.approval_id) {
           pendingApprovals.delete(msg.approval_id);
           updateActionBadge();
+          broadcastStatus();
+        }
+        sendResponse(r);
+        break;
+      }
+      case "set_approval_mode":
+      case "get_approval_mode": {
+        // Mode changes are approver-only: never from web page tabs (content scripts).
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Approval mode can only be changed from the privileged extension popup or IDE Companion." });
+          break;
+        }
+        const payload = { type: msg.type };
+        if (msg.type === "set_approval_mode") payload.mode = String(msg.mode || "");
+        const r = await send(payload, FAST_TIMEOUT);
+        if (r && r.ok && r.mode) {
+          approvalMode = r.mode;
           broadcastStatus();
         }
         sendResponse(r);

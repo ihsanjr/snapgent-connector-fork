@@ -574,6 +574,16 @@
       </div>
     </section>
 
+    <section class="panel" id="approvalModePanel">
+      <label for="approvalMode">Approval mode</label>
+      <select id="approvalMode">
+        <option value="ask">Ask (default)</option>
+        <option value="auto_edit">Auto-accept edits</option>
+        <option value="turbo">Turbo (approve everything)</option>
+      </select>
+      <p class="hint" id="approvalModeHint">Ask: every gated action needs your approval.</p>
+    </section>
+
     <div class="actions">
       <button class="ghost" id="reconnect">↻ Reconnect</button>
       <button class="ghost" id="restart">⟳ Restart</button>
