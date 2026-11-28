@@ -7,6 +7,17 @@
   font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
+/* Interactive extension surfaces must keep pointer-events: auto even when
+   mounted inside a host container that sets pointer-events: none (e.g.
+   Gemini's .input-area-container.is-zero-state only restores pointer-events
+   for its own Angular _ngcontent-* children). */
+:is(#zs-bar, #zs-unstable, #zs-menu, #zs-target-menu, #zs-mcp-pop, #zs-setup, .zs-banner, .zs-shot) {
+  pointer-events: auto;
+}
+.input-area-container.hide-input > #zs-bar {
+  pointer-events: none;
+}
+
 /* ── status bar (anchored above the composer; left/top/width set inline) ──── */
 #zs-bar {
   position: fixed;
@@ -199,6 +210,7 @@ html.zs-light.zs-site-aimode #zs-input-cover {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
   transition: background 0.14s ease;
 }
+#zs-unstable[hidden] { display: none; }
 #zs-unstable:hover { background: rgba(44, 37, 16, 0.98); }
 html.zs-light #zs-unstable {
   color: #92610a; background: rgba(255, 251, 240, 0.98);

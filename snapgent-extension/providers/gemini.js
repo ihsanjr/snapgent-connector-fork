@@ -161,13 +161,15 @@ const ZSProvider = (() => {
   const composerFrame = () => document.querySelector(S.inputArea);
 
   // Where the core mounts its in-flow status bar. The <input-area-v2> composer
-  // sits inside a flex-COLUMN <fieldset.input-area-container>, so inserting the
-  // bar right before the composer makes it span the full input width and push
-  // the composer down (validated live). Returns {parent, before}.
+  // sits inside a flex-COLUMN .input-area-container (previously <fieldset>, now
+  // <div.input-area-container> in Gemini's lm-input-redesign, where .is-zero-state
+  // sets pointer-events: none and overlay.css restores pointer-events: auto on
+  // #zs-bar), so inserting the bar right before the composer makes it span the
+  // full input width and push the composer down. Returns {parent, before}.
   function barMount() {
     const ia = composerFrame();
     if (!ia) return null;
-    const col = ia.parentElement; // fieldset.input-area-container (flex column)
+    const col = ia.parentElement; // .input-area-container (flex column)
     if (!col) return null;
     return { parent: col, before: ia };
   }
