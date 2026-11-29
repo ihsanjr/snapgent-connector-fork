@@ -10,7 +10,7 @@
 
 [![License](https://img.shields.io/badge/LICENSE-GPL--3.0-FACC15?style=flat-square&labelColor=111111&logo=opensourceinitiative&logoColor=FACC15)](LICENSE)
 [![Manifest](https://img.shields.io/badge/MANIFEST-V3-FACC15?style=flat-square&labelColor=111111&logo=googlechrome&logoColor=FACC15)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3/)
-[![Release](https://img.shields.io/badge/RELEASE-V3.9.11-FACC15?style=flat-square&labelColor=111111&logo=semanticrelease&logoColor=FACC15)](https://github.com/ihsanjr/snapgent-connector-fork/releases/tag/V3.9.11)
+[![Release](https://img.shields.io/badge/RELEASE-V3.11.0-FACC15?style=flat-square&labelColor=111111&logo=semanticrelease&logoColor=FACC15)](https://github.com/ihsanjr/snapgent-connector-fork/releases/latest)
 [![MCP](https://img.shields.io/badge/PROTOCOL-MCP-FACC15?style=flat-square&labelColor=111111&logo=modelcontextprotocol&logoColor=FACC15)](https://modelcontextprotocol.io/)
 
 </div>
@@ -94,6 +94,8 @@ Prefer not to load an extension or run the bridge yourself? **Snapgent App** is 
 
 **Download** (`app-v0.1.1`): [Releases > app-v0.1.1](https://github.com/ihsanjr/snapgent-connector-fork/releases/tag/app-v0.1.1)
 
+> The source in `snapgent-app/` is at version 0.2.0 and has no release yet. The installer linked here is still 0.1.1.
+
 | File | Use |
 |---|---|
 | `Snapgent.Setup.0.1.1.exe` | Installer (recommended) |
@@ -158,8 +160,10 @@ Both the WebSocket bridge (`127.0.0.1:17613`) and the OpenAI-compatible HTTP gat
 | **Arena** | `arena.ai` | ✅ Supported | Use **Direct** mode |
 | **Meta AI** | `meta.ai` | ✅ Supported | |
 | **Ptero** | `ptero.pro` | ✅ Supported | |
+| **DeepSeek** | `chat.deepseek.com` | ✅ Supported | Outgoing messages are truncated to the input limit |
+| **Google AI Mode** | `google.com/ai` | 🧪 Experimental | Subagent provider `aimode` (aliases `ai-mode`, `carbon`), added in v3.11.0 |
 
-> Provider activation is configured in `manifest.json` (`content_scripts` and `host_permissions`) and `PROVIDER_URLS` in `background.js`.
+> Provider activation is configured in `manifest.json` (`content_scripts` and `host_permissions`) and `SUBAGENT_PROVIDER_URLS` in `background.js`.
 
 ---
 
@@ -177,7 +181,7 @@ Both the WebSocket bridge (`127.0.0.1:17613`) and the OpenAI-compatible HTTP gat
 
 **① Load the extension**
 
-1. Download and extract the [latest SnapgentV3 release](https://github.com/ihsanjr/snapgent-connector-fork/releases/tag/V3.9.11).
+1. Download and extract the [latest SnapgentV3 release](https://github.com/ihsanjr/snapgent-connector-fork/releases/latest).
 2. Open `edge://extensions` (Edge) or `chrome://extensions` (Chrome).
 3. Enable **Developer mode**.
 4. Click **Load unpacked** and select the `snapgent-extension` folder.
@@ -273,7 +277,7 @@ The extension and the bridge are two separate parts, and each one has to be upda
 
 If the popup shows `bridge old`, the bridge is still running old code: repeat steps 2 and 3. On macOS and Linux, also make sure there is no old executable file named `bridge` in the folder, because the launcher runs it instead of `bridge.py`.
 
-> **Windows note (V3.9.4):** `start.bat` runs the bundled `bridge.exe`, which was rebuilt for V3.9.4 and includes the large-response fix, the version display and parallel server startup. If the popup still shows `bridge old`, close `start.bat` and start it again so the new `bridge.exe` is used. To run the bridge from source instead, install Python 3.9+ and `py -3 -m pip install websockets`, then run `py -3 bridge.py` in the project folder.
+> **Windows note:** `start.bat` runs the bundled `bridge.exe`, which the release workflow builds from `bridge.spec`. If the popup still shows `bridge old`, close `start.bat` and start it again so the new `bridge.exe` is used. To run the bridge from source instead, install Python 3.9+ and `py -3 -m pip install websockets`, then run `py -3 bridge.py` in the project folder.
 
 ---
 
@@ -299,22 +303,23 @@ The AI sends commands, snapgentV3 runs them in the selected target (VS Code by d
 ## `06` &nbsp; Architecture & Multi-Tab Subagent
 
 ### Multi-Tab Subagent (`spawn_subagent`)
-The active AI session can delegate isolated subtasks to separate browser tabs across all **12 supported AI providers** and receive a consolidated summary back in the parent chat:
+The active AI session can delegate isolated subtasks to separate browser tabs across all **13 supported AI providers** and receive a consolidated summary back in the parent chat:
 
 ```json
 {"command":"spawn_subagent","params":{"provider":"claude","task":"Inspect snapgent-extension/core and summarize the architecture.","auto_close":true}}
 ```
 
-- **Supported `provider` values & aliases:** `claude` (`anthropic`), `chatgpt` (`gpt`, `openai`), `qwen` (`qwen-net`), `deepseek`, `gemini` (`google`), `grok`, `mistral` (`lechat`), `meta` (`meta-ai`), `kimi`, `glm` (`zai`, `z.ai`, `chatglm`), `arena`, and `ptero`.
+- **Supported `provider` values & aliases:** `claude` (`anthropic`), `chatgpt` (`gpt`, `openai`, `chatgpt-cm`), `qwen` (`qwen-net`), `deepseek`, `gemini` (`google`), `aimode` (`ai-mode`, `google-ai-mode`, `google-ai`, `carbon`), `grok`, `mistral` (`lechat`), `meta` (`meta-ai`), `kimi`, `glm` (`zai`, `z.ai`, `chatglm`), `arena`, and `ptero`.
+- **Parallel batches:** `spawn_subagents` runs up to 6 subagents at once.
 - **Anti-Throttling Hydration:** Opens the child tab active briefly to trigger SPA hydration without Chromium/Edge background throttling, then restores focus to the parent tab immediately after handshake.
 - **Single-Turn Immediate Bootstrap:** Combines the system prompt and delegated task in one initial turn to halve startup latency.
 
 ### Roadmap & Next Steps
 - [x] **Multi-Tab Subagent Core (`spawn_subagent`)**: Tab lifecycle orchestration in `background.js`, subagent runner in `core/main.js`, and 12-provider routing + alias validation.
 - [x] **Anti-Throttling & Single-Turn Bootstrap**: Brief foreground activation with parent focus restoration and stage-aware timeout diagnostics.
-- [ ] **Parallel Subagent Batching (`spawn_subagents`)**: Execute multiple read-only subagent tasks concurrently via `Promise.all` with a serialized tab-focus queue (`focusQueue`) in `background.js`.
-- [ ] **Subagent Unit & Integration Tests**: Add automated test coverage in `snapgent-extension/test-background.js` for provider resolution, alias mapping, timeout stages, and tab cleanup.
-- [ ] **Snapgent App Sync**: Port Multi-Tab Subagent orchestration into `snapgent-app/extension`.
+- [x] **Parallel Subagent Batching (`spawn_subagents`)**: Subagents run concurrently via `Promise.all` (max 6) with a serialized tab-focus queue (`enqueueSubagentFocus`) in `background.js`.
+- [x] **Subagent Unit Tests**: `snapgent-extension/test-background.js` covers provider resolution, alias mapping, unknown-provider errors, batch limits, and session cleanup.
+- [ ] **Snapgent App Sync**: Multi-Tab Subagents do not work in the desktop app yet. The app loads the canonical `snapgent-extension/` scripts, but its runtime message handler (`handleRuntimeMessage` in `snapgent-app/src/main.js`) only handles `status`, `ping`, `list_tools`, `call_tool`, `restart_mcp`, and `reconnect`. It does not handle `spawn_subagent`, `spawn_subagents`, or the `zs-subagent-*` messages. Port that orchestration into the app's handler. The old target `snapgent-app/extension` no longer exists; it is staged from `snapgent-extension/` at build time.
 
 ### Extension Layout
 
@@ -340,25 +345,38 @@ Python.
 ```
 snapgent-full/
 ├── snapgent-extension/        # Load this folder as an unpacked extension
-│   ├── core/                  # Shared prompt, parser, agent loop, and UI
-│   ├── providers/             # Per-AI-site integrations
-│   ├── background.js          # Local bridge connection
-│   ├── manifest.json          # Manifest V3 configuration
-│   └── test-*.js              # Smoke tests
+│   ├── core/                  # config, parser, main (agent loop & UI), guard, antislop data
+│   ├── providers/             # Per-AI-site integrations (one file per site)
+│   ├── skills-src/            # Bundled Antislop skill sources
+│   ├── background.js          # Bridge connection and subagent orchestration
+│   ├── popup.html / popup.js  # Popup: pairing, MCP servers, cancel subagents
+│   ├── manifest.json          # Manifest V3 configuration (pinned key and ID)
+│   └── test-*.js              # Node tests
+├── snapgent-vscode/           # VS Code / Antigravity Companion extension
+├── snapgent-app/              # Electron desktop app (Windows)
+├── .github/workflows/         # ci.yml (tests), release.yml (Windows binaries and VSIX)
+├── docs/                      # Project website
 ├── assets/                    # Project images
+├── bridge.py                  # Cross-platform WebSocket MCP bridge (also the native host)
+├── bridge.spec                # PyInstaller recipe for bridge.exe (built by CI, not committed)
+├── build_bridge.bat           # Local bridge.exe build helper
+├── ai_gateway.py              # OpenAI-compatible HTTP gateway on 127.0.0.1:17614
+├── snapgent_mcp.py            # MCP server that exposes the gateway
+├── snapgent_security.py       # Shared auth, Host/Origin checks, approval gates
+├── native_host.py             # Chrome/Edge Native Messaging host
+├── ide_mcp.py                 # Canonical VS Code / Antigravity MCP server (28 workspace tools)
+├── vscode_mcp.py              # Thin shim around ide_mcp.py
+├── antigravity_mcp.py         # Thin shim around ide_mcp.py
+├── vscode_mcp.spec            # PyInstaller recipe for vscode_mcp.exe
 ├── setup-config.ps1           # Configures Windows MCP servers
 ├── setup-config.py            # Detects MCP servers on macOS and Linux
-├── config.json                # Generated locally by launchers (not tracked)
+├── config.json                # Generated locally by launchers (gitignored)
 ├── start.bat                  # Windows bridge launcher
 ├── MacOS_Start.command        # macOS bridge launcher
 ├── Linux_Start.sh             # Linux bridge launcher
-├── bridge.exe                 # Windows local bridge
-├── bridge.py                  # Cross-platform Python MCP bridge
-├── vscode_mcp.exe             # Default VS Code MCP server (28 workspace tools)
-├── vscode_mcp.py              # VS Code MCP server source
 ├── test_bridge.py             # MCP bridge protocol tests
-├── test_setup_config.py       # MCP setup helper tests
-└── vscode_mcp.spec            # PyInstaller build recipe
+├── test_ai_gateway.py         # Gateway tests
+└── test_setup_config.py       # MCP setup helper tests
 ```
 
 ---
@@ -380,6 +398,6 @@ snapgent-full/
 
 **Built for creators who want to spend more time making.**
 
-[Latest release V3.9.11](https://github.com/ihsanjr/snapgent-connector-fork/releases/tag/V3.9.11) · [Issues](https://github.com/ihsanjr/snapgent-connector-fork/issues) · [License](LICENSE)
+[Latest release](https://github.com/ihsanjr/snapgent-connector-fork/releases/latest) · [Issues](https://github.com/ihsanjr/snapgent-connector-fork/issues) · [License](LICENSE)
 
 </div>
