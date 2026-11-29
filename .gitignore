@@ -23,6 +23,7 @@ approver-token
 # ==============================================================================
 .snapgent/skills/security-audit/
 .snapgent/skills/trufflehog/
+.snapgent/HANDOFF.md
 .snapgent/skills/llm-council/
 council-report-*.html
 council-transcript-*.md
