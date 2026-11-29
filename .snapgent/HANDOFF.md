@@ -41,7 +41,7 @@ Terakhir diperbarui: 2026-11-28, branch `ccr-a105697c-kajcrn`, HEAD `127213b` (v
 - [ ] **AI Mode (`aimode`)**: provider baru di v3.11.0. Verifikasi live belum dicatat. Jalankan `spawn_subagent` dengan `provider: "aimode"` sekali di browser sungguhan.
 - [ ] **Verifikasi live filter `UI_NOISE` Gemini** (`providers/gemini.js`) setelah reload ekstensi. Belum tercatat.
 - [ ] **Provider `claude` untuk subagent**: tertunda karena akun organisasi diblokir. Belum diverifikasi ulang.
-- [ ] **Snapgent App**: `snapgent-app/` sekarang memuat `snapgent-extension/` kanonis, jadi item "port ke `snapgent-app/extension`" dari roadmap lama kemungkinan sudah tidak relevan. Cek dulu sebelum dikerjakan.
+- [ ] **Snapgent App: subagent belum berfungsi.** App memuat script kanonis `snapgent-extension/`, tetapi handler pesan di `handleRuntimeMessage` (`snapgent-app/src/main.js`) hanya menangani `status`, `ping`, `list_tools`, `call_tool`, `restart_mcp`, dan `reconnect`. Pesan `spawn_subagent`, `spawn_subagents`, dan `zs-subagent-*` belum ditangani, sehingga subagent di app akan mengembalikan "unknown message". Port orkestrasi subagent ke handler itu. Target lama `snapgent-app/extension` sudah tidak ada. Folder itu hanya di-stage dari `snapgent-extension/` saat build (`scripts/sync-assets.js`).
 - [ ] **Companion `.vsix`, sisa roadmap**: belum diverifikasi di kode, yaitu indikator status bar bridge (port 17613) dengan tombol start/restart, pelacakan multi-window, log aktivitas MCP real-time di sidebar, dan manajer `.snapgent/skills/`. Diff preview, terminal, dan diagnostics sudah selesai di v0.3.0 sampai v0.4.0.
 
 ## 4. Ketidaksesuaian yang Perlu Diputuskan
@@ -53,6 +53,7 @@ Terakhir diperbarui: 2026-11-28, branch `ccr-a105697c-kajcrn`, HEAD `127213b` (v
 ## 5. Langkah Berikutnya
 1. Putuskan item 4.1, lalu sinkronkan versi jika perlu.
 2. Verifikasi live `aimode` dan `UI_NOISE` Gemini, lalu catat hasilnya di bagian ini.
+   Setelah itu, port subagent ke app (lihat item roadmap "Snapgent App").
 3. Untuk Companion `.vsix`, cek kode item yang belum diverifikasi, lalu kerjakan yang masih kurang.
 
 ## 6. Cara Verifikasi

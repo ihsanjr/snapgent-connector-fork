@@ -319,7 +319,7 @@ The active AI session can delegate isolated subtasks to separate browser tabs ac
 - [x] **Anti-Throttling & Single-Turn Bootstrap**: Brief foreground activation with parent focus restoration and stage-aware timeout diagnostics.
 - [x] **Parallel Subagent Batching (`spawn_subagents`)**: Subagents run concurrently via `Promise.all` (max 6) with a serialized tab-focus queue (`enqueueSubagentFocus`) in `background.js`.
 - [x] **Subagent Unit Tests**: `snapgent-extension/test-background.js` covers provider resolution, alias mapping, unknown-provider errors, batch limits, and session cleanup.
-- [ ] **Snapgent App Sync**: Port Multi-Tab Subagent orchestration into `snapgent-app/extension`. (`snapgent-app/` now loads the canonical `snapgent-extension/`, so this item may be obsolete; verify before starting.)
+- [ ] **Snapgent App Sync**: Multi-Tab Subagents do not work in the desktop app yet. The app loads the canonical `snapgent-extension/` scripts, but its runtime message handler (`handleRuntimeMessage` in `snapgent-app/src/main.js`) only handles `status`, `ping`, `list_tools`, `call_tool`, `restart_mcp`, and `reconnect`. It does not handle `spawn_subagent`, `spawn_subagents`, or the `zs-subagent-*` messages. Port that orchestration into the app's handler. The old target `snapgent-app/extension` no longer exists; it is staged from `snapgent-extension/` at build time.
 
 ### Extension Layout
 
