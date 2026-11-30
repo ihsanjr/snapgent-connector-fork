@@ -11,7 +11,7 @@ For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, br
 | Upstream merge | Done. `upstream/main` (`ce4132a`, V3.9.15) is an ancestor of the branch; merge commit `90bc38c`. |
 | Android MCP | Done, `ad50dfb`. Unit-tested with a fake adb. Not yet tried end to end with a real phone in a chat session (no phone was connected when it was written; `python android_mcp.py --check` found adb but no device). |
 | Context Relay | Done, `18eda7a`. Pure logic is unit-tested; the in-browser flow (banner, new tab, claim, session start) has not been run against live sites yet. |
-| Snapgent Remote | Done. App builds (`app-debug.apk`, 3.8 MB), 8 Kotlin protocol tests pass with the same known-answer vectors as `test_remote.py`; relay + controller + Python fake phone tested end to end. Not yet run on a real phone. |
+| Snapgent Remote | Done. App builds (`app-debug.apk`, 3.8 MB), 8 Kotlin protocol tests pass with the same known-answer vectors as `test_remote.py`; relay + controller + Python fake phone tested end to end. **Run on a real phone** (TECNO CM5, Android 16, HiOS) through a local relay + `adb reverse`: install, relay registration, auto-reconnect, password pairing, pairing-key reconnect, remote info, screenshot (~250 ms), UI tree, global keys, `open_url` all work. `type_text` into Chrome's omnibox failed right after the tap; fixed in `4d529a3` (refresh + retry + clipboard-paste fallback) but the fix is not yet re-verified on the phone. The live view (`snapgent_remote.py view`) is not yet tried on the phone. |
 | Docs | README rewritten; `docs/` holds this file, roadmap, relay, Android, Snapgent Remote and upstream-sync guides. |
 | Tests | Python 129 pass (`python -m pytest -q`); 12 extension suites pass; app and VS Code companion suites pass; `snapgent-android` 8 unit tests pass. |
 | Release | Not tagged. `release-notes/v3.12.0.md` is ready. |
@@ -35,7 +35,7 @@ For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, br
 
 ## Known gaps
 
-- Snapgent Remote: the Kotlin relay client, accessibility actions and UI were compiled but not run on a device or emulator (this PC had too little free memory for an emulator). The protocol layer is verified on the JVM against Python's vectors.
+- Snapgent Remote real-device notes (TECNO CM5): `adb reverse` is lost whenever adbd restarts (for example after `adb install`), so the app shows "Relay unreachable" until it is re-added; the app's backoff reconnects by itself within ~15 s. Typing settings into the app over adb is fragile because the keyboard covers "Simpan"; a QR / deep-link setup is on the roadmap. `get_notifications` only lists notifications that arrive after the accessibility service started.
 - Snapgent Remote frames carry base64 JPEGs inside JSON; fine for control, too heavy for smooth video. A binary screen stream is a roadmap item.
 - Building the APK on this PC needed `kotlin.compiler.execution.strategy=in-process`, `-Xmx1024m` and a 256 MB test heap because the Windows commit limit was almost full.
 
