@@ -46,6 +46,7 @@ It is free and open source. It needs no API key, no subscription and no extra si
 5. [MCP targets](#mcp-targets)
 6. [Context Relay: automatic handoff to another AI](#context-relay-automatic-handoff-to-another-ai)
 7. [Android phone control](#android-phone-control)
+   - [Over the internet: Snapgent Remote](#over-the-internet-snapgent-remote)
 8. [Subagents, gateway and companion](#subagents-gateway-and-companion)
 9. [Security model](#security-model)
 10. [Ports and live view](#ports-and-live-view)
@@ -63,7 +64,7 @@ It is free and open source. It needs no API key, no subscription and no extra si
 | Bridge auth | Origin check only | Loopback `Host` check, pinned extension ID, split caller/approver tokens, Native Messaging auto-pairing |
 | Risky tools | Run when the AI asks | Out-of-DOM approval queue, sensitive-path guard, secret redaction, approval modes (Ask / Auto-edit / Turbo), emergency stop |
 | AI keeps failing | Session stops | **Context Relay** moves the task and a compact transcript to the next AI |
-| Targets | VS Code, Word, Roblox, FigCraft, EffectCraft | + **Antigravity IDE**, + **Android phone** (`android_mcp.py`) |
+| Targets | VS Code, Word, Roblox, FigCraft, EffectCraft | + **Antigravity IDE**, + **Android phone** over USB/LAN (`android_mcp.py`) or the internet (**Snapgent Remote** app) |
 | AI sites | 13 | 14: + **Google AI Mode** with a two-phase thread bootstrap |
 | Delegation | — | `spawn_subagent` / `spawn_subagents` across tabs and providers, worker pool, cooldowns |
 | API access | — | OpenAI-compatible gateway on `:17614` with fallback chains, `snapgent_mcp.py` stdio plugin |
@@ -99,8 +100,8 @@ Everything upstream shipped in V3.9.12 to V3.9.15 is included: Qwen Coder, Firef
 **Requirements**
 
 - Chrome, Edge, Brave or another Chromium browser, or Firefox 128+.
-- Python 3.9+ with `websockets` (required) and `aiohttp` (live view):
-  `python -m pip install --user websockets aiohttp`
+- Python 3.9+ with `websockets` (required), `aiohttp` (live view, relay) and `cryptography` (Snapgent Remote):
+  `python -m pip install --user websockets aiohttp cryptography`
 - VS Code, VSCodium, Code - OSS or Antigravity IDE for the code targets.
 - Optional: `uv` for the Word target, Android platform-tools (`adb`) for the phone target.
 
@@ -127,7 +128,7 @@ The launcher writes the machine-specific `config.json` (not tracked by git), reg
 3. For VS Code or Antigravity, open the project folder in the editor first.
 4. Click **Start**, then describe what you want.
 
-> **Ringkas (Bahasa Indonesia):** pasang extension dari folder `snapgent-extension`, jalankan `start.bat`, buka chat baru di ChatGPT/Claude/Gemini, pilih target MCP di bar snapgentV3, klik **Start**, lalu tulis tugasnya. Kalau AI kena limit, Context Relay memindahkan tugas ke AI berikutnya secara otomatis. Untuk HP Android, aktifkan USB debugging lalu pilih target **android**. Detail: [docs/ANDROID.md](docs/ANDROID.md) dan [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md).
+> **Ringkas (Bahasa Indonesia):** pasang extension dari folder `snapgent-extension`, jalankan `start.bat`, buka chat baru di ChatGPT/Claude/Gemini, pilih target MCP di bar snapgentV3, klik **Start**, lalu tulis tugasnya. Kalau AI kena limit, Context Relay memindahkan tugas ke AI berikutnya secara otomatis. Untuk HP Android, aktifkan USB debugging lalu pilih target **android**. HP yang jauh (beda jaringan) bisa dikendalikan lewat internet dengan aplikasi **Snapgent Remote** + relay milikmu sendiri, mirip RustDesk. Detail: [docs/ANDROID.md](docs/ANDROID.md), [docs/REMOTE.md](docs/REMOTE.md) dan [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md).
 
 ---
 
@@ -160,7 +161,7 @@ The same scripts also run inside **Snapgent App** (`snapgent-app/`), an Electron
 |---|---|---|---|
 | VS Code / VSCodium / Insiders | `vscode_mcp.py` | always | Uses the folder open in the editor |
 | Antigravity IDE | `antigravity_mcp.py` | when Antigravity is installed | Same tool set as VS Code (`ide_mcp.py`) |
-| Android phone | `android_mcp.py` | when `adb` is found | See [Android phone control](#android-phone-control) |
+| Android phone | `android_mcp.py` | when `adb` is found | USB/LAN via adb, or the internet via the Snapgent Remote app ([docs/REMOTE.md](docs/REMOTE.md)) |
 | Word (`.docx`) | `office-word-mcp-server` via `uvx` | when `uv` is installed | Does not need Microsoft Word |
 | Roblox Studio | Studio's own MCP | when Studio MCP is found | `ZS_STUDIO_MCP_PATH` overrides the path |
 | FigCraft / EffectCraft | their CLIs | when installed | Start the app with `Open-FigCraft-for-Snapgent.*` / `Open-EffectCraft-for-Snapgent.*` first |
@@ -202,6 +203,17 @@ Configure it in the extension popup: **Auto-handoff** switch, **Handoff order** 
 | `screen_capture`, `get_ui_tree`, `find_element`, `get_device_info`, `get_current_app`, `list_packages`, `read_logcat`, `get_notifications`, `list_devices` | `tap`, `tap_element`, `long_press`, `swipe`, `scroll`, `type_text`, `press_key`, `launch_app`, `stop_app`, `open_url`, `install_apk`, `uninstall_app`, `push_file`, `pull_file`, `shell` | `pair_device` (Android 11+ Wireless debugging), `connect_wifi`, `enable_tcpip` |
 
 `shell` with `as_root: true` runs through `su` and only works on a phone you have rooted yourself. Files move only through `~/snapgent-android` (change it with `ZS_ANDROID_DIR`). Full guide, wireless setup and limits: [docs/ANDROID.md](docs/ANDROID.md).
+
+### Over the internet: Snapgent Remote
+
+When the phone is not on your desk, install the **Snapgent Remote** app (`snapgent-android/`, Android 11+). It works like RustDesk:
+
+1. Run a relay you control: `python snapgent_relay.py --port 21118 --key <relay-key>` on a VPS, or on your PC behind `cloudflared` / Tailscale.
+2. On the phone: enter the relay URL, turn on **Snapgent Remote control** in Accessibility, tap **Start**. It shows a 9-digit **ID** and a **password**.
+3. On the computer, pair once: `python snapgent_remote.py pair --relay wss://.../ws --id 123456789`.
+4. Ask the AI to `remote_connect` to that ID, or open a live view yourself: `python snapgent_remote.py view 123456789`.
+
+Sessions use P-256 ECDH + AES-256-GCM end to end; the relay only forwards ciphertext. The app needs no root and no adb: it reads the screen and taps through an accessibility service, and keeps a notification up the whole time. `type_text` handles any language and emoji. Setup, hosting options and the security model: [docs/REMOTE.md](docs/REMOTE.md).
 
 ---
 
@@ -257,14 +269,17 @@ To pull new upstream releases into this fork, see [docs/UPSTREAM-SYNC.md](docs/U
 ## Development and tests
 
 ```bash
-# Python: bridge, gateway, security, IDE and Android servers (no phone needed)
-python -m pip install pytest websockets aiohttp
+# Python: bridge, gateway, security, IDE, Android and Snapgent Remote (no phone needed)
+python -m pip install pytest websockets aiohttp cryptography
 python -m pytest -q
 
 # Extension, desktop app and VS Code companion
 for f in snapgent-extension/test-*.js; do node "$f"; done
 node snapgent-app/test-app.js
 node snapgent-vscode/test-extension.js
+
+# Snapgent Remote app: protocol unit tests + debug APK
+cd snapgent-android && gradlew.bat testDebugUnitTest assembleDebug
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same suites on every push.
@@ -283,7 +298,11 @@ snapgent-connector/
 ├── snapgent_security.py     # tokens, origin/host checks, tool classification
 ├── ide_mcp.py               # shared VS Code / Antigravity MCP server
 ├── vscode_mcp.py, antigravity_mcp.py
-├── android_mcp.py           # Android phone MCP server (adb)
+├── android_mcp.py           # Android phone MCP server (adb + Snapgent Remote)
+├── remote_protocol.py       # Snapgent Remote E2E protocol (reference)
+├── snapgent_relay.py        # Snapgent Remote relay server
+├── snapgent_remote.py       # pair / view / info CLI, controller client
+├── snapgent-android/        # Snapgent Remote Android app (Kotlin)
 ├── snapgent_mcp.py          # gateway + subagents as an MCP server
 ├── native_host.py           # Native Messaging pairing
 ├── setup-config.ps1/.py     # detect targets and write config.json
@@ -308,6 +327,9 @@ snapgent-connector/
 | Android target missing | `adb` not found when the launcher ran | Install platform-tools, run the launcher again |
 | `No authorised Android device` | USB debugging prompt not accepted | Unlock the phone, accept the prompt, run `python android_mcp.py --check` |
 | Live view does not load | `aiohttp` missing, or wrong port | `pip install aiohttp`, open `:17615` |
+| `remote_connect`: "device offline" | The app is not started, or uses another relay | Tap **Start** in the app; check the relay URL on both sides |
+| `remote_connect`: "not paired" | No pairing key on this computer | `python snapgent_remote.py pair --id ... --relay ...` |
+| Remote tools say the accessibility service is off | Control switch is off on the phone | Settings → Accessibility → **Snapgent Remote control** on |
 
 ---
 
@@ -320,6 +342,7 @@ snapgent-connector/
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What is done, what is next, what is out of scope |
 | [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md) | How the automatic AI handoff works |
 | [docs/ANDROID.md](docs/ANDROID.md) | Phone setup, tools, wireless debugging, root |
+| [docs/REMOTE.md](docs/REMOTE.md) | Snapgent Remote: phone control over the internet (app, relay, pairing, security) |
 | [docs/UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md) | How to merge new upstream releases |
 | [release-notes/](release-notes) | Per-release notes |
 

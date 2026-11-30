@@ -11,8 +11,9 @@ For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, br
 | Upstream merge | Done. `upstream/main` (`ce4132a`, V3.9.15) is an ancestor of the branch; merge commit `90bc38c`. |
 | Android MCP | Done, `ad50dfb`. Unit-tested with a fake adb. Not yet tried end to end with a real phone in a chat session (no phone was connected when it was written; `python android_mcp.py --check` found adb but no device). |
 | Context Relay | Done, `18eda7a`. Pure logic is unit-tested; the in-browser flow (banner, new tab, claim, session start) has not been run against live sites yet. |
-| Docs | README rewritten; `docs/` holds this file, roadmap, relay, Android and upstream-sync guides. |
-| Tests | Python 107 pass (`python -m pytest -q`); 12 extension suites pass; app and VS Code companion suites pass. |
+| Snapgent Remote | Done. App builds (`app-debug.apk`, 3.8 MB), 8 Kotlin protocol tests pass with the same known-answer vectors as `test_remote.py`; relay + controller + Python fake phone tested end to end. Not yet run on a real phone. |
+| Docs | README rewritten; `docs/` holds this file, roadmap, relay, Android, Snapgent Remote and upstream-sync guides. |
+| Tests | Python 129 pass (`python -m pytest -q`); 12 extension suites pass; app and VS Code companion suites pass; `snapgent-android` 8 unit tests pass. |
 | Release | Not tagged. `release-notes/v3.12.0.md` is ready. |
 
 ## First things to verify by hand
@@ -21,6 +22,7 @@ For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, br
 2. **Android with a real phone.** Enable USB debugging, run `python android_mcp.py --check`, run the launcher, choose the `android` target, ask for a screenshot and a `tap_element`.
 3. **Firefox.** Load the extension as a temporary add-on; the `key` field produces a harmless warning there.
 4. **Live view** at `http://127.0.0.1:17615/` while a tool runs.
+5. **Snapgent Remote on a real phone.** Install `app-debug.apk`, run `snapgent_relay.py` locally plus `cloudflared tunnel --url http://127.0.0.1:21118`, start the app, pair with `snapgent_remote.py pair`, then try `view` and an AI `remote_connect`. Watch: accessibility screenshot permission on the vendor ROM, gesture dispatch, `ACTION_SET_TEXT` in apps with custom editors, and the foreground service surviving battery savers.
 
 ## Design decisions worth knowing
 
@@ -32,6 +34,10 @@ For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, br
 - **Android approvals.** `android` is in `IRREVERSIBLE_SERVERS`, so anything not prefixed `get_` / `list_` / `find_` / `read_` (or `screen_capture`) asks for approval in Ask mode.
 
 ## Known gaps
+
+- Snapgent Remote: the Kotlin relay client, accessibility actions and UI were compiled but not run on a device or emulator (this PC had too little free memory for an emulator). The protocol layer is verified on the JVM against Python's vectors.
+- Snapgent Remote frames carry base64 JPEGs inside JSON; fine for control, too heavy for smooth video. A binary screen stream is a roadmap item.
+- Building the APK on this PC needed `kotlin.compiler.execution.strategy=in-process`, `-Xmx1024m` and a 256 MB test heap because the Windows commit limit was almost full.
 
 - `snapgent-extension/README.md` still has upstream's Roblox-focused text with the fork header; it needs the same rewrite as the root README.
 - `docs/index.html` (project page) still describes upstream features only.

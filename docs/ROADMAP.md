@@ -10,6 +10,7 @@ Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Don
 - [x] **Android control** (`android_mcp.py`): screenshots, UI tree, tap/type/swipe, apps, files, shell and root shell, wireless pairing; approval-gated.
 - [x] Live view moved to `:17615`, loopback-Host only, no wildcard CORS.
 - [x] Remote-command DOM observer only exists while the feature is on.
+- [x] **Snapgent Remote**: Android app + self-hosted relay + end-to-end encrypted protocol; AI tools and a live view over the internet.
 
 ### 3.10–3.11 (fork)
 - [x] Loopback Host checks, pinned extension ID, split caller/approver tokens, Native Messaging pairing.
@@ -29,6 +30,14 @@ Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Don
 - [ ] Return to the original provider when its cooldown ends ("home" provider), with a summary of what the others did.
 - [ ] Per-provider usage-cap patterns kept next to each provider file instead of one shared list.
 - [ ] Show the handoff chain in the snapgentV3 bar, not only in the popup.
+
+### Snapgent Remote 2
+- [ ] Run-on-device test pass (real phones from 3 vendors) and an instrumented test for the accessibility actions.
+- [ ] Binary screen stream (MediaProjection + H.264 or JPEG deltas) for a smoother live view.
+- [ ] Direct connection with UDP hole punching before falling back to the relay (as RustDesk does).
+- [ ] QR code pairing: the app shows ID + relay + one-time key, the PC scans it from a screenshot or webcam.
+- [ ] Control the **Windows PC from the phone** (a `RemoteDevice` runner on Windows reusing the same protocol).
+- [ ] Signed release APK and an F-Droid-style reproducible build.
 
 ### Android 2
 - [ ] Downscale screenshots before sending (large PNGs cost tokens and can exceed composer limits).

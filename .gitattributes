@@ -3,3 +3,7 @@
 # Windows (autocrlf), so pin these explicitly.
 *.command text eol=lf
 *.sh       text eol=lf
+gradlew    text eol=lf
+*.bat      text eol=crlf
+*.jar      binary
+*.apk      binary

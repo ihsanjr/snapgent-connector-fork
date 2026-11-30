@@ -11,6 +11,11 @@ Tool names follow the Snapgent security convention: read-only tools start with
 tool changes the phone and is gated by the bridge's out-of-DOM approval prompt
 (``android`` is listed in ``IRREVERSIBLE_SERVERS``).
 
+Over the internet, the same tools reach a phone running the Snapgent Remote app
+(``snapgent-android/``) through a relay: call ``remote_connect`` once, and every tool the
+app supports goes to that phone, end-to-end encrypted (see ``remote_protocol.py``).
+Tools that need adb itself (shell, install, files, logcat) stay USB / LAN only.
+
 Root access is optional. ``shell`` with ``as_root: true`` runs the command through
 ``su -c`` and only works on a rooted phone whose root manager grants adb shell.
 """
@@ -674,17 +679,141 @@ TOOLS: List[Dict[str, Any]] = [
     {"name": "pair_device", "description": "Pair with a phone using Android 11+ Wireless debugging (host:port + 6-digit code).",
      "inputSchema": {"type": "object", "properties": {"host_port": STR, "code": STR}, "required": ["host_port", "code"]}},
     _tool("enable_tcpip", "Switch a USB-connected phone to adb over Wi-Fi on a port (default 5555).", {"port": INT}),
+    {"name": "remote_connect",
+     "description": ("Connect over the internet to a phone running the Snapgent Remote app. Use device_id alone for a "
+                     "phone paired with `python snapgent_remote.py pair` (preferred: the password never enters the "
+                     "chat). While connected, screen/UI/input/app tools act on that phone."),
+     "inputSchema": {"type": "object", "properties": {
+         "device_id": STR, "relay": STR, "relay_key": STR,
+         "password": {"type": "string", "description": "Only for an unpaired phone; prefer CLI pairing."}},
+         "required": ["device_id"]}},
+    {"name": "remote_disconnect", "description": "End the internet session with the remote phone.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "get_remote_status", "description": "Is a remote phone connected, which one, and which phones are paired.",
+     "inputSchema": {"type": "object", "properties": {}}},
 ]
+
+# Tool -> (app method, argument builder) for phones reached through Snapgent Remote.
+REMOTE_ROUTES: Dict[str, Tuple[str, Callable[[Dict[str, Any]], Dict[str, Any]]]] = {
+    "get_device_info": ("info", lambda a: {}),
+    "get_ui_tree": ("ui_tree", lambda a: {"only_interactive": bool(a.get("only_interactive", True)),
+                                          "max_nodes": int(a.get("max_nodes", 300))}),
+    "find_element": ("find", lambda a: {k: a.get(k, "") for k in ("text", "resource_id", "desc")} | {"exact": bool(a.get("exact", False))}),
+    "get_current_app": ("current_app", lambda a: {}),
+    "list_packages": ("list_packages", lambda a: {"filter": a.get("filter", ""),
+                                                  "third_party_only": bool(a.get("third_party_only", True))}),
+    "get_notifications": ("notifications", lambda a: {}),
+    "tap": ("tap", lambda a: {"x": int(a["x"]), "y": int(a["y"])}),
+    "tap_element": ("tap_element", lambda a: {k: a.get(k, "") for k in ("text", "resource_id", "desc")}
+                    | {"index": int(a.get("index", 0)), "exact": bool(a.get("exact", False))}),
+    "long_press": ("long_press", lambda a: {"x": int(a["x"]), "y": int(a["y"]), "duration_ms": int(a.get("duration_ms", 800))}),
+    "swipe": ("swipe", lambda a: {k: int(a[k]) for k in ("x1", "y1", "x2", "y2")} | {"duration_ms": int(a.get("duration_ms", 300))}),
+    "scroll": ("scroll", lambda a: {"direction": str(a.get("direction", "down"))}),
+    "type_text": ("type_text", lambda a: {"text": str(a.get("text", "")), "append": bool(a.get("append", False))}),
+    "press_key": ("key", lambda a: {"key": str(a.get("key", ""))}),
+    "launch_app": ("launch_app", lambda a: {"package": str(a.get("package", ""))}),
+    "open_url": ("open_url", lambda a: {"url": str(a.get("url", ""))}),
+}
+ADB_ONLY = {"read_logcat", "install_apk", "uninstall_app", "pull_file", "push_file", "shell",
+            "stop_app", "pair_device", "connect_wifi", "enable_tcpip"}
 
 
 class AndroidMCPServer:
-    def __init__(self, controller: Optional[AndroidController] = None) -> None:
+    def __init__(self, controller: Optional[AndroidController] = None, link_factory: Optional[Callable[[], Any]] = None) -> None:
         self.ctl = controller or AndroidController()
+        self.link_factory = link_factory
+        self.remote: Any = None
+
+    # ── Snapgent Remote (internet) ─────────────────────────────────────────
+    def _new_link(self) -> Any:
+        if self.link_factory is not None:
+            return self.link_factory()
+        try:
+            import snapgent_remote
+        except ImportError as error:
+            raise AdbError(f"Snapgent Remote needs the 'cryptography' and 'websockets' packages: {error}") from error
+        return snapgent_remote.RemoteLink()
+
+    def _remote_active(self) -> bool:
+        return self.remote is not None and bool(getattr(self.remote, "connected", False))
+
+    def _remote_connect(self, a: Dict[str, Any]) -> Dict[str, Any]:
+        if self.remote is not None:
+            self.remote.close()
+            self.remote = None
+        link = self._new_link()
+        device_id = str(a.get("device_id", ""))
+        try:
+            if a.get("password"):
+                relay = str(a.get("relay") or "")
+                if not relay:
+                    raise AdbError("relay is required with a password (e.g. wss://relay.example.com/ws).")
+                info = link.connect(relay, device_id, password=str(a["password"]), relay_key=str(a.get("relay_key") or ""))
+            else:
+                info = link.connect_trusted(device_id, str(a.get("relay") or ""), str(a.get("relay_key") or ""))
+        except AdbError:
+            link.close()
+            raise
+        except Exception as error:
+            link.close()
+            raise AdbError(str(error)) from error
+        self.remote = link
+        return {"connected": True, "device": info}
+
+    def _remote_status(self) -> Dict[str, Any]:
+        status: Dict[str, Any] = self.remote.status() if self.remote is not None else {"connected": False}
+        try:
+            import remote_protocol
+            status["paired"] = {did: e.get("name", "") for did, e in remote_protocol.load_trusted().items()}
+        except ImportError:
+            status["paired"] = {}
+        return status
+
+    def _remote_call(self, name: str, a: Dict[str, Any]) -> Dict[str, Any]:
+        if name == "screen_capture":
+            shot = self.remote.call("screenshot", {"max_width": int(a.get("max_width", 1080)), "quality": 75}, 30)
+            return {"content": [
+                {"type": "image", "data": shot["data"], "mimeType": shot.get("mime", "image/jpeg")},
+                {"type": "text", "text": (
+                    f"screenshot of remote phone: screen {shot.get('w')}x{shot.get('h')} px, image "
+                    f"{shot.get('img_w', shot.get('w'))}x{shot.get('img_h', shot.get('h'))}. "
+                    "tap/swipe coordinates are SCREEN pixels; prefer get_ui_tree centres.")},
+            ]}
+        if name in ADB_ONLY:
+            raise AdbError(f"{name} needs adb (USB or LAN). It is not available over Snapgent Remote; "
+                           "call remote_disconnect to use a USB/Wi-Fi adb phone instead.")
+        route = REMOTE_ROUTES.get(name)
+        if route is None:
+            raise AdbError(f"{name} is not supported over Snapgent Remote.")
+        method, build = route
+        try:
+            params = build(a)
+        except KeyError as error:
+            raise AdbError(f"Missing argument: {error.args[0]}") from error
+        try:
+            output = self.remote.call(method, params, 30)
+        except Exception as error:
+            raise AdbError(str(error)) from error
+        text = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, indent=1)
+        return {"content": [{"type": "text", "text": _clip(text)}]}
 
     def call(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Return an MCP tools/call result (content list), raising AdbError on failure."""
         a = dict(args or {})
+        if name == "remote_connect":
+            return {"content": [{"type": "text", "text": json.dumps(self._remote_connect(a), ensure_ascii=False, indent=1)}]}
+        if name == "remote_disconnect":
+            if self.remote is not None:
+                self.remote.close()
+                self.remote = None
+            return {"content": [{"type": "text", "text": "remote session closed"}]}
+        if name == "get_remote_status":
+            return {"content": [{"type": "text", "text": json.dumps(self._remote_status(), ensure_ascii=False, indent=1)}]}
         serial = a.pop("serial", None) or None
+        # An explicit adb serial always means the USB/LAN phone; otherwise a live remote
+        # session takes the call.
+        if serial is None and self._remote_active() and name != "list_devices":
+            return self._remote_call(name, a)
         ctl = self.ctl
         if name == "screen_capture":
             png, s = ctl.screen_capture(serial)

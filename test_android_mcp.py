@@ -163,5 +163,85 @@ class AndroidMcpTests(unittest.TestCase):
             self.assertFalse(classify_tool_action("android", tool, {}).requires_approval, tool)
 
 
+class FakeLink:
+    """Stands in for snapgent_remote.RemoteLink (an internet session to the app)."""
+
+    def __init__(self):
+        self.calls = []
+        self.connected = False
+        self.closed = False
+
+    def connect_trusted(self, device_id, relay="", relay_key=""):
+        self.connected = True
+        return {"model": "Pixel Remote", "device_id": device_id}
+
+    def connect(self, relay, device_id, password="", relay_key=""):
+        self.connected = True
+        return {"model": "Pixel Remote", "relay": relay}
+
+    def call(self, method, params=None, timeout=30):
+        self.calls.append((method, params))
+        if method == "screenshot":
+            return {"mime": "image/jpeg", "data": base64.b64encode(b"\xff\xd8jpeg").decode(), "w": 720, "h": 1600}
+        return {"ok": method}
+
+    def status(self):
+        return {"connected": self.connected, "device_id": "123456789"}
+
+    def close(self):
+        self.closed = True
+        self.connected = False
+
+
+class RemoteRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeAdb()
+        self.link = FakeLink()
+        self.server = android_mcp.AndroidMCPServer(
+            android_mcp.AndroidController(runner=self.fake, adb_path="adb"), link_factory=lambda: self.link
+        )
+        self.server.call("remote_connect", {"device_id": "123456789"})
+
+    def test_tools_go_to_the_remote_phone_once_connected(self):
+        self.server.call("tap", {"x": 10, "y": 20})
+        self.server.call("type_text", {"text": "halo dunia ✓"})
+        self.server.call("press_key", {"key": "back"})
+        self.assertEqual(self.link.calls[0], ("tap", {"x": 10, "y": 20}))
+        self.assertEqual(self.link.calls[1][1]["text"], "halo dunia ✓")
+        self.assertEqual(self.link.calls[2], ("key", {"key": "back"}))
+        self.assertFalse(any("input" in " ".join(c) for c in self.fake.calls))
+
+    def test_remote_screenshot_is_an_mcp_image(self):
+        result = self.server.call("screen_capture", {})
+        self.assertEqual(result["content"][0]["mimeType"], "image/jpeg")
+
+    def test_adb_only_tools_are_refused_over_remote(self):
+        with self.assertRaises(android_mcp.AdbError) as caught:
+            self.server.call("shell", {"command": "id"})
+        self.assertIn("needs adb", str(caught.exception))
+
+    def test_explicit_serial_still_uses_adb(self):
+        self.server.call("tap", {"x": 1, "y": 2, "serial": "R58N123"})
+        self.assertIn(["adb", "-s", "R58N123", "shell", "input tap 1 2"], self.fake.calls)
+        self.assertEqual(self.link.calls, [])
+
+    def test_password_requires_a_relay(self):
+        with self.assertRaises(android_mcp.AdbError):
+            self.server.call("remote_connect", {"device_id": "123456789", "password": "abcd2345"})
+
+    def test_disconnect_and_status(self):
+        status = json.loads(self.server.call("get_remote_status", {})["content"][0]["text"])
+        self.assertTrue(status["connected"])
+        self.server.call("remote_disconnect", {})
+        self.assertTrue(self.link.closed)
+        self.assertIsNone(self.server.remote)
+
+    def test_remote_tools_are_listed_and_gated(self):
+        names = {t["name"] for t in android_mcp.TOOLS}
+        self.assertTrue({"remote_connect", "remote_disconnect", "get_remote_status"} <= names)
+        self.assertTrue(classify_tool_action("android", "remote_connect", {}).requires_approval)
+        self.assertFalse(classify_tool_action("android", "get_remote_status", {}).requires_approval)
+
+
 if __name__ == "__main__":
     unittest.main()

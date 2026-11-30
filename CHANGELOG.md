@@ -4,9 +4,19 @@ All notable changes to snapgentV3 Free are documented here.
 
 ## [3.12.0] - 2026-11-30
 
-Fork release. Merges upstream V3.9.12 to V3.9.15 and adds Context Relay and Android control.
+Fork release. Merges upstream V3.9.12 to V3.9.15 and adds Context Relay, Android control and Snapgent Remote.
 
 ### Added
+- **Snapgent Remote: phone control over the internet (RustDesk style).** New Android app
+  (`snapgent-android/`, Kotlin, Android 11+) shows a 9-digit ID and a password, reads the screen
+  and acts through an accessibility service (no root, no adb), and stays visible with a
+  notification. `snapgent_relay.py` pairs phone and controller by ID and forwards frames;
+  `remote_protocol.py` defines the end-to-end handshake (P-256 ECDH, PBKDF2 password or 256-bit
+  pairing key, HKDF, mutual HMAC confirmation) and AES-256-GCM frames. `snapgent_remote.py`
+  pairs (`pair`), lists (`devices`), checks (`info`) and opens a local RustDesk-like live view
+  (`view`). `android_mcp.py` gains `remote_connect`, `remote_disconnect` and
+  `get_remote_status`; screen, UI, touch, typing (any language), keys, apps and URLs then work on
+  the remote phone. Python and Kotlin share known-answer test vectors. Guide: `docs/REMOTE.md`.
 - **Context Relay (automatic handoff to another AI).** When the agent loop ends on a rate limit,
   a usage-cap notice, a full context, a timeout, a dead placeholder turn, empty replies or a
   captcha, a 6-second banner offers to move the task. The original request, the newest turns
@@ -45,7 +55,7 @@ Fork release. Merges upstream V3.9.12 to V3.9.15 and adds Context Relay and Andr
 - The remote-command DOM observer is created only while the feature is turned on.
 - ChatGPT masking uses strict assistant-turn detection; the whole-turn fallback is only used
   for reading replies.
-- CI installs `aiohttp` and syntax-checks `core/handoff.js`.
+- CI installs `aiohttp` and syntax-checks `core/handoff.js`, and builds and tests the Snapgent Remote APK.
 - Extension, bridge and app version **3.12.0**.
 
 ### Removed
