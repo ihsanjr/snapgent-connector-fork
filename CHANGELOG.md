@@ -2,7 +2,56 @@
 
 All notable changes to snapgentV3 Free are documented here.
 
-## [Unreleased]
+## [3.12.0] - 2026-11-30
+
+Fork release. Merges upstream V3.9.12 to V3.9.15 and adds Context Relay and Android control.
+
+### Added
+- **Context Relay (automatic handoff to another AI).** When the agent loop ends on a rate limit,
+  a usage-cap notice, a full context, a timeout, a dead placeholder turn, empty replies or a
+  captcha, a 6-second banner offers to move the task. The original request, the newest turns
+  and tool results are packed into a budgeted prompt, the failing provider is put on cooldown,
+  and the next AI in the user's order opens beside the current tab and continues with the same
+  MCP target. Popup settings: on/off, provider order, max handoffs in a row, and a
+  "Move task to next AI" button. Logic in `core/handoff.js`, tested by `test-handoff.js`.
+- **Android phone control (`android_mcp.py`).** New `android` MCP target over adb (USB or
+  Wi-Fi): screenshots, uiautomator UI tree with tap centres, element search, tap / swipe /
+  type / keys, launch and stop apps, open URLs, install and uninstall APKs, push and pull
+  files through `~/snapgent-android`, logcat, notifications, `shell` with optional root (`su`),
+  Android 11+ pairing, `connect_wifi` and `enable_tcpip`. `setup-config.ps1` and
+  `setup-config.py` register it when adb is found. `python android_mcp.py --check` lists
+  devices. 14 tests run against a fake adb.
+- **Docs.** New `docs/HANDOFF.md`, `docs/ROADMAP.md`, `docs/CONTEXT-RELAY.md`,
+  `docs/ANDROID.md` and `docs/UPSTREAM-SYNC.md`; README rewritten.
+
+### Merged from upstream (V3.9.12 to V3.9.15)
+- Qwen Coder provider; Firefox MV3 support with IPv4/IPv6 loopback; VSCodium, Insiders,
+  Code - OSS, Flatpak and Snap workspace detection (ported into `ide_mcp.py`).
+- Bridge live view (`/`, `/events`, `/status`), per-turn and turnless replay guard,
+  cancelled-call cleanup.
+- ChatGPT: 2026-11-18 layout, translated interfaces, remote commands, Resume button,
+  ProseMirror typing, verified sends.
+- Gemini: periodic system-prompt reminder and native tool-call guard.
+- Meta AI and Arena composer fixes; manual FigCraft / EffectCraft launchers.
+- Fresh installs start with MCP target **None**.
+
+### Changed
+- The live view listens on `PORT + 2` (`17615`) because the fork's AI gateway uses `17614`.
+  It rejects non-loopback `Host` headers and only returns CORS headers for extension origins.
+- Upstream's handshake helper `_serve_bridge()` now attaches the fork's full gate
+  (`Bridge.process_request`: Host, pinned extension ID, tokens); `_origin_allowed()` delegates
+  to `snapgent_security.is_allowed_origin`.
+- `android` joins `IRREVERSIBLE_SERVERS`: phone-changing tools need approval in Ask mode.
+- The remote-command DOM observer is created only while the feature is turned on.
+- ChatGPT masking uses strict assistant-turn detection; the whole-turn fallback is only used
+  for reading replies.
+- CI installs `aiohttp` and syntax-checks `core/handoff.js`.
+- Extension, bridge and app version **3.12.0**.
+
+### Removed
+- A duplicate **Settings** button in the popup left by the merge.
+
+## [Fork 3.10.0 - 3.11.0]
 
 ### Added
 - **Extension: Multi-Tab Subagent Orchestration (`spawn_subagent`).** Any active AI chat session can spawn an isolated subagent in a new browser tab across all **12 supported providers** (`claude`, `chatgpt`, `qwen`, `deepseek`, `gemini`, `grok`, `mistral`, `meta`, `kimi`, `glm`, `arena`, `ptero`), execute multi-step MCP commands independently, and return a final summary to the parent chat (`background.js`, `core/main.js`, `core/config.js`).

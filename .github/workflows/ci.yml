@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test dependencies
-        run: pip install pytest websockets
+        run: pip install pytest websockets aiohttp
       - name: Run Python test suite
         run: pytest -v
 
@@ -31,6 +31,7 @@ jobs:
           node --check snapgent-extension/background.js
           node --check snapgent-extension/popup.js
           node --check snapgent-extension/core/main.js
+          node --check snapgent-extension/core/handoff.js
       - name: Run extension unit tests
         run: |
           for f in snapgent-extension/test-*.js; do

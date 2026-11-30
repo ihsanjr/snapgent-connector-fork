@@ -1,0 +1,61 @@
+# Handoff notes
+
+For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, branch `sync/upstream-v3.9.15`.
+
+`.snapgent/HANDOFF.md` is a private, git-ignored scratch file. This file is the tracked one.
+
+## Where things stand
+
+| Item | State |
+|---|---|
+| Upstream merge | Done. `upstream/main` (`ce4132a`, V3.9.15) is an ancestor of the branch; merge commit `90bc38c`. |
+| Android MCP | Done, `ad50dfb`. Unit-tested with a fake adb. Not yet tried end to end with a real phone in a chat session (no phone was connected when it was written; `python android_mcp.py --check` found adb but no device). |
+| Context Relay | Done, `18eda7a`. Pure logic is unit-tested; the in-browser flow (banner, new tab, claim, session start) has not been run against live sites yet. |
+| Docs | README rewritten; `docs/` holds this file, roadmap, relay, Android and upstream-sync guides. |
+| Tests | Python 107 pass (`python -m pytest -q`); 12 extension suites pass; app and VS Code companion suites pass. |
+| Release | Not tagged. `release-notes/v3.12.0.md` is ready. |
+
+## First things to verify by hand
+
+1. **Context Relay on a live site.** Start a session on a free ChatGPT or Claude account until it hits its cap, or use **⇄ Move task to next AI** in the popup. Check: the banner appears, the next tab opens beside the old one, the session starts there with the `[SNAPGENT HANDOFF #1]` task, and the MCP target carries over.
+2. **Android with a real phone.** Enable USB debugging, run `python android_mcp.py --check`, run the launcher, choose the `android` target, ask for a screenshot and a `tap_element`.
+3. **Firefox.** Load the extension as a temporary add-on; the `key` field produces a harmless warning there.
+4. **Live view** at `http://127.0.0.1:17615/` while a tool runs.
+
+## Design decisions worth knowing
+
+- **Live view port.** Upstream uses `PORT + 1` for its live view; the fork's AI gateway already owns that port, so the live view is `PORT + 2` (17615). The stream app rejects non-loopback `Host` headers and only reflects extension origins in CORS.
+- **Origin policy.** Upstream's `_origin_allowed()` exists for compatibility but delegates to `snapgent_security.is_allowed_origin`, which also enforces the pinned extension ID. `_serve_bridge()` attaches the full `Bridge.process_request` gate (Host, Origin, tokens).
+- **Fresh installs start on target `none`** (upstream V3.9.13). Tests that model a VS Code user set `zsSelectedMcpTarget: "vscode"` in their storage stub.
+- **Handoff triggers only after the loop ends**, never mid-turn, and never for subagents or after a user Stop. Text answers are treated as limit notices only when they are short (< 1,500 chars) and match `USAGE_LIMIT_RES`.
+- **Handoff packets** are plain text. The goal is pinned in `A.handoffGoal` and passed along every hop.
+- **Android approvals.** `android` is in `IRREVERSIBLE_SERVERS`, so anything not prefixed `get_` / `list_` / `find_` / `read_` (or `screen_capture`) asks for approval in Ask mode.
+
+## Known gaps
+
+- `snapgent-extension/README.md` still has upstream's Roblox-focused text with the fork header; it needs the same rewrite as the root README.
+- `docs/index.html` (project page) still describes upstream features only.
+- Qwen Coder has a content script but is not in `SUBAGENT_PROVIDER_URLS`, so it cannot be a subagent or handoff target yet.
+- Screenshots from `android_mcp.py` are full-resolution PNGs; on some providers they may be large.
+- The ChatGPT `turnAssistantBlocks` whole-turn fallback is now read-only (`strict` mode for masking). Watch for narration-only turns being masked on new ChatGPT layouts.
+
+## Unfinished work from earlier sessions
+
+**Rust port of `snapgent_security.py`** (`rust/snapgent-security-rs`, git-ignored, built with `rust-anything`). The last `gate` run passed fmt, clippy, cargo test, unsafe, ported, literals, panics, build and api, and failed two checks:
+
+- `behavior`: 3694/3745 recorded cases match. The 51 misses are the token functions: `ensure_auth_token`, `ensure_approver_token`, `rotate_tokens` generate random tokens (44 cases) and `load_auth_token` / `load_approver_token` expected token files that existed when the cases were recorded (7 cases). These are expected differences; the decision is whether to list them in `known-diffs.jsonl` or keep those five functions in Python.
+- `size`: 1973 lines of Rust for 640 lines of Python (3.1x, limit 3x). Folding repeated code in `port/py.rs` should get it under.
+
+Always build that crate with an isolated profile (`USERPROFILE`/`HOME` pointed at a scratch folder) so the real `~/.snapgent` tokens are never touched.
+
+## Useful commands
+
+```bash
+python -m pytest -q                                   # all Python suites
+for f in snapgent-extension/test-*.js; do node "$f"; done
+node snapgent-app/test-app.js
+node snapgent-vscode/test-extension.js
+python android_mcp.py --check                         # adb + devices
+python bridge.py --rotate-tokens                      # new caller/approver tokens
+git fetch upstream && git log --oneline HEAD..upstream/main   # upstream news
+```

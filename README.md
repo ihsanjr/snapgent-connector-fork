@@ -1,22 +1,20 @@
 <div align="center">
 
 <a href="https://github.com/ihsanjr/snapgent-connector-fork">
-<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=800&size=52&duration=3000&pause=1000&color=FACC15&center=true&vCenter=true&width=700&height=90&lines=snapgentV3;+Connector+agent+MCP" alt="snapgentV3: Connector agent for VS Code" />
+<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=800&size=52&duration=3000&pause=1000&color=FACC15&center=true&vCenter=true&width=700&height=90&lines=snapgentV3;+Connector+agent+MCP" alt="snapgentV3: Connector agent MCP" />
 </a>
 
-<p><b>Connecting AI chatbot browser to many app via MCP</b></p>
-
-<p><a href="https://discord.gg/rvaZ8KkvAX"><b>💬 Join Discord</b></a> to report problem</p>
+<p><b>Turn the AI chat you already use into a local agent for your editor, your apps and your phone.</b></p>
 
 [![License](https://img.shields.io/badge/LICENSE-GPL--3.0-FACC15?style=flat-square&labelColor=111111&logo=opensourceinitiative&logoColor=FACC15)](LICENSE)
 [![Manifest](https://img.shields.io/badge/MANIFEST-V3-FACC15?style=flat-square&labelColor=111111&logo=googlechrome&logoColor=FACC15)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3/)
-[![Release](https://img.shields.io/badge/RELEASE-V3.9.11-FACC15?style=flat-square&labelColor=111111&logo=semanticrelease&logoColor=FACC15)](https://github.com/ihsanjr/snapgent-connector-fork/releases/tag/V3.9.11)
+[![Version](https://img.shields.io/badge/VERSION-3.12.0-FACC15?style=flat-square&labelColor=111111&logo=semanticrelease&logoColor=FACC15)](CHANGELOG.md)
+[![Upstream](https://img.shields.io/badge/UPSTREAM-V3.9.15%20merged-FACC15?style=flat-square&labelColor=111111&logo=git&logoColor=FACC15)](docs/UPSTREAM-SYNC.md)
 [![MCP](https://img.shields.io/badge/PROTOCOL-MCP-FACC15?style=flat-square&labelColor=111111&logo=modelcontextprotocol&logoColor=FACC15)](https://modelcontextprotocol.io/)
 
 </div>
 
 ```console
-
   ███████╗███╗   ██╗ █████╗ ██████╗  ██████╗ ███████╗███╗   ██╗████████╗
   ██╔════╝████╗  ██║██╔══██╗██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝
   ███████╗██╔██╗ ██║███████║██████╔╝██║  ███╗█████╗  ██╔██╗ ██║   ██║
@@ -24,445 +22,311 @@
   ███████║██║ ╚████║██║  ██║██║     ╚██████╔╝███████╗██║ ╚████║   ██║
   ╚══════╝╚═╝  ╚═══╝╚═╝  ╚═╝╚═╝      ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
 
-  > browser extension + local bridge for VS Code and MCP
-  > no API key · no terminal · no copy-paste
+  > browser extension + local bridge + MCP
+  > no API key · no copy-paste · runs on your machine
 ```
 
-snapgentV3 is a browser extension plus a local bridge that connects a normal AI chat to **VS Code**. It automatically uses the currently open workspace. Describe what you want in plain language — the extension forwards commands to the selected server through the local bridge, and returns the results to chat.
+snapgentV3 is a browser extension plus a local bridge. It lets a normal AI chat (ChatGPT, Claude, Gemini, DeepSeek, Qwen and nine others) run tools on your computer through [MCP](https://modelcontextprotocol.io/): edit code in VS Code or Antigravity IDE, write Word documents, drive Roblox Studio, FigCraft or EffectCraft, and now **control an Android phone**. You describe the task in the chat; the AI writes commands; the extension runs them through the bridge and puts the results back into the chat.
 
-**Free and open source — no API key, subscription, or sign-in required.** snapgentV3 automatically uses the currently open VS Code workspace.
+It is free and open source. It needs no API key, no subscription and no extra sign-in beyond the AI site you already use.
 
-> **Fork Attribution:** This repository is a maintained fork of the original [`herdodp/snapgent-connector`](https://github.com/herdodp/snapgent-connector) project, extended with first-class **Antigravity IDE** MCP support and local bridge stability fixes.
+> **Fork of [`herdodp/snapgent-connector`](https://github.com/herdodp/snapgent-connector).** This fork tracks upstream (V3.9.15 is fully merged) and adds a hardened local trust boundary, Antigravity IDE, Google AI Mode, multi-tab subagents, an OpenAI-compatible gateway, a VS Code companion, approval modes, **Context Relay** (automatic handoff to another AI) and **Android control**. See [What this fork adds](#what-this-fork-adds).
+
+- **Installation video (upstream):** [youtu.be/eo3sdtPSBso](https://youtu.be/eo3sdtPSBso)
+- **Demo (upstream):** [youtu.be/HY0YWsHLp34](https://youtu.be/HY0YWsHLp34)
 
 ---
 
-- **Installation:** [Watch Installation Video](https://youtu.be/eo3sdtPSBso)
-- **Demo:** [Watch Demo Video](https://youtu.be/HY0YWsHLp34)
+## Contents
 
-- **MCP support**
-<img src="assets/mcpsupport.jpeg" width="300" alt="Logo Project">
-
-- **Test snapgent connector + effect craft motion from artcraft** [Watch Video](https://youtu.be/wH_gpAWpA8E)
-- **Test snapgent connector + figcraft from artcraft** [Watch Video](https://youtu.be/gNqKmn6Vz08)
-<table>
-<tr>
-<td width="100%" valign="top">
-
-### 💻 VS Code / VSCodium
-Supports VS Code, VSCodium, or Code - OSS. Choose a target in the snapgentV3 bar before starting; until then, Snapgent will not send commands to an MCP server.
-
-</td>
-</tr>
-</table>
-
-### Antigravity IDE Integration (Fork Notes)
-
-This fork adds **Antigravity IDE** (`antigravity`) alongside VS Code with full workspace probing, skill loading, and bridge stability improvements:
-
-1. **Start the Bridge**: Run `start.bat` (`ws://127.0.0.1:17613`). `setup-config.ps1` / `setup-config.py` detects `antigravity_mcp.py` and registers the `antigravity` server in `config.json`.
-2. **Open a Workspace**: Open your project folder in **Antigravity IDE** so the `list_dir` workspace readiness probe succeeds.
-3. **Select Target in Extension**: Choose **Antigravity IDE** in the Snapgent chat bar target selector, wait for `Ready.`, and click **Start**.
-
-**Key Fork Changes:**
-- **First-Class `antigravity` Target (`snapgent-extension/core/main.js`)**: Added `Antigravity IDE` to target selector, workspace readiness probing (`list_dir`), `.snapgent/skills` loading, and Antislop support.
-- **Bridge Startup Stability (`bridge.py` / `bridge.exe`)**: Enabled `reuse_address=True` on port `17613`, increased MCP `initialize` and `tools/list` timeouts to `30s`, and bundled `websockets` into `bridge.exe`.
-- **Clean Startup (`start.bat`)**: Disabled automatic `EffectCraft` launch on startup and ensured lingering `bridge.exe` processes terminate cleanly before starting.
+1. [What this fork adds](#what-this-fork-adds)
+2. [How it works](#how-it-works)
+3. [Quick start](#quick-start)
+4. [Supported AI sites](#supported-ai-sites)
+5. [MCP targets](#mcp-targets)
+6. [Context Relay: automatic handoff to another AI](#context-relay-automatic-handoff-to-another-ai)
+7. [Android phone control](#android-phone-control)
+8. [Subagents, gateway and companion](#subagents-gateway-and-companion)
+9. [Security model](#security-model)
+10. [Ports and live view](#ports-and-live-view)
+11. [Updating](#updating)
+12. [Development and tests](#development-and-tests)
+13. [Troubleshooting](#troubleshooting)
+14. [Documents](#documents)
 
 ---
 
-## `01` &nbsp; How it works
+## What this fork adds
 
-```
-┌─────────────┐     plain-text      ┌──────────────────┐    WebSocket    ┌────────────┐    MCP    ┌────────────────┐
-│  AI chat    │ ───  commands  ───▶ │ snapgentV3       │ ──────────────▶ │  Bridge    │ ────────▶ │ Selected MCP   │
-│  (browser)  │ ◀──  results   ───  │ browser extension│ ◀────────────── │ (local)    │ ◀──────── │ target         │
-└─────────────┘                     └──────────────────┘                 └────────────┘           └────────────────┘
-```
-
-1. **You** describe a task in a supported AI chat.
-2. The **AI** replies with a snapgentV3 command.
-3. The **extension** detects the command and forwards it to the local bridge.
-4. The **bridge** routes it to the VS Code MCP server.
-5. The **result** is sent back into chat, and the AI continues working.
-
-VS Code's MCP server is configured locally by `start.bat`; it detects the open VS Code workspace automatically.
-
----
-
-## Snapgent App (standalone, Windows)
-
-Prefer not to load an extension or run the bridge yourself? **Snapgent App** is a standalone desktop app (Electron) with a built-in AI browser, a toolbar, and the bridge built in. It needs no Chrome/Edge, no `start.bat`, no Python and no Node.js.
-
-**Download** (`app-v0.1.1`): [Releases > app-v0.1.1](https://github.com/ihsanjr/snapgent-connector-fork/releases/tag/app-v0.1.1)
-
-| File | Use |
-|---|---|
-| `Snapgent.Setup.0.1.1.exe` | Installer (recommended) |
-| `Snapgent.Setup.0.1.1.exe.blockmap` | Update metadata, not needed for a normal install |
-
-**How to use**
-
-1. Install and open Snapgent. It opens `claude.ai` inside the app and keeps your login in its own profile.
-2. Click the workspace button in the toolbar and choose your project folder.
-3. Chat as usual. The agent bar appears on the page and runs the commands in the selected folder.
-
-**Known limitations (0.1.1)**
-
-- The exe is **not code-signed**, so Windows SmartScreen may warn. Click **More info**, then **Run anyway**.
-- **Google sign-in has not been fully tested.** If it fails, log in with email and password on the Claude page.
-- Windows only. The default Electron icon is still used.
-
-**Build from source**
-
-The source is in [`snapgent-app/`](snapgent-app). It loads canonical extension scripts directly from `snapgent-extension/` in development and launches the canonical `bridge.py` / `bridge.exe` spine with an ephemeral per-launch auth token (`npm run predist` stages `snapgent-extension/` automatically for `electron-builder`).
-
-```
-cd snapgent-app
-npm install
-npm start        # run in development
-npm run dist     # sync canonical extension assets & build the Windows installer into dist/
-```
-
-Prebuilt Windows binaries (`bridge.exe`, `vscode_mcp.exe`) are built automatically via GitHub Actions Releases (`.github/workflows/release.yml`) rather than committed in Git. Place `bridge.exe` and `vscode_mcp.exe` in `snapgent-app/bin/` before running `npm run dist`.
-
----
-
-## Localhost Security, Zero-Copy-Paste Pairing & Out-of-DOM Approvals
-
-Both the WebSocket bridge (`127.0.0.1:17613`) and the OpenAI-compatible HTTP gateway (`127.0.0.1:17614`) enforce loopback `Host` checks (blocking DNS rebinding), strict pinned-extension `Origin` checks (no wildcard CORS), and split bearer credentials:
-
-1. **Split Caller vs. Approver Tokens:**
-   - **Caller / Gateway Token (`~/.snapgent/auth-token`, `SNAPGENT_AUTH_TOKEN`):** Used by external OpenAI `:17614` clients and `snapgent_mcp.py`. Cannot resolve tool approvals.
-   - **Approver UI Token (`~/.snapgent/approver-token`, `SNAPGENT_APPROVER_TOKEN`):** Used exclusively by trusted first-party UIs (`snapgent-vscode` / Antigravity Companion, `snapgent-app`, and the pinned Chrome/Edge extension via Native Messaging).
-   - WebSocket connections pass tokens over `Sec-WebSocket-Protocol` (`snapgent.v1`), never `?token=` URL query strings. Rotate both credentials anytime with `python bridge.py --rotate-tokens`.
-2. **Zero-Copy-Paste Multi-Profile Extension Auto-Pairing:**
-   - `snapgent-extension/manifest.json` pins a deterministic RSA `"key"` (`hachhoppoapibmblfedbhgnmjoehcjih`) and requires `"nativeMessaging"`.
-   - `start.bat`, `Linux_Start.sh`, and `MacOS_Start.command` automatically run `--install-native-host` (supported directly inside compiled `bridge.exe` with no Python needed), so every Chrome/Edge/Brave profile pairs silently. If upgrading an unpacked extension from `< 3.10.0`, reload it once in `chrome://extensions`.
-3. **Server-Authoritative Out-of-DOM Approvals & Sensitive Path Guardrails:**
-   - High-impact tools (`run_command`, `delete_file`, `git_commit`, `write_binary_file`, non-read-only irreversible app tools), writes to execution-capable config paths (`.git/hooks/*`, `.vscode/*`, `package.json`, `.github/workflows/*`, `~/.snapgent/*`), and reads of secret files (`.env*`, SSH keys, `~/.snapgent/auth-token`) pause in a server-side `approval_id` queue bound to tool arguments.
-   - Approvals are prompted strictly outside the web chat DOM—inside Antigravity/VS Code Companion, Snapgent App, or the privileged extension popup—and dismissed across all other UIs the instant one resolves. Common secrets are redacted before leaving the bridge.
-
----
-
-## `02` &nbsp; Supported AI providers
-
-| Provider | URL | Status | Notes |
-|---|---|---|---|
-| **ChatGPT** | `chatgpt.com` | ✅ Supported | Image input and screenshots are disabled |
-| **Claude** | `claude.ai` | ✅ Supported | Image input and screenshots are disabled |
-| **Google Gemini** | `gemini.google.com` | ✅ Supported | May stop using tools in long sessions |
-| **Kimi** | `kimi.ai` | ✅ Supported | May use its native tools in some sessions |
-| **Grok** | `grok.com` | ✅ Supported | Requires signing in to xAI |
-| **Mistral (Vibe Code)** | `chat.mistral.ai` | 🧪 Experimental | Requires signing in to Mistral; selectors need testing on the live site |
-| **GLM (Z.ai)** | `chat.z.ai` | ✅ Supported | |
-| **Qwen** | `chat.qwen.ai` | ✅ Supported | |
-| **Qwen Coder** | `coder.qwen.ai` | ✅ Supported | |
-| **Arena** | `arena.ai` | ✅ Supported | Use **Direct** mode |
-| **Meta AI** | `meta.ai` | ✅ Supported | |
-| **Ptero** | `ptero.pro` | ✅ Supported | |
-
-> Provider activation is configured in `manifest.json` (`content_scripts` and `host_permissions`) and `PROVIDER_URLS` in `background.js`.
-
----
-
-## `03` &nbsp; Requirements
-
-- **Chromium Browsers** (Google Chrome, Microsoft Edge, Brave, Opera, etc.) or **Mozilla Firefox** (v128.0+ with Manifest V3).
-- **VS Code**, **VSCodium**, or **Code - OSS** for the default target. Keep the workspace you want to use open in your editor.
-- **Windows**, **macOS**, or **Linux** for the bridge.
-- **Python 3.9+** on macOS and Linux. Windows includes the bridge executable.
-  The start scripts install `websockets` (required) and `aiohttp` (optional live view).
-- The bridge running while you use the agent.
-
----
-
-## `04` &nbsp; Installation
-
-**① Load the extension**
-
-1. Download and extract the [latest SnapgentV3 release](https://github.com/ihsanjr/snapgent-connector-fork/releases/tag/V3.9.11).
-2. Open `edge://extensions` (Edge) or `chrome://extensions` (Chrome).
-3. Enable **Developer mode**.
-4. Click **Load unpacked** and select the `snapgent-extension` folder.
-5. The snapgentV3 icon appears in your browser toolbar.
-
-**② Set up the MCP target**
-
-The MCP target starts as **None**. Choose the target in the chat bar before clicking **Start**. For VS Code, open the project folder you want to work on; the bridge can be started before VS Code, and the agent waits for a workspace instead of falling back to the Snapgent release folder.
-
-**③ Start the bridge**
-
-- **Windows** — double-click `start.bat`. It configures VS Code MCP and detects
-  installed FigCraft and EffectCraft targets automatically.
-  You can start the bridge before VS Code.
-  Machine-specific settings are written to the ignored local `config.json`.
-- **macOS** — double-click `MacOS_Start.command`. It detects the bundled
-  VS Code MCP server, Roblox Studio's MCP executable, and installed FigCraft
-  and EffectCraft tools, then writes their machine-specific paths to the ignored
-  local `config.json`. This launcher uses `bridge.py`; it does not run the
-  Windows-only `bridge.exe`.
-- **Linux** — open a terminal in the extracted release folder and run
-  `bash Linux_Start.sh`. It detects the bundled VS Code MCP server and
-  installed FigCraft and EffectCraft tools, then writes
-  machine-specific paths to the ignored local `config.json`. It uses
-  `bridge.py`; the first launch installs `websockets` for your user, or creates
-  a local Python environment if your distribution blocks user installs.
-
-Keep the terminal window open while the bridge runs. On macOS, the first
-launch may show a Gatekeeper warning; select **Done**, then allow the script
-under **System Settings → Privacy & Security**.
-
-**Optional: connect EffectCraft**
-
-Starting the Snapgent bridge does not open EffectCraft. When you want to use
-it, run `Open-EffectCraft-for-Snapgent.bat` on Windows or
-`bash open-effectcraft-for-snapgent.sh` on macOS/Linux. The helper detects the
-EffectCraft CLI and app, then starts the app with its control channel on port
-`9877`. Run or restart the normal Snapgent bridge launcher afterward so the
-MCP server connects. When connected, choose **EffectCraft** in the MCP target
-selector on the chat bar.
-
-On macOS, install the separate EffectCraft CLI release and put
-`effectcraft-cli` on your `PATH`. On Linux, install the CLI and put it on
-`PATH`, or install the app in a supported common location. If EffectCraft is
-already open without the control channel, Snapgent will not close or restart
-it; save your work, close it, run the helper, then restart the bridge launcher.
-
-**Optional: connect FigCraft**
-
-Starting the Snapgent bridge does not open FigCraft. When you want to use it,
-run `Open-FigCraft-for-Snapgent.bat` on Windows or
-`bash open-figcraft-for-snapgent.sh` on macOS/Linux. This helper detects the
-FigCraft CLI, selects an available loopback port, and opens FigCraft with its
-control channel. Then run or restart the normal Snapgent bridge launcher so
-the MCP server attaches to the app. When connected, choose **FigCraft** in the
-MCP target selector on the chat bar.
-
-If FigCraft is already running with a `--control` port, the helper detects and
-reuses it. If it is open without a control channel, Snapgent will not close or
-restart it; the MCP entry remains headless. Save your work, close FigCraft, run
-the helper, then restart the bridge launcher. Opening FigCraft normally from
-its desktop icon does not enable the control channel.
-
-On macOS, Roblox Studio MCP is detected at
-`/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`; set
-`ZS_STUDIO_MCP_PATH` before launching if it is installed elsewhere.
-Linux does not auto-detect Roblox Studio MCP. If you have a compatible Linux
-MCP executable, set `ZS_STUDIO_MCP_PATH` to its path before running the
-launcher; Roblox Studio itself may not be available on your Linux distribution.
-
-**Optional: use the Word target (`.docx`)**
-
-The **Word** target works differently from VS Code. It does not follow the open VS Code workspace, and it does **not** need Microsoft Word to be installed. It runs the `office-word-mcp-server` package, which creates, reads and edits `.docx` files directly on disk.
-
-*Requirements*
-
-- **`uv`** installed, so that `uvx` is available. Get it from [docs.astral.sh/uv](https://docs.astral.sh/uv/).
-- Internet access on the first run, because `uvx` downloads `office-word-mcp-server` when it is first used. This first download can take a while, so wait for it to finish and watch its progress in the bridge console window.
-- The bridge started with the normal launcher (`start.bat`, `MacOS_Start.command` or `Linux_Start.sh`) **after** `uv` is installed.
-
-*How it is set up*
-
-`setup-config.ps1` (Windows) and `setup-config.py` (macOS/Linux) look for `uvx` and, when found, register a `word` server in the local `config.json`. When `uv` is missing, the launcher prints `uv not found; Word MCP not configured` and the other targets keep working. If you install `uv` later, close the launcher and start it again.
-
-*How to use*
-
-1. Install `uv`, then start the launcher. Look for `Word MCP detected (uvx)` in its output.
-2. Open a supported AI chat site, start a new chat and click **Start**.
-3. In the **MCP target** selector on the chat bar, choose **Word**. If it is not listed, open **MCP servers** from the three-dots (...) menu on the snapgent bar and tick `word`, then reload the extension and refresh the chat tab.
-4. Describe the document you want, for example: *"Create a report in `D:\Documents\report.docx` with a title, three headings and a table."* If you give only a file name (for example `report.docx`), the file is created inside the main Snapgent folder, the same folder that contains `start.bat`, `bridge.exe` and `config.json`, because this target does not use the VS Code workspace folder. To save it somewhere else, give the full path of the `.docx` file.
-5. To work on code again, switch the target back to **VS Code**.
-
-**First run:** the first time you use the Word target, `uvx` downloads `office-word-mcp-server` and its dependencies. Wait until the download finishes before sending more requests, and follow the progress in the bridge console (the terminal window running `start.bat`, `MacOS_Start.command` or `Linux_Start.sh`). If the Word target seems stuck or does not respond right after you select it, check that console first. Later runs are usually faster because `uvx` caches the package.
-
-Tip: close the `.docx` file in Word (or any other viewer) before asking the AI to edit it, so the file is not locked.
-
-**④ Start a session**
-
-1. Open a supported AI chat site and start a new chat.
-2. Open a project folder in VS Code before clicking **Start**.
-3. Click **Start** and describe what you want to make.
-
-**⑤ Updating to a new release**
-
-The extension and the bridge are two separate parts, and each one has to be updated. Reloading only the extension does not update the bridge, and the **Restart** button in the extension popup only restarts the MCP servers, it does not load new bridge code.
-
-1. Get the new version: run `git pull` in the project folder, or download and extract the [latest release](https://github.com/ihsanjr/snapgent-connector-fork/releases/latest).
-2. Stop the old bridge: close the terminal window that is running `start.bat`, `MacOS_Start.command` or `Linux_Start.sh`.
-3. Start the bridge again with the same launcher. The launcher replaces an old bridge still holding port 17613. On Linux it first checks that the process on the port is a Snapgent bridge, and stops with an error if it belongs to another program.
-4. Reload the extension at `chrome://extensions` (or `edge://extensions`), then refresh open chat tabs (F5).
-5. Check the versions: click the snapgentV3 icon. The popup header shows `ext vX · bridge vY`, and both numbers should match the release you installed. The bridge also writes `snapgent bridge vY` to its startup log.
-
-If the popup shows `bridge old`, the bridge is still running old code: repeat steps 2 and 3. On macOS and Linux, also make sure there is no old executable file named `bridge` in the folder, because the launcher runs it instead of `bridge.py`.
-
-> **Windows note (V3.9.4):** `start.bat` runs the bundled `bridge.exe`, which was rebuilt for V3.9.4 and includes the large-response fix, the version display and parallel server startup. If the popup still shows `bridge old`, close `start.bat` and start it again so the new `bridge.exe` is used. To run the bridge from source instead, install Python 3.9+ and `py -3 -m pip install websockets`, then run `py -3 bridge.py` in the project folder.
-
----
-
-## `05` &nbsp; Usage
-
-Once a session is running, just talk to the AI normally:
-
-> "Inspect the files in my project and explain how the login flow works."
-
-> "Add a search bar to the books page and wire it to the existing API."
-
-The AI sends commands, snapgentV3 runs them in the selected target, and the results appear in chat. No MCP target is selected until you choose one in the bar. You can give the AI another instruction at any time.
-
-**Tips**
-
-- Keep the bridge window open — closing it disconnects the agent.
-- Keep your intended project open in VS Code when VS Code is selected as the MCP target.
-- On **Arena**, use **Direct** mode.
-- If **Gemini** or **Kimi** stops using tools in a long session, remind it to use the snapgentV3 commands or start a new chat.
-
-### Live view and status
-
-The bridge also opens a small **read-only** HTTP channel on the port next to the
-bridge (`17614` by default, override with `ZS_BRIDGE_STREAM_PORT`):
-
-| URL | What it shows |
-|---|---|
-| `http://127.0.0.1:17614/` | One-page live view of the turn that is running |
-| `/events` | The same frames as Server-Sent Events (`/stream` is an alias) |
-| `/status` | One-shot JSON snapshot: bridge version, queue, recent frames |
-
-It is advisory only: a dead reader can never fail a tool call, and no route accepts a
-pushed frame, so a page open in the same browser cannot inject into the view. The
-channel needs the `aiohttp` package; the start scripts install it. Without it the
-bridge logs `progress channel disabled` and every tool call keeps working.
-
-### WebSocket origin (local security)
-
-The bridge only accepts the extension. The WebSocket handshake rejects any `Origin`
-that is not a browser-extension URL (`chrome-extension://`, `moz-extension://`,
-`safari-web-extension://`) with HTTP 403 and a `rejected websocket origin=...` log line,
-so a page on any website cannot open `ws://127.0.0.1:17613` and run tools such as
-`run_command` or `write_file`. `handle_client` repeats the check as a second layer and
-closes the socket (code 1008) if a server was started without the handshake gate.
-
-Clients that send no `Origin` at all — command-line tools, tests, native apps — are
-still accepted, because a browser page cannot omit that header. If you drive the
-bridge from your own front end, list its exact origin in `ZS_BRIDGE_EXTRA_ORIGINS`
-(comma separated) before starting the bridge.
-
-### Remote commands (opt-in, off by default)
-
-**MCP servers → Remote commands** lets the extension continue a session whose
-assistant reply was written *somewhere else* — for example a reply typed in the
-ChatGPT mobile app, or one that arrived through conversation sync.
-
-- **What it does:** while a Snapgent session is running, the extension watches the
-  newest assistant reply in the chat. If that reply carries snapgentV3 tool calls this
-  session has not executed yet, it adopts and runs them.
-- **Why it is off by default:** it runs commands that arrive through the chat content,
-  not from the click you just made. Anyone who can write into that conversation —
-  another device signed in to your account, a shared or synced chat, or someone with
-  access to the page — can run commands with the bridge's privileges: file reads and
-  writes and, with the VS Code server, terminals.
-- **When to turn it on:** only while you are deliberately moving between devices.
-  Turn it off again afterwards; the setting is remembered per browser profile.
-
-### Windows and `bridge.exe`
-
-Windows runs the prebuilt `bridge.exe`. The bridge-side fixes (per-websocket replay
-cache with `force`, the live view and `/status`, the removed `/push` endpoint and the
-WebSocket origin check)
-live in `bridge.py`, which is what macOS, Linux, and Windows-from-source run; the
-bundled `bridge.exe` is only rebuilt when a release says so. When running `bridge.py`
-on Windows, install the dependencies once:
-
-```
-python -m pip install --user websockets aiohttp
-```
-
----
-
-## `06` &nbsp; Architecture & Multi-Tab Subagent
-
-### Multi-Tab Subagent (`spawn_subagent`)
-The active AI session can delegate isolated subtasks to separate browser tabs across all **12 supported AI providers** and receive a consolidated summary back in the parent chat:
-
-```json
-{"command":"spawn_subagent","params":{"provider":"claude","task":"Inspect snapgent-extension/core and summarize the architecture.","auto_close":true}}
-```
-
-- **Supported `provider` values & aliases:** `claude` (`anthropic`), `chatgpt` (`gpt`, `openai`), `qwen` (`qwen-net`), `deepseek`, `gemini` (`google`), `grok`, `mistral` (`lechat`), `meta` (`meta-ai`), `kimi`, `glm` (`zai`, `z.ai`, `chatglm`), `arena`, and `ptero`.
-- **Anti-Throttling Hydration:** Opens the child tab active briefly to trigger SPA hydration without Chromium/Edge background throttling, then restores focus to the parent tab immediately after handshake.
-- **Single-Turn Immediate Bootstrap:** Combines the system prompt and delegated task in one initial turn to halve startup latency.
-
-### Roadmap & Next Steps
-- [x] **Multi-Tab Subagent Core (`spawn_subagent`)**: Tab lifecycle orchestration in `background.js`, subagent runner in `core/main.js`, and 12-provider routing + alias validation.
-- [x] **Anti-Throttling & Single-Turn Bootstrap**: Brief foreground activation with parent focus restoration and stage-aware timeout diagnostics.
-- [ ] **Parallel Subagent Batching (`spawn_subagents`)**: Execute multiple read-only subagent tasks concurrently via `Promise.all` with a serialized tab-focus queue (`focusQueue`) in `background.js`.
-- [ ] **Subagent Unit & Integration Tests**: Add automated test coverage in `snapgent-extension/test-background.js` for provider resolution, alias mapping, timeout stages, and tab cleanup.
-- [ ] **Snapgent App Sync**: Port Multi-Tab Subagent orchestration into `snapgent-app/extension`.
-
-### Extension Layout
-
-The extension is split into a **provider-agnostic core** and **per-site providers**. The core talks to each AI site through the `ZSProvider` interface.
-
-```
-core/config.js              system prompt, feedback, tool categories
-core/parser.js              snapgentV3 command parsing
-core/main.js                agent loop, UI, session state
-providers/<site>.js         site-specific selectors and chat integration
-background.js               WebSocket connection to the local bridge
-manifest.json               browser permissions and content scripts
-```
-
-The bridge routes commands to the configured MCP servers. Windows uses the
-bundled `bridge.exe`; macOS and Linux run the cross-platform `bridge.py` with
-Python.
-
----
-
-## `07` &nbsp; Project structure
-
-```
-snapgent-full/
-├── snapgent-extension/        # Load this folder as an unpacked extension
-│   ├── core/                  # Shared prompt, parser, agent loop, and UI
-│   ├── providers/             # Per-AI-site integrations
-│   ├── background.js          # Local bridge connection
-│   ├── manifest.json          # Manifest V3 configuration
-│   └── test-*.js              # Smoke tests
-├── assets/                    # Project images
-├── setup-config.ps1           # Configures Windows MCP servers
-├── setup-config.py            # Detects MCP servers on macOS and Linux
-├── config.json                # Generated locally by launchers (not tracked)
-├── start.bat                  # Windows bridge launcher
-├── MacOS_Start.command        # macOS bridge launcher
-├── Linux_Start.sh             # Linux bridge launcher
-├── bridge.exe                 # Windows local bridge
-├── bridge.py                  # Cross-platform Python MCP bridge
-├── vscode_mcp.exe             # Default VS Code MCP server (28 workspace tools)
-├── vscode_mcp.py              # VS Code MCP server source
-├── test_bridge.py             # MCP bridge protocol tests
-├── test_setup_config.py       # MCP setup helper tests
-└── vscode_mcp.spec            # PyInstaller build recipe
-```
-
----
-
-## `08` &nbsp; Troubleshooting
-
-| Symptom | Likely cause | Fix |
+| Area | Upstream V3.9.15 | This fork (3.12.0) |
 |---|---|---|
-| snapgentV3 bar is missing | Extension is disabled or site access is blocked | Check the extension is enabled and allowed on the current AI chat site, then reload the tab |
-| Firefox: Stale extension / reload loop | Extension was reloaded or background refreshed | Click **Close** on banner or refresh tab (F5) once bridge connects |
-| Bridge is offline | Bridge is not running | Start `start.bat` (Windows), `MacOS_Start.command` (macOS), or run `bash Linux_Start.sh` (Linux) |
-| AI replies without using tools | Provider/model stopped following commands | Remind it to use snapgentV3 commands or start a new chat |
-| VS Code / VSCodium target is unavailable | The bridge is offline or no workspace folder open | Run launcher from release folder and open a project folder in VS Code / VSCodium |
-| A configured MCP server is missing from the target dropdown | The server was switched off in the **MCP servers** panel, or the extension is outdated | Open **MCP servers** from the ⋯ menu on the snapgent bar and tick the server, then reload the extension in `chrome://extensions` and refresh the chat tab |
-| Target dropdown closes or the click does nothing | Older extension versions redrew the menu during status updates | Update to the latest release and reload the extension |
+| Bridge auth | Origin check only | Loopback `Host` check, pinned extension ID, split caller/approver tokens, Native Messaging auto-pairing |
+| Risky tools | Run when the AI asks | Out-of-DOM approval queue, sensitive-path guard, secret redaction, approval modes (Ask / Auto-edit / Turbo), emergency stop |
+| AI keeps failing | Session stops | **Context Relay** moves the task and a compact transcript to the next AI |
+| Targets | VS Code, Word, Roblox, FigCraft, EffectCraft | + **Antigravity IDE**, + **Android phone** (`android_mcp.py`) |
+| AI sites | 13 | 14: + **Google AI Mode** with a two-phase thread bootstrap |
+| Delegation | — | `spawn_subagent` / `spawn_subagents` across tabs and providers, worker pool, cooldowns |
+| API access | — | OpenAI-compatible gateway on `:17614` with fallback chains, `snapgent_mcp.py` stdio plugin |
+| Editor | — | `snapgent-vscode` companion: approvals, terminal, diff preview/revert, diagnostics sync |
+| Chat UX | — | Message queue while the agent works, keep-awake, gateway metrics, subagent tray |
+
+Everything upstream shipped in V3.9.12 to V3.9.15 is included: Qwen Coder, Firefox MV3, VSCodium/Insiders detection, the bridge live view, the replay guard, ChatGPT translated-UI and 2026-11 layout fixes, the Gemini reminder and native-call guard, Meta AI and Arena fixes, remote commands and the Resume button.
+
+---
+
+## How it works
+
+```
+┌────────────┐  commands  ┌──────────────────┐  WebSocket  ┌──────────────┐  MCP (stdio)  ┌──────────────────────┐
+│  AI chat   │ ─────────▶ │ snapgentV3       │ ──────────▶ │ bridge.py    │ ────────────▶ │ VS Code / Antigravity│
+│ (browser)  │ ◀───────── │ extension        │ ◀────────── │ 127.0.0.1    │ ◀──────────── │ Word / Roblox / ...  │
+└────────────┘  results   └──────────────────┘   :17613    └──────────────┘               │ Android (adb)        │
+       ▲                          │  Context Relay                │ :17614 AI gateway     └──────────────────────┘
+       └──── next AI tab ◀────────┘                               │ :17615 live view
+```
+
+1. You describe a task in a supported AI chat and click **Start** in the snapgentV3 bar.
+2. The AI answers with a command such as `{"command":"read_file","params":{"path":"src/app.js"}}`.
+3. The extension parses it and sends it to the local bridge.
+4. The bridge checks the caller, asks for approval when the tool is risky, and runs it on the selected MCP server.
+5. The result goes back into the chat and the AI continues.
+6. If the AI hits a limit or stops working, Context Relay hands the task to the next AI.
+
+---
+
+## Quick start
+
+**Requirements**
+
+- Chrome, Edge, Brave or another Chromium browser, or Firefox 128+.
+- Python 3.9+ with `websockets` (required) and `aiohttp` (live view):
+  `python -m pip install --user websockets aiohttp`
+- VS Code, VSCodium, Code - OSS or Antigravity IDE for the code targets.
+- Optional: `uv` for the Word target, Android platform-tools (`adb`) for the phone target.
+
+**1. Load the extension**
+
+1. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
+2. Click **Load unpacked** and pick the `snapgent-extension` folder.
+3. Firefox: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and pick `snapgent-extension/manifest.json`.
+
+**2. Start the bridge**
+
+| OS | Run |
+|---|---|
+| Windows | double-click `start.bat` |
+| macOS | double-click `MacOS_Start.command` |
+| Linux | `bash Linux_Start.sh` |
+
+The launcher writes the machine-specific `config.json` (not tracked by git), registers every MCP target it detects (VS Code, Antigravity, Word, Roblox, FigCraft, EffectCraft, Android), installs the Native Messaging host so the extension pairs without copy-paste, and starts the bridge. Keep its window open.
+
+**3. Start a session**
+
+1. Open a new chat on a supported AI site.
+2. In the snapgentV3 bar, choose an **MCP target** (fresh installs start on **None**, so nothing runs until you pick one).
+3. For VS Code or Antigravity, open the project folder in the editor first.
+4. Click **Start**, then describe what you want.
+
+> **Ringkas (Bahasa Indonesia):** pasang extension dari folder `snapgent-extension`, jalankan `start.bat`, buka chat baru di ChatGPT/Claude/Gemini, pilih target MCP di bar snapgentV3, klik **Start**, lalu tulis tugasnya. Kalau AI kena limit, Context Relay memindahkan tugas ke AI berikutnya secara otomatis. Untuk HP Android, aktifkan USB debugging lalu pilih target **android**. Detail: [docs/ANDROID.md](docs/ANDROID.md) dan [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md).
+
+---
+
+## Supported AI sites
+
+| Provider | URL | Notes |
+|---|---|---|
+| ChatGPT | `chatgpt.com` | Works with translated interfaces; remote commands optional |
+| Claude | `claude.ai` | |
+| Google Gemini | `gemini.google.com` | Periodic instruction reminder; native tool-call guard |
+| Google AI Mode | `google.com/ai` | Fork only; two-phase thread bootstrap |
+| DeepSeek | `chat.deepseek.com` | DSML replies are caught and re-asked as JSON |
+| Qwen | `chat.qwen.ai` | |
+| Qwen Coder | `coder.qwen.ai` | |
+| Kimi | `kimi.ai` | |
+| GLM (Z.ai) | `chat.z.ai` | |
+| Grok | `grok.com` | |
+| Mistral (Le Chat) | `chat.mistral.ai` | Experimental |
+| Meta AI | `meta.ai` | |
+| Arena | `arena.ai` | Use **Direct** mode |
+| Ptero | `ptero.pro` | |
+
+The same scripts also run inside **Snapgent App** (`snapgent-app/`), an Electron shell with the AI site, the toolbar and the bridge built in.
+
+---
+
+## MCP targets
+
+| Target | Server | Set up by | Notes |
+|---|---|---|---|
+| VS Code / VSCodium / Insiders | `vscode_mcp.py` | always | Uses the folder open in the editor |
+| Antigravity IDE | `antigravity_mcp.py` | when Antigravity is installed | Same tool set as VS Code (`ide_mcp.py`) |
+| Android phone | `android_mcp.py` | when `adb` is found | See [Android phone control](#android-phone-control) |
+| Word (`.docx`) | `office-word-mcp-server` via `uvx` | when `uv` is installed | Does not need Microsoft Word |
+| Roblox Studio | Studio's own MCP | when Studio MCP is found | `ZS_STUDIO_MCP_PATH` overrides the path |
+| FigCraft / EffectCraft | their CLIs | when installed | Start the app with `Open-FigCraft-for-Snapgent.*` / `Open-EffectCraft-for-Snapgent.*` first |
+| Snapgent gateway | `snapgent_mcp.py` | manual | Exposes the gateway and subagents to other MCP clients |
+
+Only servers ticked in **⋯ → MCP servers** appear in the target list and cost tokens.
+
+---
+
+## Context Relay: automatic handoff to another AI
+
+Free AI accounts run out. Long chats fill their context. Sites go silent. Before this fork, the session simply stopped. **Context Relay** keeps the work going:
+
+1. The agent loop ends on a **rate limit**, a **usage cap** notice, a **full context**, a **timeout**, a **dead placeholder turn**, **empty replies** or a **captcha**.
+2. A banner says why and counts down 6 seconds: **Move now** or **Stay here**.
+3. The extension packs the original request, the newest turns and the tool results into a budgeted handoff prompt.
+4. The failing provider is put on cooldown, and the next AI in your order opens in a tab beside the current one.
+5. The new tab starts a session with the same MCP target and continues from where the last AI stopped.
+
+Configure it in the extension popup: **Auto-handoff** switch, **Handoff order** (default `claude, chatgpt, gemini, deepseek, qwen, kimi, glm, grok, mistral, meta, arena, aimode`) and **Max handoffs in a row** (default 3). **⇄ Move task to next AI** forces a handoff at any time. Details: [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md).
+
+---
+
+## Android phone control
+
+`android_mcp.py` lets the AI see and operate your own phone over adb, by USB or Wi-Fi. Nothing leaves your computer.
+
+**Set up once**
+
+1. Install [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) so `adb` works.
+2. On the phone: **Settings → About phone → tap Build number 7 times**, then **Developer options → USB debugging** on.
+3. Plug the phone in and accept **Allow USB debugging**. Check with `python android_mcp.py --check`.
+4. Run the launcher again. It prints `Android MCP configured`. Choose **android** as the MCP target.
+
+**What the AI can do**
+
+| See (no approval) | Act (approval in Ask mode) | Connect |
+|---|---|---|
+| `screen_capture`, `get_ui_tree`, `find_element`, `get_device_info`, `get_current_app`, `list_packages`, `read_logcat`, `get_notifications`, `list_devices` | `tap`, `tap_element`, `long_press`, `swipe`, `scroll`, `type_text`, `press_key`, `launch_app`, `stop_app`, `open_url`, `install_apk`, `uninstall_app`, `push_file`, `pull_file`, `shell` | `pair_device` (Android 11+ Wireless debugging), `connect_wifi`, `enable_tcpip` |
+
+`shell` with `as_root: true` runs through `su` and only works on a phone you have rooted yourself. Files move only through `~/snapgent-android` (change it with `ZS_ANDROID_DIR`). Full guide, wireless setup and limits: [docs/ANDROID.md](docs/ANDROID.md).
+
+---
+
+## Subagents, gateway and companion
+
+- **Subagents.** The AI can delegate with `spawn_subagent` (one task) or `spawn_subagents` (up to 6 in parallel) to any provider in a new tab, and gets a summary back. Aliases such as `gpt`, `anthropic`, `google`, `zai` are accepted. Failing providers cool down and the task fails over.
+- **AI gateway.** `http://127.0.0.1:17614/v1` speaks the OpenAI chat API. It routes to configured API providers and can fall back to a browser provider. Callers need the bearer token in `~/.snapgent/auth-token` (the popup's **Copy Gateway API Key** button copies it).
+- **`snapgent_mcp.py`.** A stdio MCP server that exposes the gateway and subagents to other MCP clients.
+- **VS Code companion (`snapgent-vscode/`).** Shows approvals inside the editor, runs commands in the integrated terminal, previews and reverts git diffs, syncs the active editor and diagnostics, and can stop all subagents.
+
+---
+
+## Security model
+
+The bridge can read and write files and run commands, so it trusts very little:
+
+- **Loopback only.** WebSocket, gateway and live view accept only loopback `Host` headers (DNS-rebinding guard).
+- **Pinned extension.** The extension has a fixed ID (`hachhoppoapibmblfedbhgnmjoehcjih`). Other extensions and web pages are rejected at the handshake with HTTP 403.
+- **Tokens.** A caller token (`~/.snapgent/auth-token`) and a separate approver token (`~/.snapgent/approver-token`) travel in `Sec-WebSocket-Protocol`, never in a URL. Native Messaging delivers them to the extension. Rotate both with `python bridge.py --rotate-tokens`.
+- **Approvals outside the chat page.** Destructive tools, every phone-changing Android tool, writes to execution-capable paths (`.git/hooks`, `.vscode`, `package.json`, workflows, `~/.snapgent`) and reads of secrets (`.env*`, SSH keys, tokens) wait in a server-side queue. Only the popup, the VS Code companion or Snapgent App can approve. Approval modes: **Ask** (default), **Auto-accept edits**, **Turbo**. Mode resets to Ask on restart and on emergency stop.
+- **Redaction.** Common secrets are masked before results leave the bridge.
+- **Remote commands** (adopting commands written on another device) are **off** by default. Turn them on only while you move between devices.
+
+Report security problems privately to the maintainer instead of opening a public issue.
+
+---
+
+## Ports and live view
+
+| Port | Service | Override |
+|---|---|---|
+| `17613` | Extension WebSocket (bridge) | `ZS_BRIDGE_PORT` |
+| `17614` | OpenAI-compatible AI gateway | `ZS_GATEWAY_PORT` |
+| `17615` | Read-only live view: `/`, `/events` (SSE), `/status` | `ZS_BRIDGE_STREAM_PORT` |
+
+Open `http://127.0.0.1:17615/` to watch tool calls as they run. The live view needs `aiohttp`; without it the bridge logs `progress channel disabled` and everything else keeps working. Upstream serves the live view on `17614`; this fork moved it because the gateway uses that port.
+
+---
+
+## Updating
+
+The extension and the bridge update separately.
+
+1. `git pull` (or download the new release).
+2. Close the bridge window and start the launcher again.
+3. Reload the extension in `chrome://extensions` and refresh open chat tabs.
+4. Open the popup: the header shows `ext vX · bridge vY`. Both should read `3.12.0`.
+
+To pull new upstream releases into this fork, see [docs/UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md).
+
+---
+
+## Development and tests
+
+```bash
+# Python: bridge, gateway, security, IDE and Android servers (no phone needed)
+python -m pip install pytest websockets aiohttp
+python -m pytest -q
+
+# Extension, desktop app and VS Code companion
+for f in snapgent-extension/test-*.js; do node "$f"; done
+node snapgent-app/test-app.js
+node snapgent-vscode/test-extension.js
+```
+
+CI (`.github/workflows/ci.yml`) runs the same suites on every push.
+
+```
+snapgent-connector/
+├── snapgent-extension/      # unpacked MV3 extension (Chrome, Edge, Firefox)
+│   ├── core/                # config, parser, guard, handoff, agent loop + UI
+│   ├── providers/           # one file per AI site
+│   ├── background.js        # bridge socket, subagents, handoff orchestration
+│   └── test-*.js            # node test suites
+├── snapgent-app/            # Electron shell (loads snapgent-extension at runtime)
+├── snapgent-vscode/         # VS Code companion extension
+├── bridge.py                # WebSocket bridge, approvals, live view
+├── ai_gateway.py            # OpenAI-compatible gateway
+├── snapgent_security.py     # tokens, origin/host checks, tool classification
+├── ide_mcp.py               # shared VS Code / Antigravity MCP server
+├── vscode_mcp.py, antigravity_mcp.py
+├── android_mcp.py           # Android phone MCP server (adb)
+├── snapgent_mcp.py          # gateway + subagents as an MCP server
+├── native_host.py           # Native Messaging pairing
+├── setup-config.ps1/.py     # detect targets and write config.json
+├── start.bat, MacOS_Start.command, Linux_Start.sh
+└── docs/                    # handoff, roadmap, guides, project page
+```
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No snapgentV3 bar | Extension disabled or site not allowed | Enable it, allow site access, reload the tab |
+| Bar says **Run start.bat** | Bridge not running | Start the launcher and keep it open |
+| Popup shows a pairing / 401 error | Extension reloaded with a different ID, or tokens rotated | Run the launcher once (it re-registers Native Messaging), reload the extension |
+| **Start** is disabled, "No MCP target selected" | Fresh install starts on None | Pick a target in the bar |
+| VS Code target unavailable | No folder open in the editor | Open the project folder, wait for **Ready.** |
+| AI answers without using tools | The model drifted | Say "use the snapgentV3 commands", or start a new chat |
+| Handoff says "No other AI is available" | Every provider in the order was tried or is cooling down | Wait a minute, or add more providers to the handoff order |
+| Handoff tab says "Log in to …" | You are not signed in on that site | Sign in, then reload that tab: the task is still waiting |
+| Android target missing | `adb` not found when the launcher ran | Install platform-tools, run the launcher again |
+| `No authorised Android device` | USB debugging prompt not accepted | Unlock the phone, accept the prompt, run `python android_mcp.py --check` |
+| Live view does not load | `aiohttp` missing, or wrong port | `pip install aiohttp`, open `:17615` |
+
+---
+
+## Documents
+
+| File | What it is |
+|---|---|
+| [CHANGELOG.md](CHANGELOG.md) | Every release, upstream and fork |
+| [docs/HANDOFF.md](docs/HANDOFF.md) | State of the project for the next maintainer or agent |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | What is done, what is next, what is out of scope |
+| [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md) | How the automatic AI handoff works |
+| [docs/ANDROID.md](docs/ANDROID.md) | Phone setup, tools, wireless debugging, root |
+| [docs/UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md) | How to merge new upstream releases |
+| [release-notes/](release-notes) | Per-release notes |
 
 ---
 
 <div align="center">
 
-**Built for creators who want to spend more time making.**
-
-[Latest release V3.9.11](https://github.com/ihsanjr/snapgent-connector-fork/releases/tag/V3.9.11) · [Issues](https://github.com/ihsanjr/snapgent-connector-fork/issues) · [License](LICENSE)
+Original project by [herdodp](https://github.com/herdodp/snapgent-connector) · Fork maintained at [ihsanjr/snapgent-connector-fork](https://github.com/ihsanjr/snapgent-connector-fork) · [GPL-3.0](LICENSE)
 
 </div>
