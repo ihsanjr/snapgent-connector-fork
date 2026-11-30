@@ -4,6 +4,8 @@ package dev.snapgent.remote
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.Notification
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -30,6 +32,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private val shotExecutor = Executors.newSingleThreadExecutor()
     private val notifications = ArrayDeque<JSONObject>()
     @Volatile private var lastActivity = ""
+    @Volatile private var lastActivityPackage = ""
 
     override fun onServiceConnected() {
         instance = this
@@ -48,7 +51,10 @@ class AgentAccessibilityService : AccessibilityService() {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 val cls = event.className?.toString().orEmpty()
-                if (cls.isNotEmpty() && !cls.startsWith("android.widget.")) lastActivity = cls
+                if (cls.isNotEmpty() && !cls.startsWith("android.widget.") && !cls.startsWith("android.view.")) {
+                    lastActivity = cls
+                    lastActivityPackage = event.packageName?.toString().orEmpty()
+                }
             }
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
                 val entry = JSONObject().put("package", event.packageName?.toString().orEmpty())
@@ -71,8 +77,10 @@ class AgentAccessibilityService : AccessibilityService() {
     fun recentNotifications(): JSONArray = synchronized(notifications) { JSONArray(notifications.toList()) }
 
     fun currentApp(): JSONObject {
-        val root = rootInActiveWindow
-        return JSONObject().put("package", root?.packageName?.toString().orEmpty()).put("activity", lastActivity)
+        val pkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        // Only report the activity when it belongs to the foreground package; a stale
+        // launcher class next to Chrome's package misleads the model (seen on a TECNO CM5).
+        return JSONObject().put("package", pkg).put("activity", if (pkg == lastActivityPackage) lastActivity else "")
     }
 
     // ── screen ──────────────────────────────────────────────────────────────
@@ -238,20 +246,46 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Unicode-safe: sets the text of the focused field (no IME, no ASCII limit). */
-    fun typeText(text: String, append: Boolean): String {
-        val root = rootInActiveWindow ?: throw IllegalStateException("no active window")
-        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+    private fun inputField(): AccessibilityNodeInfo? =
+        rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: collect(false, 1000).firstOrNull { it.node.isEditable && it.node.isFocused }?.node
             ?: collect(false, 1000).firstOrNull { it.node.isEditable }?.node
-            ?: throw IllegalStateException("no text field is focused; tap one first")
-        val current = if (field.isShowingHintText) "" else field.text?.toString().orEmpty()
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, if (append) current + text else text)
+
+    /**
+     * Unicode-safe: sets the text of the focused field (no IME, no ASCII limit).
+     * A field that was tapped a moment ago may still be swapping views (Chrome's omnibox
+     * does), so the node is re-resolved and retried; as a last resort the text goes in
+     * through the clipboard and ACTION_PASTE.
+     */
+    fun typeText(text: String, append: Boolean): String {
+        var field: AccessibilityNodeInfo? = null
+        repeat(3) { attempt ->
+            val f = inputField()
+            if (f != null) {
+                field = f
+                f.refresh()
+                val current = if (f.isShowingHintText) "" else f.text?.toString().orEmpty()
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, if (append) current + text else text)
+                }
+                if (f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return "typed ${text.length} chars"
+            }
+            if (attempt < 2) Thread.sleep(350)
         }
-        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-            throw IllegalStateException("the focused field does not accept text")
+        val f = field ?: throw IllegalStateException("no text field is focused; tap one first")
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("snapgent", text))
+        if (!append) {
+            val len = f.text?.length ?: 0
+            f.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+            })
         }
-        return "typed ${text.length} chars"
+        if (f.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+            return "typed ${text.length} chars (via clipboard paste; the clipboard now holds this text)"
+        }
+        throw IllegalStateException("the focused field does not accept text")
     }
 
     fun key(name: String): String {
