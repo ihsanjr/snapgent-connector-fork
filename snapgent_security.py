@@ -66,6 +66,9 @@ DESTRUCTIVE_TOOLS: Set[str] = {
 }
 
 IRREVERSIBLE_SERVERS: Set[str] = {
+    # android_mcp.py drives a real phone: every non-read tool (tap, type, shell,
+    # install) is gated; get_/list_/find_/read_/screen_capture stay prompt-free.
+    "android",
     "word",
     "roblox",
     "effectcraft",

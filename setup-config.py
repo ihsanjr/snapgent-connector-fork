@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 VSCODE_MCP = ROOT / "vscode_mcp.py"
 ANTIGRAVITY_MCP = ROOT / "antigravity_mcp.py"
+ANDROID_MCP = ROOT / "android_mcp.py"
 EFFECTCRAFT_PORT = 9877
 
 
@@ -561,6 +562,23 @@ def main(
         if ANTIGRAVITY_MCP.is_file():
             _set_server(servers, "antigravity", sys.executable, [str(ANTIGRAVITY_MCP)])
             print(f"Antigravity IDE MCP configured: {ANTIGRAVITY_MCP}")
+
+        adb_path = shutil.which("adb")
+        if not adb_path:
+            for cand in (
+                Path.home() / "platform-tools" / "adb",
+                Path.home() / "Library" / "Android" / "sdk" / "platform-tools" / "adb",
+                Path.home() / "Android" / "Sdk" / "platform-tools" / "adb",
+            ):
+                if _is_executable(cand):
+                    adb_path = str(cand)
+                    break
+        if adb_path and ANDROID_MCP.is_file():
+            _set_server(servers, "android", sys.executable, [str(ANDROID_MCP)])
+            servers["android"]["env"] = {"ANDROID_ADB": adb_path}
+            print(f"Android MCP configured (adb: {adb_path})")
+        else:
+            print("adb not found; Android MCP not configured. Install Android platform-tools to control a phone.")
 
         CONFIG_PATH.write_text(
             json.dumps(configuration, indent=2, ensure_ascii=False) + "\n",

@@ -329,6 +329,33 @@ if ($hasAntigravity -and (Test-Path -LiteralPath $antigravityMcpScript -PathType
     }
 }
 
+# Android phone control (android_mcp.py) is registered when adb is available.
+$androidMcpScript = Join-Path $PSScriptRoot "android_mcp.py"
+$adbCommand = Get-Command adb.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+$adbCandidates = @(
+    (Join-Path $env:USERPROFILE "platform-tools\adb.exe"),
+    (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe")
+)
+if ($env:ANDROID_HOME) { $adbCandidates += (Join-Path $env:ANDROID_HOME "platform-tools\adb.exe") }
+$adbPath = if ($adbCommand) { $adbCommand.Source } else { $adbCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1 }
+if ($adbPath -and (Test-Path -LiteralPath $androidMcpScript -PathType Leaf)) {
+    $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    $pythonCmd = if ($pyLauncher) { $pyLauncher.Source } else { (Get-Command python.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+    if ($pythonCmd) {
+        $pyArgs = if ($pyLauncher) { @('-3', $androidMcpScript) } else { @($androidMcpScript) }
+        $androidServer = [pscustomobject]@{
+            command = $pythonCmd
+            args = $pyArgs
+            env = [pscustomobject]@{ ANDROID_ADB = $adbPath }
+        }
+        Set-McpServer -Servers $configuration.mcpServers -ServerId "android" -NewServer $androidServer
+        Write-Host "Android MCP configured (adb: $adbPath)"
+    }
+}
+else {
+    Write-Host "adb not found; Android MCP not configured. Install Android platform-tools to control a phone."
+}
+
 $json = ConvertTo-Json -InputObject $configuration -Depth 20
 $utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($ConfigPath, "$json`n", $utf8WithoutBom)
