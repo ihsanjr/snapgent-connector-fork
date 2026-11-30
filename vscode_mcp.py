@@ -16,7 +16,7 @@ def _vscode_storage_paths() -> List[Path]:
 
 
 def _vscode_active_folder() -> Optional[Path]:
-    return ide_mcp.active_folder_for(PROFILE)
+    return ide_mcp.active_folder_for(PROFILE, storage_paths=_vscode_storage_paths())
 
 
 def _snapgent_active_workspace(expected_ide: str = "vscode") -> Optional[Path]:

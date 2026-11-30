@@ -354,7 +354,12 @@ function createMainSandbox(opts = {}) {
         },
       },
       storage: {
-        local: { get: (_k, cb) => cb && cb({}), set: () => { } },
+        // Fresh installs start on target "none" (upstream V3.9.13); these session
+        // scenarios model a user who already picked VS Code.
+        local: {
+          get: (_k, cb) => cb && cb(opts.storageInit || { zsSelectedMcpTarget: "vscode" }),
+          set: () => { },
+        },
       },
     },
   };

@@ -45,6 +45,11 @@ if errorlevel 1 (
 ) else (
     echo   NOTE: If upgrading an unpacked extension, reload snapgentV3 once in chrome://extensions.
 )
+if exist "%~dp0start-figcraft.ps1" (
+    echo.
+    echo   Checking for a manually opened FigCraft control channel...
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-figcraft.ps1" -NoLaunch
+)
 
 REM Terminate any lingering bridge.exe or python bridge.py instances to prevent port/session collisions.
 tasklist /FI "IMAGENAME eq bridge.exe" /NH 2>nul | find /I "bridge.exe" >nul

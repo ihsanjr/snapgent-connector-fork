@@ -50,15 +50,24 @@ class IDEProfile:
     win_storage_products: Tuple[str, ...]
     posix_storage_products: Tuple[str, ...]
     require_active_on_list: bool = False
+    # Linux-only extra config roots: a bare name is joined to $XDG_CONFIG_HOME,
+    # a "~/..." value is an absolute Flatpak/Snap location.
+    linux_extra_storage: Tuple[str, ...] = ()
 
 
 VSCODE_PROFILE = IDEProfile(
     ide_id="vscode",
     display_name="VS Code",
     server_name="vscode-mcp",
-    win_executables=("Code.exe",),
-    win_storage_products=("Code",),
+    win_executables=("Code.exe", "Code - Insiders.exe", "VSCodium.exe"),
+    win_storage_products=("Code", "Code - Insiders", "VSCodium"),
     posix_storage_products=("Code", "Code - Insiders", "VSCodium"),
+    linux_extra_storage=(
+        "codium",
+        "Code - OSS",
+        "~/.var/app/com.vscodium.codium/config/VSCodium",
+        "~/snap/codium/current/.config/VSCodium",
+    ),
     require_active_on_list=True,
 )
 
@@ -90,10 +99,14 @@ def storage_paths_for(profile: IDEProfile) -> List[Path]:
         ]
     if sys.platform == "linux":
         config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-        return [
+        paths = [
             config / product / "User" / "globalStorage" / "storage.json"
             for product in profile.posix_storage_products
         ]
+        for extra in profile.linux_extra_storage:
+            root = Path(extra).expanduser() if extra.startswith("~") else config / extra
+            paths.append(root / "User" / "globalStorage" / "storage.json")
+        return paths
     support = Path.home() / "Library" / "Application Support"
     return [
         support / product / "User" / "globalStorage" / "storage.json"
@@ -101,12 +114,23 @@ def storage_paths_for(profile: IDEProfile) -> List[Path]:
     ]
 
 
-def active_folder_for(profile: IDEProfile) -> Optional[Path]:
+def active_folder_for(profile: IDEProfile, storage_paths: Optional[List[Path]] = None) -> Optional[Path]:
+    env_dir = os.environ.get("ZS_WORKSPACE") or os.environ.get("VSCODE_WORKSPACE")
+    if env_dir:
+        try:
+            cand = Path(env_dir).resolve()
+            if cand.is_dir():
+                return cand
+        except (OSError, ValueError):
+            pass
+
     if sys.platform == "win32":
-        running = False
-        for exe_name in profile.win_executables:
+        # One unfiltered tasklist call covers every executable of the profile
+        # (Code, Insiders, VSCodium). A failing tasklist means "not detectable",
+        # not a hard error, so callers fall back to the bridge workspace.
+        try:
             result = subprocess.run(
-                ["tasklist", "/FI", f"IMAGENAME eq {exe_name}", "/NH"],
+                ["tasklist", "/NH"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -114,21 +138,22 @@ def active_folder_for(profile: IDEProfile) -> Optional[Path]:
                 timeout=5,
                 check=False,
             )
-            if result.returncode != 0 and len(profile.win_executables) == 1:
-                raise RuntimeError(f"Could not check whether {profile.display_name} is running.")
-            if result.returncode == 0 and exe_name.lower() in result.stdout.lower():
-                running = True
-                break
-        if not running:
+        except (subprocess.SubprocessError, OSError):
+            return None
+        if result.returncode != 0:
+            return None
+        listing = (result.stdout or "").lower()
+        if not any(exe.lower() in listing for exe in profile.win_executables):
             return None
 
-    for storage_path in storage_paths_for(profile):
+    paths = storage_paths if storage_paths is not None else storage_paths_for(profile)
+    for storage_path in paths:
         if not storage_path.is_file():
             continue
         try:
             data = json.loads(storage_path.read_text(encoding="utf-8", errors="replace"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise RuntimeError(f"Could not read {profile.display_name} workspace state: {error}") from error
+        except (OSError, json.JSONDecodeError):
+            continue
 
         windows_state = data.get("windowsState") or {}
         uris: List[str] = []

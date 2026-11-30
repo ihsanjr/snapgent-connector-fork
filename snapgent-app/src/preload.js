@@ -5,7 +5,7 @@
 // see window.chrome or Node APIs.
 const { ipcRenderer, webFrame } = require("electron");
 
-const VERSION = "3.11.0";
+const VERSION = "3.12.0";
 const isTop = window.top === window;
 
 if (isTop && location.protocol === "https:") {

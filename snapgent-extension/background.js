@@ -22,6 +22,10 @@ if (typeof importScripts === "function" && typeof ZSGuard === "undefined") {
 
 const PORT = 17613;
 const BASE_WS_URL = `ws://127.0.0.1:${PORT}`;
+// Firefox may resolve the bridge over IPv6 loopback, so connect() alternates between
+// 127.0.0.1 and localhost after a failed attempt (upstream V3.9.14).
+const BRIDGE_WS_URLS = [BASE_WS_URL, `ws://localhost:${PORT}`];
+let currentUrlIndex = 0;
 const WS_SUBPROTOCOL = "snapgent.v1";
 const BRIDGE_TOKEN_STORAGE_KEY = "zs_bridge_token";
 const BRIDGE_APPROVER_TOKEN_STORAGE_KEY = "zs_bridge_approver_token";
@@ -69,6 +73,7 @@ const PROVIDER_URLS = [
   "https://kimi.ai/*",
   "https://chat.z.ai/*",
   "https://chat.qwen.ai/*",
+  "https://coder.qwen.ai/*",
   "https://arena.ai/*",
   "https://www.meta.ai/*",
   "https://meta.ai/*",
@@ -625,7 +630,7 @@ function activeWsToken() {
 
 function buildBridgeWsUrl() {
   // Never place credentials in WebSocket query strings; credentials travel via Sec-WebSocket-Protocol.
-  return BASE_WS_URL;
+  return BRIDGE_WS_URLS[currentUrlIndex % BRIDGE_WS_URLS.length];
 }
 
 function buildBridgeWsSubprotocols(tokenOverride) {
@@ -780,7 +785,8 @@ function connect() {
   try {
     ws = new WebSocket(buildBridgeWsUrl(), buildBridgeWsSubprotocols());
   } catch (e) {
-    log("WebSocket ctor failed", e);
+    log("WebSocket ctor failed for " + buildBridgeWsUrl(), e);
+    currentUrlIndex++;
     scheduleReconnect();
     return;
   }
@@ -794,7 +800,7 @@ function connect() {
     nativeRetryAfter401 = false;
     reconnectDelay = RECONNECT_MIN;
     lastMessageAt = Date.now();
-    log("connected to bridge");
+    log("connected to bridge at " + buildBridgeWsUrl());
     sendClientHello();
     startHeartbeat();
     broadcastStatus();
@@ -868,6 +874,7 @@ function connect() {
       authHalted = false;
       authErrorCode = "";
       broadcastStatus();
+      currentUrlIndex++; // bridge unreachable: try the other loopback name next
       scheduleReconnect();
     });
   };
@@ -1027,6 +1034,20 @@ async function send(obj, timeout = REQUEST_TIMEOUT_DEFAULT) {
       resolve({ ok: false, kind: "disconnected", sent: false, error: String(e) });
     }
   });
+}
+
+// ── fire-and-forget progress frames ─────────────────────────────────────
+// A progress frame is advisory: it carries no result and the bridge answers it with
+// silence (no id, no reply). It must therefore NEVER register a pending request -
+// doing that would fabricate a "timeout" a minute later for something that worked.
+function pushFrame(frame) {
+  if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify({ type: "stream", frame }));
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 // Ask the bridge whether a Roblox Studio instance is actually connected to the
@@ -2891,6 +2912,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             arguments: msg.arguments,
             timeout: msg.timeout,
             server: msg.server,
+            turn: msg.turn,
           },
           timeout
         );
@@ -2983,6 +3005,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(r);
         break;
       }
+      case "stream":
+        // Loading/progress frame from the page. Answer immediately with whether it
+        // went out; the caller uses it for UI only and never treats it as a result.
+        sendResponse({ ok: pushFrame(msg.frame || {}) });
+        break;
       case "restart_mcp": {
         if (sender && sender.tab) {
           sendResponse({ ok: false, error: "Restricted to privileged extension UI." });

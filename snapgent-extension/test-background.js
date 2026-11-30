@@ -132,7 +132,7 @@ const internals = new Function(
   "chrome",
   "WebSocket",
   "ZSGuard",
-  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_TEMP_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, EXT_CAPABILITIES, workerTabs, DEFAULT_BROWSER_PREFS, getEffectiveModelPreset, classifyWorkerFailure, inspectAimodeTabUrl, scheduleWorkerIdleClose, closeWorkerTab, runLifecycleWatchdogSweep, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
+  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, pushFrame, SUBAGENT_PROVIDER_URLS, SUBAGENT_TEMP_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, EXT_CAPABILITIES, workerTabs, DEFAULT_BROWSER_PREFS, getEffectiveModelPreset, classifyWorkerFailure, inspectAimodeTabUrl, scheduleWorkerIdleClose, closeWorkerTab, runLifecycleWatchdogSweep, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
 )(global.chrome, global.WebSocket, ZSGuard);
 
 const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_TEMP_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, EXT_CAPABILITIES, workerTabs, DEFAULT_BROWSER_PREFS, getEffectiveModelPreset, classifyWorkerFailure, inspectAimodeTabUrl, scheduleWorkerIdleClose, closeWorkerTab, runLifecycleWatchdogSweep } = internals;
@@ -1564,6 +1564,25 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
     internals.setWs(null);
     internals.setConnected(false);
     internals.setAiProvidersCache([]);
+  }
+
+  // ── progress frames (pushFrame) ──────────────────────────────────────
+  // A progress frame is advisory: it must go out, it must carry no id (the
+  // bridge sends no reply), and it must NEVER register a pending request -
+  // otherwise a successful run would later "time out" for no reason.
+  {
+    const sent = [];
+    internals.setConnected(true);
+    internals.setWs({ readyState: 1, send: (t) => sent.push(t), close() {}, addEventListener() {} });
+    const before = pending.size;
+    const pushed = internals.pushFrame({ phase: "tool_loading", tool: "run_command" });
+    let frame = {};
+    try { frame = JSON.parse(sent[0] || "{}"); } catch (e) { frame = {}; }
+    ok("stream: pushFrame puts a frame on the socket",
+      pushed === true && frame.type === "stream");
+    ok("stream: the frame keeps its phase", frame.frame && frame.frame.phase === "tool_loading");
+    ok("stream: no id is attached (bridge must stay silent)", frame.id === undefined);
+    ok("stream: no pending request is registered", pending.size === before);
   }
 })().catch((e) => {
   console.error(e);

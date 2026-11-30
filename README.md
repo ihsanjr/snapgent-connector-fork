@@ -4,7 +4,7 @@
 <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=800&size=52&duration=3000&pause=1000&color=FACC15&center=true&vCenter=true&width=700&height=90&lines=snapgentV3;+Connector+agent+MCP" alt="snapgentV3: Connector agent for VS Code" />
 </a>
 
-<p><b>Turn any AI chatbot browser to many app via MCP</b></p>
+<p><b>Connecting AI chatbot browser to many app via MCP</b></p>
 
 <p><a href="https://discord.gg/rvaZ8KkvAX"><b>💬 Join Discord</b></a> to report problem</p>
 
@@ -43,12 +43,13 @@ snapgentV3 is a browser extension plus a local bridge that connects a normal AI 
 <img src="assets/mcpsupport.jpeg" width="300" alt="Logo Project">
 
 - **Test snapgent connector + effect craft motion from artcraft** [Watch Video](https://youtu.be/wH_gpAWpA8E)
+- **Test snapgent connector + figcraft from artcraft** [Watch Video](https://youtu.be/gNqKmn6Vz08)
 <table>
 <tr>
 <td width="100%" valign="top">
 
-### 💻 VS Code
-The default target. Automatically connects to the workspace currently open in VS Code.
+### 💻 VS Code / VSCodium
+Supports VS Code, VSCodium, or Code - OSS. Choose a target in the snapgentV3 bar before starting; until then, Snapgent will not send commands to an MCP server.
 
 </td>
 </tr>
@@ -155,6 +156,7 @@ Both the WebSocket bridge (`127.0.0.1:17613`) and the OpenAI-compatible HTTP gat
 | **Mistral (Vibe Code)** | `chat.mistral.ai` | 🧪 Experimental | Requires signing in to Mistral; selectors need testing on the live site |
 | **GLM (Z.ai)** | `chat.z.ai` | ✅ Supported | |
 | **Qwen** | `chat.qwen.ai` | ✅ Supported | |
+| **Qwen Coder** | `coder.qwen.ai` | ✅ Supported | |
 | **Arena** | `arena.ai` | ✅ Supported | Use **Direct** mode |
 | **Meta AI** | `meta.ai` | ✅ Supported | |
 | **Ptero** | `ptero.pro` | ✅ Supported | |
@@ -165,10 +167,11 @@ Both the WebSocket bridge (`127.0.0.1:17613`) and the OpenAI-compatible HTTP gat
 
 ## `03` &nbsp; Requirements
 
-- **Microsoft Edge** or **Google Chrome** (Manifest V3).
-- **VS Code** for the default target. Keep the workspace you want to use open in VS Code.
+- **Chromium Browsers** (Google Chrome, Microsoft Edge, Brave, Opera, etc.) or **Mozilla Firefox** (v128.0+ with Manifest V3).
+- **VS Code**, **VSCodium**, or **Code - OSS** for the default target. Keep the workspace you want to use open in your editor.
 - **Windows**, **macOS**, or **Linux** for the bridge.
 - **Python 3.9+** on macOS and Linux. Windows includes the bridge executable.
+  The start scripts install `websockets` (required) and `aiohttp` (optional live view).
 - The bridge running while you use the agent.
 
 ---
@@ -185,21 +188,22 @@ Both the WebSocket bridge (`127.0.0.1:17613`) and the OpenAI-compatible HTTP gat
 
 **② Set up the MCP target**
 
-For VS Code, open the project folder you want to work on before clicking **Start** in the chat bar. The bridge can be started before VS Code; the agent waits until a workspace is available and does not fall back to the Snapgent release folder.
+The MCP target starts as **None**. Choose the target in the chat bar before clicking **Start**. For VS Code, open the project folder you want to work on; the bridge can be started before VS Code, and the agent waits for a workspace instead of falling back to the Snapgent release folder.
 
 **③ Start the bridge**
 
-- **Windows** — double-click `start.bat`. It configures VS Code MCP automatically.
+- **Windows** — double-click `start.bat`. It configures VS Code MCP and detects
+  installed FigCraft and EffectCraft targets automatically.
   You can start the bridge before VS Code.
   Machine-specific settings are written to the ignored local `config.json`.
 - **macOS** — double-click `MacOS_Start.command`. It detects the bundled
-  VS Code MCP server, Roblox Studio's MCP executable, and an installed
-  EffectCraft CLI, then writes their machine-specific paths to the ignored
+  VS Code MCP server, Roblox Studio's MCP executable, and installed FigCraft
+  and EffectCraft tools, then writes their machine-specific paths to the ignored
   local `config.json`. This launcher uses `bridge.py`; it does not run the
   Windows-only `bridge.exe`.
 - **Linux** — open a terminal in the extracted release folder and run
   `bash Linux_Start.sh`. It detects the bundled VS Code MCP server and
-  installed EffectCraft CLI, then writes
+  installed FigCraft and EffectCraft tools, then writes
   machine-specific paths to the ignored local `config.json`. It uses
   `bridge.py`; the first launch installs `websockets` for your user, or creates
   a local Python environment if your distribution blocks user installs.
@@ -210,17 +214,35 @@ under **System Settings → Privacy & Security**.
 
 **Optional: connect EffectCraft**
 
-On Windows, `start.bat` detects EffectCraft in common install locations and
-starts its control channel automatically. On macOS, install the separate
-EffectCraft CLI release and put `effectcraft-cli` on your `PATH`; the launcher
-detects it and starts the app's control channel when EffectCraft is installed
-in `/Applications` or `~/Applications`. On Linux, install the EffectCraft CLI
-and put `effectcraft-cli` on your `PATH`; the launcher detects it and starts
-EffectCraft when its executable is available on `PATH` or in a common
-installation location. On any system, save your work and close EffectCraft
-before restarting the launcher if EffectCraft is already open without the
-control channel. When the bridge connects, choose
-**EffectCraft** in the MCP target selector on the chat bar.
+Starting the Snapgent bridge does not open EffectCraft. When you want to use
+it, run `Open-EffectCraft-for-Snapgent.bat` on Windows or
+`bash open-effectcraft-for-snapgent.sh` on macOS/Linux. The helper detects the
+EffectCraft CLI and app, then starts the app with its control channel on port
+`9877`. Run or restart the normal Snapgent bridge launcher afterward so the
+MCP server connects. When connected, choose **EffectCraft** in the MCP target
+selector on the chat bar.
+
+On macOS, install the separate EffectCraft CLI release and put
+`effectcraft-cli` on your `PATH`. On Linux, install the CLI and put it on
+`PATH`, or install the app in a supported common location. If EffectCraft is
+already open without the control channel, Snapgent will not close or restart
+it; save your work, close it, run the helper, then restart the bridge launcher.
+
+**Optional: connect FigCraft**
+
+Starting the Snapgent bridge does not open FigCraft. When you want to use it,
+run `Open-FigCraft-for-Snapgent.bat` on Windows or
+`bash open-figcraft-for-snapgent.sh` on macOS/Linux. This helper detects the
+FigCraft CLI, selects an available loopback port, and opens FigCraft with its
+control channel. Then run or restart the normal Snapgent bridge launcher so
+the MCP server attaches to the app. When connected, choose **FigCraft** in the
+MCP target selector on the chat bar.
+
+If FigCraft is already running with a `--control` port, the helper detects and
+reuses it. If it is open without a control channel, Snapgent will not close or
+restart it; the MCP entry remains headless. Save your work, close FigCraft, run
+the helper, then restart the bridge launcher. Opening FigCraft normally from
+its desktop icon does not enable the control channel.
 
 On macOS, Roblox Studio MCP is detected at
 `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`; set
@@ -285,14 +307,74 @@ Once a session is running, just talk to the AI normally:
 
 > "Add a search bar to the books page and wire it to the existing API."
 
-The AI sends commands, snapgentV3 runs them in the selected target (VS Code by default), and the results appear in chat. You can give the AI another instruction at any time.
+The AI sends commands, snapgentV3 runs them in the selected target, and the results appear in chat. No MCP target is selected until you choose one in the bar. You can give the AI another instruction at any time.
 
 **Tips**
 
 - Keep the bridge window open — closing it disconnects the agent.
-- Keep your intended project open in VS Code; it is the default MCP target.
+- Keep your intended project open in VS Code when VS Code is selected as the MCP target.
 - On **Arena**, use **Direct** mode.
 - If **Gemini** or **Kimi** stops using tools in a long session, remind it to use the snapgentV3 commands or start a new chat.
+
+### Live view and status
+
+The bridge also opens a small **read-only** HTTP channel on the port next to the
+bridge (`17614` by default, override with `ZS_BRIDGE_STREAM_PORT`):
+
+| URL | What it shows |
+|---|---|
+| `http://127.0.0.1:17614/` | One-page live view of the turn that is running |
+| `/events` | The same frames as Server-Sent Events (`/stream` is an alias) |
+| `/status` | One-shot JSON snapshot: bridge version, queue, recent frames |
+
+It is advisory only: a dead reader can never fail a tool call, and no route accepts a
+pushed frame, so a page open in the same browser cannot inject into the view. The
+channel needs the `aiohttp` package; the start scripts install it. Without it the
+bridge logs `progress channel disabled` and every tool call keeps working.
+
+### WebSocket origin (local security)
+
+The bridge only accepts the extension. The WebSocket handshake rejects any `Origin`
+that is not a browser-extension URL (`chrome-extension://`, `moz-extension://`,
+`safari-web-extension://`) with HTTP 403 and a `rejected websocket origin=...` log line,
+so a page on any website cannot open `ws://127.0.0.1:17613` and run tools such as
+`run_command` or `write_file`. `handle_client` repeats the check as a second layer and
+closes the socket (code 1008) if a server was started without the handshake gate.
+
+Clients that send no `Origin` at all — command-line tools, tests, native apps — are
+still accepted, because a browser page cannot omit that header. If you drive the
+bridge from your own front end, list its exact origin in `ZS_BRIDGE_EXTRA_ORIGINS`
+(comma separated) before starting the bridge.
+
+### Remote commands (opt-in, off by default)
+
+**MCP servers → Remote commands** lets the extension continue a session whose
+assistant reply was written *somewhere else* — for example a reply typed in the
+ChatGPT mobile app, or one that arrived through conversation sync.
+
+- **What it does:** while a Snapgent session is running, the extension watches the
+  newest assistant reply in the chat. If that reply carries snapgentV3 tool calls this
+  session has not executed yet, it adopts and runs them.
+- **Why it is off by default:** it runs commands that arrive through the chat content,
+  not from the click you just made. Anyone who can write into that conversation —
+  another device signed in to your account, a shared or synced chat, or someone with
+  access to the page — can run commands with the bridge's privileges: file reads and
+  writes and, with the VS Code server, terminals.
+- **When to turn it on:** only while you are deliberately moving between devices.
+  Turn it off again afterwards; the setting is remembered per browser profile.
+
+### Windows and `bridge.exe`
+
+Windows runs the prebuilt `bridge.exe`. The bridge-side fixes (per-websocket replay
+cache with `force`, the live view and `/status`, the removed `/push` endpoint and the
+WebSocket origin check)
+live in `bridge.py`, which is what macOS, Linux, and Windows-from-source run; the
+bundled `bridge.exe` is only rebuilt when a release says so. When running `bridge.py`
+on Windows, install the dependencies once:
+
+```
+python -m pip install --user websockets aiohttp
+```
 
 ---
 
@@ -368,9 +450,10 @@ snapgent-full/
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | snapgentV3 bar is missing | Extension is disabled or site access is blocked | Check the extension is enabled and allowed on the current AI chat site, then reload the tab |
+| Firefox: Stale extension / reload loop | Extension was reloaded or background refreshed | Click **Close** on banner or refresh tab (F5) once bridge connects |
 | Bridge is offline | Bridge is not running | Start `start.bat` (Windows), `MacOS_Start.command` (macOS), or run `bash Linux_Start.sh` (Linux) |
 | AI replies without using tools | Provider/model stopped following commands | Remind it to use snapgentV3 commands or start a new chat |
-| VS Code target is unavailable | The bridge is offline or the release is incomplete | Run `start.bat` from the extracted release folder and keep the project open in VS Code |
+| VS Code / VSCodium target is unavailable | The bridge is offline or no workspace folder open | Run launcher from release folder and open a project folder in VS Code / VSCodium |
 | A configured MCP server is missing from the target dropdown | The server was switched off in the **MCP servers** panel, or the extension is outdated | Open **MCP servers** from the ⋯ menu on the snapgent bar and tick the server, then reload the extension in `chrome://extensions` and refresh the chat tab |
 | Target dropdown closes or the click does nothing | Older extension versions redrew the menu during status updates | Update to the latest release and reload the extension |
 

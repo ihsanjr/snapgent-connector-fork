@@ -279,7 +279,7 @@ async function handleRuntimeMessage(msg) {
 // Only the main frame of an allow-listed provider host may talk to the bridge.
 const PROVIDER_HOSTS = new Set([
   "chat.deepseek.com", "chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com",
-  "www.google.com", "www.kimi.ai", "kimi.ai", "chat.z.ai", "chat.qwen.ai", "arena.ai",
+  "www.google.com", "www.kimi.ai", "kimi.ai", "chat.z.ai", "chat.qwen.ai", "coder.qwen.ai", "arena.ai",
   "www.meta.ai", "meta.ai", "ptero.pro", "grok.com", "chat.mistral.ai",
 ]);
 const HOST_TO_PROVIDER = {
@@ -293,6 +293,7 @@ const HOST_TO_PROVIDER = {
   "kimi.ai": "kimi",
   "chat.z.ai": "glm",
   "chat.qwen.ai": "qwen",
+  "coder.qwen.ai": "qwen-coder",
   "arena.ai": "arena",
   "www.meta.ai": "meta",
   "meta.ai": "meta",
