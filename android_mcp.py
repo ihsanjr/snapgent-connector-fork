@@ -771,7 +771,10 @@ class AndroidMCPServer:
 
     def _remote_call(self, name: str, a: Dict[str, Any]) -> Dict[str, Any]:
         if name == "screen_capture":
-            shot = self.remote.call("screenshot", {"max_width": int(a.get("max_width", 1080)), "quality": 75}, 30)
+            try:
+                shot = self.remote.call("screenshot", {"max_width": int(a.get("max_width", 1080)), "quality": 75}, 30)
+            except Exception as error:  # RemoteError from the phone must reach the AI as a tool error
+                raise AdbError(str(error)) from error
             return {"content": [
                 {"type": "image", "data": shot["data"], "mimeType": shot.get("mime", "image/jpeg")},
                 {"type": "text", "text": (
@@ -882,7 +885,7 @@ class AndroidMCPServer:
             params = request.get("params") or {}
             try:
                 result = self.call(str(params.get("name", "")), params.get("arguments") or {})
-            except (AdbError, ValueError, TypeError) as error:
+            except Exception as error:  # one failing tool must never take the server down
                 result = {"content": [{"type": "text", "text": f"Error: {error}"}], "isError": True}
         else:
             return {"jsonrpc": "2.0", "id": request_id,

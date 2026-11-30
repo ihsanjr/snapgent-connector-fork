@@ -211,6 +211,16 @@ class RemoteRoutingTests(unittest.TestCase):
         self.assertEqual(self.link.calls[2], ("key", {"key": "back"}))
         self.assertFalse(any("input" in " ".join(c) for c in self.fake.calls))
 
+    def test_phone_side_errors_become_tool_errors_not_crashes(self):
+        def boom(method, params=None, timeout=30):
+            raise RuntimeError("Snapgent Remote's accessibility service is off on the phone.")
+        self.link.call = boom
+        for tool in ("screen_capture", "tap"):
+            reply = self.server.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                                        "params": {"name": tool, "arguments": {"x": 1, "y": 2}}})
+            self.assertTrue(reply["result"]["isError"], tool)
+            self.assertIn("accessibility service is off", reply["result"]["content"][0]["text"])
+
     def test_remote_screenshot_is_an_mcp_image(self):
         result = self.server.call("screen_capture", {})
         self.assertEqual(result["content"][0]["mimeType"], "image/jpeg")

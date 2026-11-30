@@ -20,7 +20,8 @@ class Commands(private val context: Context, private val prefs: Prefs, private v
 
     private fun agent(): AgentAccessibilityService = AgentAccessibilityService.instance
         ?: throw IllegalStateException(
-            "Snapgent Remote's accessibility service is off on the phone. Open the app and tap 'Turn on control'."
+            "Snapgent Remote's accessibility service is off on the phone. On the phone: open Snapgent Remote, " +
+                "tap 'Open Accessibility settings' and turn on 'Snapgent Remote control'."
         )
 
     fun handle(method: String, p: JSONObject, controllerName: String): Any = when (method) {

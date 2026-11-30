@@ -8,7 +8,11 @@
     <!-- list_packages / launch_app on the remote phone. Sideloaded app, not for Play. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
+    <!-- usesCleartextTraffic: lets a relay on a LAN / Tailscale / adb-reverse address use ws://.
+         Every frame after the handshake is AES-GCM end-to-end encrypted (Protocol.kt), so plain
+         ws:// only exposes metadata; wss:// is still recommended on the public internet. -->
     <application
+        android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
