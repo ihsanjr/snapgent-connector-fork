@@ -379,6 +379,43 @@
       font-size: 11px;
     }
 
+    /* Settings panels (approval mode, handoff) */
+    .panel {
+      display: grid;
+      gap: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+    }
+    .panel > label { font-size: 11px; color: var(--muted); }
+    .panel select,
+    .panel input[type="text"] {
+      width: 100%;
+      min-height: 30px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 11.5px;
+    }
+    .panel select:focus-visible,
+    .panel input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .panel .switch-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .panel .hint { text-align: left; }
+
     /* Footer */
     .hint {
       margin: 0;
@@ -574,6 +611,24 @@
       </div>
     </section>
 
+    <section class="panel" id="handoffPanel">
+      <label class="switch-row" for="handoffEnabled">
+        <input type="checkbox" id="handoffEnabled" checked>
+        <span>Auto-handoff when an AI hits a limit</span>
+      </label>
+      <label for="handoffOrder">Handoff order</label>
+      <input type="text" id="handoffOrder" spellcheck="false" autocomplete="off"
+        placeholder="claude, chatgpt, gemini, deepseek, qwen, kimi">
+      <label for="handoffMaxHops">Max handoffs in a row</label>
+      <select id="handoffMaxHops">
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="3" selected>3</option>
+        <option value="5">5</option>
+      </select>
+      <p class="hint" id="handoffHint">On a usage limit, rate limit, full context or a dead chat, the task and a compact transcript move to the next AI in this list.</p>
+    </section>
+
     <section class="panel" id="approvalModePanel">
       <label for="approvalMode">Approval mode</label>
       <select id="approvalMode">
@@ -592,8 +647,8 @@
       <button class="ghost" id="pairToggle">🔑 Pair</button>
       <button class="ghost" id="settings">⚙ Settings</button>
       <button class="ghost full" id="copy-gateway-key-btn" type="button" title="Copy Bearer API key (~/.snapgent/auth-token) for Craft Anything and OpenAI clients">🗝 Copy Gateway API Key (:17614)</button>
-      <button class="ghost full" id="resume" title="Jalankan command yang masih menggantung di sesi aktif">▶ Resume</button>
-      <button class="ghost full" id="settings">⚙ Settings</button>
+      <button class="ghost full" id="resume" title="Run the command still pending in the active chat">▶ Resume</button>
+      <button class="ghost full" id="handoffNow" title="Move the active task to the next AI in your handoff order">⇄ Move task to next AI</button>
     </div>
 
     <p class="hint">

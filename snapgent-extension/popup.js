@@ -631,3 +631,70 @@ if (pickerSaveBtn) {
 loadBrowserPrefs();
 refresh();
 setInterval(refresh, 2000);
+
+
+// ── Context Relay settings (zsHandoffPrefs) and the manual "move task" button ──
+(() => {
+  const KEY = "zsHandoffPrefs";
+  const DEFAULT_ORDER = ["claude", "chatgpt", "gemini", "deepseek", "qwen", "kimi", "glm", "grok", "mistral", "meta", "arena", "aimode"];
+  const enabledEl = document.getElementById("handoffEnabled");
+  const orderEl = document.getElementById("handoffOrder");
+  const hopsEl = document.getElementById("handoffMaxHops");
+  const hintEl = document.getElementById("handoffHint");
+  const nowBtn = document.getElementById("handoffNow");
+  if (!enabledEl || !orderEl || !hopsEl) return;
+
+  const parseOrder = (text) => String(text || "")
+    .split(/[\s,>]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean);
+
+  function save() {
+    const order = parseOrder(orderEl.value);
+    const prefs = {
+      enabled: enabledEl.checked,
+      maxHops: Number(hopsEl.value) || 3,
+      order: order.length ? order : DEFAULT_ORDER,
+    };
+    try { chrome.storage.local.set({ [KEY]: prefs }); } catch (_) { }
+  }
+
+  try {
+    chrome.storage.local.get(KEY, (r) => {
+      const p = (r && r[KEY]) || {};
+      enabledEl.checked = p.enabled !== false;
+      orderEl.value = (Array.isArray(p.order) && p.order.length ? p.order : DEFAULT_ORDER).join(", ");
+      hopsEl.value = String(p.maxHops || 3);
+    });
+  } catch (_) { }
+  enabledEl.addEventListener("change", save);
+  orderEl.addEventListener("change", save);
+  hopsEl.addEventListener("change", save);
+
+  try {
+    chrome.runtime.sendMessage({ type: "zs-handoff-status" }, (r) => {
+      if (!r || !r.ok || !Array.isArray(r.recent) || !r.recent.length || !hintEl) return;
+      const last = r.recent[0];
+      hintEl.textContent = `Last handoff: ${last.from || "?"} \u2192 ${last.to} (${last.reason || "manual"}).`;
+    });
+  } catch (_) { }
+
+  if (nowBtn) {
+    nowBtn.addEventListener("click", () => {
+      const label = nowBtn.textContent;
+      nowBtn.textContent = "\u21c4 Moving\u2026";
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        const tab = tabs && tabs[0];
+        if (!tab || !tab.url || !SUPPORTED_HOSTS.some((h) => tab.url.includes(h))) {
+          nowBtn.textContent = "Open an AI chat first";
+          setTimeout(() => { nowBtn.textContent = label; }, 1800);
+          return;
+        }
+        chrome.tabs.sendMessage(tab.id, { type: "zs-handoff-now" }, (r) => {
+          nowBtn.textContent = r && r.ok ? `\u2713 Moved to ${r.to}` : "\u2715 Could not move";
+          setTimeout(() => { nowBtn.textContent = label; }, 2200);
+        });
+      });
+    });
+  }
+})();

@@ -1837,6 +1837,7 @@
     A.lastError = "";
     A.lastErrorCode = "";
     A.lastFastFailed = false;
+    A.lastLoopRes = null;
     let truncCount = 0;
     const MAX_TRUNC = 6;
     // Re-send the command list after this many successful tool calls. Kept high
@@ -1895,6 +1896,11 @@
         }
         const res = await waitForResponse(base, parkedBeforeWait ? { parkedBeforeWait, resumedVisibleAt } : undefined);
         diag("response", { kind: res.kind });
+        A.lastLoopRes = {
+          kind: res.kind,
+          errorCode: res.errorCode || "",
+          text: res.kind === "text" ? String(res.text || "").slice(0, 2000) : "",
+        };
         if (A.stop || res.kind === "stopped") break;
 
         if (res.kind === "fast_fail") {
@@ -2213,6 +2219,10 @@
       ui.inputCover(false); // lift the "Agent is working" cover when the loop ends
       P.setInputLock(false); // always unlock, even on error or stop
       diag("loop.end"); setTimeout(() => { queueMaybeFlush().catch(() => { }); }, 800);
+      if (!A.subagent && !A.userStopped && typeof ZSHandoff !== "undefined") {
+        const handoffReason = ZSHandoff.reasonFor(A.lastLoopRes, { errorCode: A.lastErrorCode });
+        if (handoffReason) setTimeout(() => { handoff.offer(handoffReason).catch(() => { }); }, 300);
+      }
     }
   }
 
@@ -5587,6 +5597,44 @@
       if (sub.textContent !== next) sub.textContent = next;
     }
 
+    // Banner with action buttons. Returns a promise for the label of the button
+    // pressed, or `timeoutAction` when the countdown runs out (null = no timer).
+    function actionBanner(kind, title, msg, actions, timeoutMs, timeoutAction) {
+      return new Promise((resolve) => {
+        const b = document.createElement("div");
+        b.className = `zs-banner ${kind}`;
+        b.innerHTML = `<div class="zs-banner-t"></div><div class="zs-banner-m"></div><div class="zs-banner-acts"></div>`;
+        b.querySelector(".zs-banner-t").textContent = title;
+        const m = b.querySelector(".zs-banner-m");
+        m.textContent = msg;
+        const acts = b.querySelector(".zs-banner-acts");
+        let timer = null, tick = null, done = false;
+        const finish = (value) => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          if (tick) clearInterval(tick);
+          b.remove();
+          resolve(value);
+        };
+        for (const label of actions || []) {
+          const btn = document.createElement("button");
+          btn.className = "zs-banner-x";
+          btn.textContent = label;
+          btn.addEventListener("click", () => finish(label));
+          acts.appendChild(btn);
+        }
+        if (timeoutMs > 0) {
+          const end = Date.now() + timeoutMs;
+          const paint = () => { m.textContent = `${msg} (${Math.max(0, Math.ceil((end - Date.now()) / 1000))}s)`; };
+          paint();
+          tick = setInterval(paint, 500);
+          timer = setTimeout(() => finish(timeoutAction), timeoutMs);
+        }
+        root.appendChild(b);
+      });
+    }
+
     function banner(kind, title, msg) {
       const b = document.createElement("div");
       b.className = `zs-banner ${kind}`;
@@ -5814,7 +5862,7 @@
       return { add, shift, pause, resume, size: () => items.length, isPaused: () => paused };
     })();
 
-    return { queue: queueApi, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    return { queue: queueApi, actionBanner, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The
@@ -6297,6 +6345,12 @@
         })
         .catch(() => { try { sendResponse && sendResponse({ ok: false, why: "error" }); } catch {} });
       return true; // keep the channel open for the async response
+    }
+    if (msg && msg.type === "zs-handoff-now") {
+      handoff.offer("manual", { force: true })
+        .then((r) => { try { sendResponse(r); } catch { } })
+        .catch(() => { try { sendResponse({ ok: false }); } catch { } });
+      return true;
     }
     if (msg && msg.type === "zs-subagent-progress") {
       ui.updateSubagentProgress(msg);
@@ -6913,6 +6967,158 @@
       diag("sys.resendFailed", { err: String(e && e.message || e) });
     }
   }, 5000);
+
+  // ── Context Relay: hand the session to another AI ────────────────────────
+  // When the loop ends because this provider hit a limit or broke (see
+  // ZSHandoff.reasonFor), the transcript is packed and the background opens the
+  // next AI from the user's order with that packet as its first task. A banner
+  // gives the user a few seconds to cancel; the popup can also force it.
+  const HANDOFF_PREFS_KEY = "zsHandoffPrefs";
+  const handoff = (() => {
+    const api = typeof ZSHandoff !== "undefined" ? ZSHandoff : null;
+    let prefs = api ? api.normalizePrefs(null) : null;
+    let offering = false;
+    try {
+      chrome.storage.local.get(HANDOFF_PREFS_KEY, (r) => {
+        if (api) prefs = api.normalizePrefs(r && r[HANDOFF_PREFS_KEY]);
+      });
+      if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) {
+        chrome.storage.onChanged.addListener((changes) => {
+          if (api && changes && changes[HANDOFF_PREFS_KEY]) prefs = api.normalizePrefs(changes[HANDOFF_PREFS_KEY].newValue);
+        });
+      }
+    } catch { }
+
+    function itemTextFor(it) {
+      try {
+        return String((P.classifyText ? P.classifyText(it, ".zs-chip") : it.textContent) || "").trim();
+      } catch {
+        return String((it && it.textContent) || "").trim();
+      }
+    }
+
+    function collectTurns() {
+      const out = [];
+      let items = [];
+      try { items = P.allItems() || []; } catch { return out; }
+      for (const it of items) {
+        const txt = itemTextFor(it);
+        if (!txt) continue;
+        if (txt.includes("[SNAPGENT HANDOFF")) { out.push({ role: "user", text: txt.slice(0, 4000) }); continue; }
+        if (isSysTurn(it, txt) || (ZS.isResendNoteText && ZS.isResendNoteText(txt))) continue;
+        let isUser = false;
+        try { isUser = !!P.isUserItem(it); } catch { }
+        if (isUser && ZSParse.isInjectedFeedback(txt)) { out.push({ role: "tool", text: txt }); continue; }
+        out.push({ role: isUser ? "user" : "assistant", text: txt });
+      }
+      return out;
+    }
+
+    function firstUserGoal(turns) {
+      const first = turns.find((t) => t.role === "user" && !t.text.includes("[SNAPGENT HANDOFF"));
+      return first ? first.text.slice(0, 3000) : "";
+    }
+
+    async function send(reason) {
+      const turns = collectTurns();
+      const goal = A.handoffGoal || firstUserGoal(turns);
+      const packet = api.buildPacket({
+        fromProvider: P.id,
+        fromName: P.displayName,
+        reason,
+        target: selectedTargetId,
+        hop: A.handoffHop || 0,
+        turns,
+        goal,
+        lastAction: A.lastError || "",
+        maxChars: P.sendCharBudget ? Math.min(P.sendCharBudget - 6000, 14000) : 14000,
+      });
+      diag("handoff.send", { reason, turns: turns.length, chars: packet.length, hop: A.handoffHop || 0 });
+      const r = await bg({
+        type: "zs-handoff-request",
+        packet,
+        goal,
+        fromProvider: P.id,
+        fromName: P.displayName,
+        reason,
+        target: selectedTargetId,
+        hop: A.handoffHop || 0,
+        chain: A.handoffChain || [P.id],
+      });
+      if (r && r.ok) {
+        ui.banner("limit", `Continuing on ${r.to}`, `${P.displayName} ${api.describeReason(reason)}. The task moved to a new ${r.to} tab.`);
+      } else {
+        ui.banner("warn", "Handoff not possible", (r && r.error) || "The extension did not answer.");
+      }
+      return r || { ok: false };
+    }
+
+    async function offer(reason, opts = {}) {
+      if (!api || offering) return { ok: false, why: offering ? "busy" : "unavailable" };
+      const force = !!opts.force;
+      if (!force && !(prefs && prefs.enabled)) return { ok: false, why: "disabled" };
+      if (!force && (A.handoffHop || 0) >= prefs.maxHops) {
+        ui.banner("warn", "Auto-handoff stopped", `Already moved ${A.handoffHop} times in a row.`);
+        return { ok: false, why: "max_hops" };
+      }
+      offering = true;
+      try {
+        if (!force) {
+          const choice = await ui.actionBanner(
+            "limit",
+            `${P.displayName} ${api.describeReason(reason)}`,
+            "Moving this task to the next AI",
+            ["Move now", "Stay here"],
+            6000,
+            "Move now"
+          );
+          if (choice !== "Move now") {
+            diag("handoff.cancelled", { reason });
+            return { ok: false, why: "cancelled" };
+          }
+        }
+        return await send(reason);
+      } finally {
+        offering = false;
+      }
+    }
+
+    async function claim() {
+      if (!api) return;
+      let r = null;
+      try { r = await bg({ type: "zs-handoff-claim" }); } catch { r = null; }
+      if (!r || !r.ok || typeof r.packet !== "string") return;
+      diag("handoff.claimed", { from: r.from, hop: r.hop, chars: r.packet.length });
+      A.handoffHop = Number(r.hop) || 1;
+      A.handoffChain = Array.isArray(r.chain) ? r.chain : [P.id];
+      A.handoffGoal = r.goal || "";
+      if (r.target && r.target !== "none") {
+        selectedTargetId = r.target;
+        refreshActiveToolNames();
+        if (ui.setTarget) ui.setTarget(selectedTargetId);
+      }
+      ui.toast(`Picking up the task from ${r.fromName || r.from || "the previous AI"}…`);
+      const t0 = Date.now();
+      while (Date.now() - t0 < 60000) {
+        let ready = false;
+        try { ready = !!(P.getEditor() && P.chatIsEmpty() && A.bridge && A.bridge.connected); } catch { ready = false; }
+        if (ready) break;
+        await sleep(500);
+      }
+      let editorOk = false;
+      try { editorOk = !!(P.getEditor() && P.chatIsEmpty()); } catch { editorOk = false; }
+      if (!editorOk || !(A.bridge && A.bridge.connected)) {
+        bg({ type: "zs-handoff-requeue", entry: r }).catch(() => { });
+        ui.banner("warn", "Handoff waiting",
+          !editorOk ? `Log in to ${P.displayName}, then reload this tab to continue.` : "Bridge offline. Run start.bat, then reload this tab.");
+        return;
+      }
+      startSession({ initialUserTask: r.packet });
+    }
+
+    return { offer, claim, collectTurns };
+  })();
+  setTimeout(() => { handoff.claim().catch(() => { }); }, 1500);
 
   diag("init", {
     provider: P.id,

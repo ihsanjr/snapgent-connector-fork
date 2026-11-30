@@ -361,6 +361,7 @@ ipcMain.handle("zs:get-extension-bundle", (e) => {
     "core/antislop-data.js",
     "core/parser.js",
     "core/guard.js",
+    "core/handoff.js",
     `providers/${provider}.js`,
     "core/main.js",
   ];

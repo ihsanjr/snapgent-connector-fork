@@ -19,6 +19,9 @@
 if (typeof importScripts === "function" && typeof ZSGuard === "undefined") {
   try { importScripts("core/guard.js"); } catch (e) { console.warn("guard.js not loaded:", e); }
 }
+if (typeof importScripts === "function" && typeof ZSHandoff === "undefined") {
+  try { importScripts("core/handoff.js"); } catch (e) { console.warn("handoff.js not loaded:", e); }
+}
 
 const PORT = 17613;
 const BASE_WS_URL = `ws://127.0.0.1:${PORT}`;
@@ -1633,6 +1636,7 @@ function cancelAllSubagents(reason = "Cancelled by user.") {
   return { ok: true, cancelled };
 }
 
+chrome.tabs.onRemoved.addListener((tabId) => { pendingHandoffs.delete(tabId); });
 chrome.tabs.onRemoved.addListener((tabId) => {
   for (const [prov, entry] of workerTabs.entries()) {
     if (entry && entry.tabId === tabId) {
@@ -2754,12 +2758,135 @@ async function spawnSubagentBatch(msg, sender) {
   };
 }
 
+// ── Context Relay: move a stuck session to another AI chat ─────────────────
+// The content script that gave up sends its packed transcript here. The
+// failing provider gets a cooldown, the next provider in the user's order opens
+// in a new tab next to it, and that tab claims the packet once its content
+// script is up (zs-handoff-claim) and starts a session with it as the task.
+const HANDOFF_PREFS_KEY = "zsHandoffPrefs";
+const HANDOFF_TTL_MS = 5 * 60 * 1000;
+const pendingHandoffs = new Map(); // tabId -> packet entry
+const handoffLog = []; // last few handoffs for the popup
+
+function handoffApi() {
+  return typeof ZSHandoff !== "undefined" ? ZSHandoff : null;
+}
+
+function loadHandoffPrefs() {
+  const api = handoffApi();
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.get(HANDOFF_PREFS_KEY, (r) => {
+        resolve(api ? api.normalizePrefs(r && r[HANDOFF_PREFS_KEY]) : null);
+      });
+    } catch (_) {
+      resolve(api ? api.normalizePrefs(null) : null);
+    }
+  });
+}
+
+function prunePendingHandoffs(now = Date.now()) {
+  for (const [tabId, entry] of pendingHandoffs) {
+    if (now - entry.at > HANDOFF_TTL_MS) pendingHandoffs.delete(tabId);
+  }
+}
+
+async function startHandoff(msg, sender) {
+  const api = handoffApi();
+  if (!api) return { ok: false, error: "Handoff module is not loaded." };
+  const packet = typeof msg.packet === "string" ? msg.packet : "";
+  if (!packet.trim()) return { ok: false, error: "Empty handoff packet." };
+  const fromRaw = String(msg.fromProvider || "").toLowerCase();
+  const from = SUBAGENT_PROVIDER_ALIASES[fromRaw] || fromRaw;
+  const prefs = (await loadHandoffPrefs()) || api.normalizePrefs(null);
+  const manual = msg.reason === "manual";
+  if (!manual && !prefs.enabled) return { ok: false, error: "Auto-handoff is turned off." };
+  const hop = Math.max(0, Number(msg.hop) || 0);
+  if (!manual && hop >= prefs.maxHops) {
+    return { ok: false, error: `Stopped after ${prefs.maxHops} handoffs in a row.` };
+  }
+  if (from && !manual) markBrowserProviderFailure(from, `handoff:${msg.reason || "failed"}`);
+  const cooldowns = {};
+  for (const [prov, entry] of browserProviderCooldowns) cooldowns[prov] = entry.until;
+  const chain = Array.isArray(msg.chain) ? msg.chain.map((x) => String(x).toLowerCase()) : [];
+  const next = api.pickNext({
+    order: prefs.order,
+    from,
+    chain,
+    cooldowns,
+    available: Object.keys(SUBAGENT_PROVIDER_URLS),
+  });
+  if (!next) return { ok: false, error: "No other AI is available (all tried or cooling down)." };
+  const url = SUBAGENT_PROVIDER_URLS[next];
+  let tab = null;
+  try {
+    const opts = { url, active: true };
+    if (sender && sender.tab) {
+      opts.windowId = sender.tab.windowId;
+      opts.index = sender.tab.index + 1;
+    }
+    tab = await chrome.tabs.create(opts);
+  } catch (e) {
+    return { ok: false, error: `Could not open ${next}: ${String((e && e.message) || e)}` };
+  }
+  prunePendingHandoffs();
+  const entry = {
+    packet,
+    target: typeof msg.target === "string" ? msg.target : "",
+    goal: typeof msg.goal === "string" ? msg.goal.slice(0, 4000) : "",
+    hop: hop + 1,
+    chain: [...new Set([...chain, from, next].filter(Boolean))],
+    from,
+    fromName: String(msg.fromName || from || "previous AI"),
+    reason: String(msg.reason || ""),
+    to: next,
+    at: Date.now(),
+  };
+  pendingHandoffs.set(tab.id, entry);
+  handoffLog.unshift({ from, to: next, reason: entry.reason, hop: entry.hop, at: entry.at });
+  handoffLog.length = Math.min(handoffLog.length, 10);
+  log(`handoff #${entry.hop}: ${from || "?"} -> ${next} (${entry.reason})`);
+  return { ok: true, to: next, tabId: tab.id, hop: entry.hop };
+}
+
+function claimHandoff(sender) {
+  prunePendingHandoffs();
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (tabId == null || !pendingHandoffs.has(tabId)) return { ok: false };
+  const entry = pendingHandoffs.get(tabId);
+  pendingHandoffs.delete(tabId);
+  return { ok: true, ...entry };
+}
+
+function requeueHandoff(msg, sender) {
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (tabId == null || !msg || !msg.entry || typeof msg.entry.packet !== "string") return { ok: false };
+  pendingHandoffs.set(tabId, { ...msg.entry, at: Date.now() });
+  return { ok: true };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     switch (msg.type) {
       case "spawn_subagent": {
         const r = await spawnSubagentTab(msg, sender);
         sendResponse(r);
+        break;
+      }
+      case "zs-handoff-request": {
+        sendResponse(await startHandoff(msg, sender));
+        break;
+      }
+      case "zs-handoff-claim": {
+        sendResponse(claimHandoff(sender));
+        break;
+      }
+      case "zs-handoff-requeue": {
+        sendResponse(requeueHandoff(msg, sender));
+        break;
+      }
+      case "zs-handoff-status": {
+        sendResponse({ ok: true, prefs: await loadHandoffPrefs(), recent: handoffLog.slice(0, 5) });
         break;
       }
       case "spawn_subagents": {
