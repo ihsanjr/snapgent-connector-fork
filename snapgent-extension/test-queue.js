@@ -208,6 +208,8 @@ ok("the list scrolls after a few items",
   /#zs-queue \.zs-q-list \{[^}]*max-height:[^}]*overflow-y: auto/.test(css));
 ok("collapsed panel shows its header only",
   /#zs-queue\.zs-q-collapsed \.zs-q-list,\s*#zs-queue\.zs-q-collapsed \.zs-q-row,\s*#zs-queue\.zs-q-collapsed \.zs-q-hint \{\s*display: none/.test(css));
+ok("collapsed panel hides Clear, so nothing unseen gets wiped",
+  /#zs-queue\.zs-q-collapsed \.zs-q-clear \{ display: none; \}/.test(css));
 ok("Send now uses the mint accent with dark text", /#zs-queue \.zs-q-send \{[^}]*background: #34d399;[^}]*color: #04120c;/.test(css));
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

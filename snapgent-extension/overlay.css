@@ -1736,6 +1736,7 @@ html.zs-site-chatgpt.dark .zs-chip:not(.result).err { border-color: rgba(239, 68
   display: none;
 }
 #zs-queue.zs-q-collapsed .zs-q-head { padding: 3px 5px; }
+#zs-queue.zs-q-collapsed .zs-q-clear { display: none; }
 
 html.zs-light #zs-queue {
   background: rgba(255, 255, 255, 0.98); color: #0b1020;
