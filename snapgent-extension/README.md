@@ -26,6 +26,7 @@ core/config.js         system prompt, feedback strings, tool categories       (g
 core/parser.js         command parsing, pure string logic                     (global ZSParse)
 core/guard.js          retry, heartbeat and scroll policy shared with background.js
 core/handoff.js        Context Relay: reason detection, handoff packet, next provider (ZSHandoff)
+core/queue.js          message queue state: edit, reorder, Send now injection     (ZSQueue)
 core/antislop-data.js  bundled writing-style skills offered to the VS Code workspace
 core/main.js           agent loop, bar UI, session state, chips, message queue
 
@@ -54,6 +55,7 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-guard.js` | retry, heartbeat and scroll policy (`core/guard.js`) |
 | `test-background.js` | service worker socket, heartbeat and request policy |
 | `test-handoff.js` | Context Relay reasons, packet budget, provider order |
+| `test-queue.js` | message queue state (`core/queue.js`), its loop wiring and panel |
 | `test-config-session.js` | system prompt and session detection |
 | `test-chatgpt.js`, `test-gemini.js`, `test-gemini-reminder.js`, `test-meta.js`, `test-aimode.js` | provider reply reading against stub DOMs |
 | `test-chip.js`, `test-hud.js` | chip and bar styling contracts in `overlay.css` / `core/main.js` |
