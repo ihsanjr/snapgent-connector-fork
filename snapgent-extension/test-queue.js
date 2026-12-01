@@ -164,4 +164,50 @@ ok("parse-error and multi-tool feedback carry user notes",
     /function sendNow\(id\)[\s\S]{0,500}A\.started && !A\.running && !A\.starting[\s\S]{0,200}queueMaybeFlush\(\)/.test(api));
 }
 
+// ── 3. Panel UI, placement and theme ───────────────────────────────────────
+const css = fs.readFileSync(path.join(__dirname, "overlay.css"), "utf8");
+{
+  const at = src.indexOf("const queueApi = (() => {");
+  const api = at >= 0 ? src.slice(at, src.indexOf("\n    })();", at)) : "";
+  ok("panel is class-styled, no inline cssText", api.length > 0 && !/\.style\.cssText/.test(api));
+  ok("panel lives in #zs-root as #zs-queue", /queuePanel\.id = "zs-queue"/.test(api) && /root\.appendChild\(queuePanel\)/.test(api));
+  ok("queue input stops key events at the panel",
+    /inputEl\.addEventListener\("keydown", \(e\) => \{\s*e\.stopPropagation\(\);/.test(api) &&
+    /inputEl\.addEventListener\("keyup", stopKey\)/.test(api) &&
+    /inputEl\.addEventListener\("keypress", stopKey\)/.test(api) &&
+    /const stopKey = \(e\) => e\.stopPropagation\(\);/.test(api));
+  ok("Enter queues, Ctrl or Cmd+Enter sends now, Shift+Enter is a new line",
+    /e\.key === "Enter" && \(e\.ctrlKey \|\| e\.metaKey\)\) \{ e\.preventDefault\(\); submit\(true\);/.test(api) &&
+    /e\.key === "Enter" && !e\.shiftKey\) \{ e\.preventDefault\(\); submit\(false\);/.test(api));
+  ok("Send now is disabled before Start",
+    /\.disabled = !A\.started/.test(api) && /"Press Start first"/.test(api));
+  ok("urgent items say they go with the next step", /sending with the next step…/.test(api));
+  ok("items can be edited, moved up, sent now and removed",
+    ["zs-q-up", "zs-q-edit", "zs-q-now", "zs-q-del"].every((c) => api.includes(`"${c}"`)) &&
+    /q\.moveUp\(it\.id\)/.test(api) && /q\.remove\(it\.id\)/.test(api) && /sendNow\(it\.id\)/.test(api) && /q\.edit\(/.test(api));
+  ok("Clear and Resume live in the header", /zs-q-clear"/.test(api) && /q\.clear\(\)/.test(api) && /zs-q-resume"/.test(api));
+  ok("panel shows before Start", !/A\.running \|\| A\.starting \|\| q\.size\(\)/.test(api));
+  ok("panel can be hidden and shown, and remembers it",
+    /const QUEUE_COLLAPSED_KEY = "zsQueueCollapsed";/.test(api) &&
+    /"zs-q-toggle"/.test(api) &&
+    /classList\.toggle\("zs-q-collapsed", collapsed\)/.test(api) &&
+    /chrome\.storage\.local\.set\(\{ \[QUEUE_COLLAPSED_KEY\]: collapsed \}\)/.test(api) &&
+    /chrome\.storage\.local\.get\(QUEUE_COLLAPSED_KEY/.test(api));
+}
+{
+  const body = fnBody("placeQueue");
+  ok("placeQueue follows the bar and hides with it",
+    /bar\.getBoundingClientRect\(\)/.test(body) && /hudHidden/.test(body) &&
+    /bar\.style\.display === "none"/.test(body) && /A\.subagent/.test(body) && /unstableEl/.test(body) &&
+    /top - h - 6/.test(body));
+  ok("placeBar places the queue every frame", /if \(!bar\) return;\s*\n\s*placeQueue\(\);/.test(fnBody("placeBar")));
+}
+ok("overlay.css styles #zs-queue with a light variant",
+  /\n#zs-queue \{/.test(css) && /html\.zs-light #zs-queue \{/.test(css));
+ok("the list scrolls after a few items",
+  /#zs-queue \.zs-q-list \{[^}]*max-height:[^}]*overflow-y: auto/.test(css));
+ok("collapsed panel shows its header only",
+  /#zs-queue\.zs-q-collapsed \.zs-q-list,\s*#zs-queue\.zs-q-collapsed \.zs-q-row,\s*#zs-queue\.zs-q-collapsed \.zs-q-hint \{\s*display: none/.test(css));
+ok("Send now uses the mint accent with dark text", /#zs-queue \.zs-q-send \{[^}]*background: #34d399;[^}]*color: #04120c;/.test(css));
+
 console.log(failed ? `\n${failed} failed` : "\nall passed");

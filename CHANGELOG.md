@@ -16,6 +16,14 @@ First release under the name **Sub-In Connect** (fork of herdodp/snapgent-connec
   the Android `applicationId` and the VS Code command IDs. See `NOTICE` for attribution.
 
 ### Added
+- **Message queue panel with Send now.** The queue now sits right above the Sub-In bar on every
+  site (it was a grey box at the bottom of the screen) and shows from the start, before Start.
+  Queued messages can be edited in place, moved up, removed or cleared, and the panel can be
+  hidden to a one-line pill (remembered across reloads). **Send now** (button or Ctrl+Enter)
+  injects the message, marked as coming from the user, into the next tool result the agent
+  receives, so it adjusts course without losing progress; when the agent is idle it goes out at
+  once, and it is sent even while the queue is paused after a Stop. Messages queued before Start
+  go out once Start finishes. State lives in `core/queue.js`; tests in `test-queue.js`.
 - **Sub-In Remote: phone control over the internet (RustDesk style).** New Android app
   (`snapgent-android/`, Kotlin, Android 11+) shows a 9-digit ID and a password, reads the screen
   and acts through an accessibility service (no root, no adb), and stays visible with a

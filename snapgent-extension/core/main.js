@@ -3982,6 +3982,7 @@
   const ui = (() => {
     let root, bar, stateEl, actionBtn, stopBtn, targetSelect, switchBtn, menuEl, unstableEl, hideBtn, dotBtn;
     let hudHidden = false; // collapsed status card → round blue button (persisted)
+    let queuePanel = null; // #zs-queue, built by queueApi, placed by placeQueue()
     let targetBtn, targetMenuEl;
     let cover, coverRaf, barRaf;
     let openMenuFn = null; // set by build(); lets the popup force the panel open via runtime message
@@ -5232,9 +5233,35 @@
       dotBtn.style.top = Math.max(4, Math.round(r.top - 44)) + "px";
     }
 
+    // The queue panel sits right above the bar (and above the "unstable" pill
+    // when it shows), at the bar's left edge and width. It only reads where the
+    // bar ended up, so it hugs the composer on every site and in every bar mode
+    // (inline, anchored, floating) without touching the site's DOM. It hides
+    // whenever the bar does (HUD collapsed, captcha, login modal). Collapsed,
+    // it shrinks to its header pill. One frame of lag behind the bar is fine.
+    function placeQueue() {
+      const qp = queuePanel;
+      if (!qp) return;
+      const hide = () => { if (!qp.hidden) qp.hidden = true; };
+      if (A.subagent || hudHidden || !bar || bar.style.display === "none") return hide();
+      const br = bar.getBoundingClientRect();
+      if (!br.width) return hide();
+      if (qp.hidden) qp.hidden = false;
+      let top = br.top;
+      if (unstableEl && !unstableEl.hidden) {
+        const ur = unstableEl.getBoundingClientRect();
+        if (ur.height) top = Math.min(top, ur.top);
+      }
+      const h = qp.offsetHeight;
+      qp.style.left = Math.round(br.left) + "px";
+      qp.style.width = qp.classList.contains("zs-q-collapsed") ? "" : Math.round(br.width) + "px";
+      qp.style.top = Math.max(4, Math.round(top - h - 6)) + "px";
+    }
+
     function placeBar() {
       barRaf = requestAnimationFrame(placeBar);
       if (!bar) return;
+      placeQueue();
 
       // Self-heal: a SPA navigation or a full re-render on the host (seen on Arena
       // when the message frame jumps/teleports to the bottom) can detach our whole
@@ -5805,66 +5832,210 @@
     build();
     // ── Message queue: type while the agent works; sent one by one after a clean finish ──
     const queueApi = (() => {
+      // ── Message queue panel ──────────────────────────────────────────────────
+      // Type while the agent works (or before Start). Items go out one by one
+      // after a clean finish; Send now pushes one into the agent's next step.
+      // State lives in ZSQueue (core/queue.js); this block only renders it and
+      // the panel is placed above the bar every frame by placeQueue().
       const q = ZSQueue.create({ max: 10 });
-      let bar = null, listEl = null, inputEl = null, hintEl = null, resumeBtn = null;
+      const QUEUE_COLLAPSED_KEY = "zsQueueCollapsed";
       const keyNow = () => { try { return P.conversationKey ? P.conversationKey() : ""; } catch { return ""; } };
-      function render() {
-        if (!bar) return;
-        const items = q.list();
-        listEl.textContent = "";
-        items.forEach((it, i) => {
-          const chip = document.createElement("div");
-          chip.style.cssText = "display:flex;align-items:center;gap:6px;padding:3px 6px;margin-bottom:4px;background:rgba(128,128,128,.25);border-radius:6px";
-          const t = document.createElement("span");
-          t.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-          t.textContent = (i + 1) + ". " + it.text.slice(0, 80);
-          const x = document.createElement("button");
-          x.textContent = "×";
-          x.title = "Remove from queue";
-          x.style.cssText = "background:none;border:0;color:inherit;cursor:pointer;font-size:14px";
-          x.addEventListener("click", () => q.remove(it.id));
-          chip.append(t, x);
-          listEl.appendChild(chip);
-        });
-        const paused = q.isPaused();
-        hintEl.textContent = paused ? "Queue paused (stopped or error)" : (items.length ? items.length + " queued" : "Type a message to queue it");
-        resumeBtn.style.display = paused && items.length ? "" : "none";
-      }
-      const add = (text) => !!q.add(text, keyNow());
-      function ensureBar() {
-        if (bar) return;
-        bar = document.createElement("div");
-        bar.id = "zs-queue-bar";
-        bar.style.cssText = "position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:min(560px,92vw);z-index:2147483000;font:12px system-ui,sans-serif;background:#1f1f23;color:#eee;border:1px solid rgba(128,128,128,.5);border-radius:10px;padding:8px;box-shadow:0 4px 18px rgba(0,0,0,.4);display:none";
-        listEl = document.createElement("div");
-        const row = document.createElement("div");
-        row.style.cssText = "display:flex;gap:6px;align-items:center";
-        inputEl = document.createElement("input");
-        inputEl.type = "text";
-        inputEl.placeholder = "Queue next message (Enter)";
-        inputEl.style.cssText = "flex:1;padding:5px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.5);background:#2a2a30;color:#eee;font:inherit";
-        const stopKeys = (e) => e.stopPropagation();
+      const svg = (d) => `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+      const ICON = {
+        chev: svg('<polyline points="6 9 12 15 18 9"/>'),
+        up: svg('<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>'),
+        edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+        send: svg('<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>'),
+        del: svg('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
+      };
+      const el = (tag, cls, attrs = {}) => {
+        const n = document.createElement(tag);
+        if (cls) n.className = cls;
+        for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+        return n;
+      };
+      const iconBtn = (cls, label, icon) => {
+        const b = el("button", "zs-q-icon " + cls, { type: "button", "aria-label": label, title: label });
+        b.innerHTML = icon;
+        return b;
+      };
+      const stopKey = (e) => e.stopPropagation();
+      // appendChild only (no Element.append): the node test sandboxes stub the DOM.
+      const put = (parent, ...kids) => { for (const k of kids) parent.appendChild(k); };
+
+      let collapsed = false, editingId = null, editDraft = "", hintTimer = null, flash = "";
+      let toggleBtn, countEl, qStateEl, clearBtn, resumeBtn, listEl, inputEl, addBtn, sendBtn, hintEl;
+
+      function buildPanel() {
+        queuePanel = el("div", "", { role: "region", "aria-label": "Message queue" });
+        queuePanel.id = "zs-queue";
+        queuePanel.hidden = true; // placeQueue() shows it once the bar has a place
+        const head = el("div", "zs-q-head");
+        toggleBtn = el("button", "zs-q-toggle", { type: "button" });
+        toggleBtn.innerHTML = `<span class="zs-q-chev">${ICON.chev}</span><span class="zs-q-title">Queue</span>`;
+        countEl = el("span", "zs-q-count");
+        toggleBtn.appendChild(countEl);
+        toggleBtn.addEventListener("click", () => setCollapsed(!collapsed, true));
+        qStateEl = el("span", "zs-q-state");
+        resumeBtn = el("button", "zs-q-btn zs-q-resume", { type: "button" });
+        resumeBtn.textContent = "Resume";
+        resumeBtn.addEventListener("click", () => resume());
+        clearBtn = el("button", "zs-q-btn zs-q-clear", { type: "button", title: "Remove every queued message" });
+        clearBtn.textContent = "Clear";
+        clearBtn.addEventListener("click", () => { editingId = null; q.clear(); });
+        put(head, toggleBtn, qStateEl, resumeBtn, clearBtn);
+
+        listEl = el("div", "zs-q-list", { role: "list" });
+
+        const row = el("div", "zs-q-row");
+        inputEl = el("textarea", "", { rows: "1", "aria-label": "Message for the agent",
+          placeholder: "Message for the agent · Enter queue · Ctrl+Enter send now" });
+        inputEl.id = "zs-q-input";
         inputEl.addEventListener("keydown", (e) => {
           e.stopPropagation();
-          if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); add(inputEl.value); inputEl.value = ""; }
+          if (e.isComposing) return;
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(true); return; }
+          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(false); }
         });
-        inputEl.addEventListener("keyup", stopKeys);
-        inputEl.addEventListener("keypress", stopKeys);
-        const addBtn = document.createElement("button");
+        inputEl.addEventListener("keyup", stopKey);
+        inputEl.addEventListener("keypress", stopKey);
+        inputEl.addEventListener("paste", stopKey);
+        inputEl.addEventListener("input", autoGrow);
+        addBtn = el("button", "zs-q-btn zs-q-add", { type: "button" });
         addBtn.textContent = "Queue";
-        addBtn.style.cssText = "padding:5px 10px;border-radius:6px;border:0;cursor:pointer";
-        addBtn.addEventListener("click", () => { add(inputEl.value); inputEl.value = ""; });
-        resumeBtn = document.createElement("button");
-        resumeBtn.textContent = "Resume";
-        resumeBtn.style.cssText = "padding:5px 10px;border-radius:6px;border:0;cursor:pointer;display:none";
-        resumeBtn.addEventListener("click", () => resume());
-        hintEl = document.createElement("div");
-        hintEl.style.cssText = "margin-top:5px;opacity:.7";
-        row.append(inputEl, addBtn, resumeBtn);
-        bar.append(listEl, row, hintEl);
-        document.documentElement.appendChild(bar);
-        render();
+        addBtn.addEventListener("click", () => submit(false));
+        sendBtn = el("button", "zs-q-send", { type: "button" });
+        sendBtn.innerHTML = `${ICON.send}<span>Send now</span>`;
+        sendBtn.addEventListener("click", () => submit(true));
+        put(row, inputEl, addBtn, sendBtn);
+
+        hintEl = el("div", "zs-q-hint", { "aria-live": "polite" });
+        put(queuePanel, head, listEl, row, hintEl);
+        root.appendChild(queuePanel);
+        try {
+          chrome.storage.local.get(QUEUE_COLLAPSED_KEY, (r) => setCollapsed(!!(r && r[QUEUE_COLLAPSED_KEY]), false));
+        } catch { }
+        renderList();
+        renderState();
       }
+
+      function setCollapsed(on, persist) {
+        collapsed = !!on;
+        queuePanel.classList.toggle("zs-q-collapsed", collapsed);
+        toggleBtn.setAttribute("aria-expanded", String(!collapsed));
+        toggleBtn.title = collapsed ? "Show the queue" : "Hide the queue";
+        if (persist) { try { chrome.storage.local.set({ [QUEUE_COLLAPSED_KEY]: collapsed }); } catch { } }
+      }
+
+      function autoGrow() {
+        inputEl.style.height = "auto";
+        inputEl.style.height = Math.min(inputEl.scrollHeight, 112) + "px";
+      }
+
+      function hint(text) {
+        flash = text;
+        clearTimeout(hintTimer);
+        hintTimer = setTimeout(() => { flash = ""; renderState(); }, 3500);
+        renderState();
+      }
+
+      function submit(now) {
+        if (!inputEl.value.trim()) return;
+        if (now && !A.started) { hint("Press Start first. Enter queues it for after Start."); return; }
+        const it = q.add(inputEl.value, keyNow());
+        if (!it) { hint(`The queue is full (${q.max}).`); return; }
+        inputEl.value = "";
+        autoGrow();
+        if (now) sendNow(it.id);
+      }
+
+      function saveEdit(id, text) {
+        editingId = null;
+        if (!q.edit(id, text)) renderList();
+      }
+
+      // Rebuilt on every queue change. An item being edited keeps its draft.
+      function renderList() {
+        if (!listEl) return;
+        listEl.textContent = "";
+        q.list().forEach((it, i) => {
+          const row = el("div", "zs-q-item" + (it.urgent ? " zs-q-is-urgent" : ""), { role: "listitem" });
+          const num = el("span", "zs-q-num");
+          num.textContent = String(i + 1);
+          row.appendChild(num);
+          if (editingId === it.id) {
+            const box = el("textarea", "zs-q-editbox", { rows: "2", "aria-label": "Edit queued message" });
+            box.value = editDraft;
+            box.addEventListener("input", () => { editDraft = box.value; });
+            box.addEventListener("keydown", (e) => {
+              e.stopPropagation();
+              if (e.isComposing) return;
+              if (e.key === "Escape") { e.preventDefault(); editingId = null; renderList(); }
+              else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(it.id, box.value); }
+            });
+            box.addEventListener("keyup", stopKey);
+            box.addEventListener("keypress", stopKey);
+            box.addEventListener("blur", () => { if (editingId === it.id) saveEdit(it.id, box.value); });
+            row.appendChild(box);
+            setTimeout(() => { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }, 0);
+          } else {
+            const text = el("span", "zs-q-text", { title: "Click to edit" });
+            text.textContent = it.text;
+            text.addEventListener("click", () => startEdit(it));
+            row.appendChild(text);
+            if (it.urgent) {
+              const tag = el("span", "zs-q-urgent");
+              tag.textContent = "sending with the next step…";
+              row.appendChild(tag);
+            }
+          }
+          const up = iconBtn("zs-q-up", "Move up", ICON.up);
+          up.disabled = i === 0;
+          up.addEventListener("click", () => q.moveUp(it.id));
+          const ed = iconBtn("zs-q-edit", "Edit", ICON.edit);
+          ed.addEventListener("click", () => startEdit(it));
+          const now = iconBtn("zs-q-now", "Send now", ICON.send);
+          now.disabled = !A.started || it.urgent;
+          now.addEventListener("click", () => sendNow(it.id));
+          const del = iconBtn("zs-q-del", "Remove", ICON.del);
+          del.addEventListener("click", () => { if (editingId === it.id) editingId = null; q.remove(it.id); });
+          put(row, up, ed, now, del);
+          listEl.appendChild(row);
+        });
+        renderState();
+      }
+
+      function startEdit(it) {
+        editingId = it.id;
+        editDraft = it.text;
+        renderList();
+      }
+
+      // Cheap state refresh (counts, pause, Start gate). Runs on every change
+      // and on a slow tick, never rebuilding the list (that would eat a focus).
+      function renderState() {
+        if (!queuePanel) return;
+        const items = q.list();
+        const urgent = items.filter((it) => it.urgent).length;
+        const paused = q.isPaused();
+        countEl.textContent = items.length ? String(items.length) : "";
+        countEl.hidden = !items.length;
+        qStateEl.textContent = paused && items.length ? "Paused"
+          : urgent ? `${urgent} sending with the next step…`
+            : "";
+        resumeBtn.hidden = !(paused && items.length);
+        clearBtn.hidden = !items.length;
+        sendBtn.disabled = !A.started;
+        sendBtn.title = A.started ? "Send to the agent now (Ctrl+Enter)" : "Press Start first";
+        for (const b of listEl.querySelectorAll(".zs-q-now")) {
+          const urgentRow = b.closest(".zs-q-is-urgent");
+          b.disabled = !A.started || !!urgentRow;
+          b.title = A.started ? "Send now" : "Press Start first";
+        }
+        hintEl.textContent = flash
+          || (paused && items.length ? "Paused after a Stop or an error. Resume sends the rest." : "");
+      }
+
       // Send now: the agent loop injects the item into its next message
       // (withUserNotes). When the agent is idle it goes out at once.
       function sendNow(id) {
@@ -5873,11 +6044,13 @@
         if (A.started && !A.running && !A.starting) queueMaybeFlush().catch(() => { });
       }
       function resume() { A.queueClean = true; q.resume(); queueMaybeFlush(); }
-      q.onChange(render);
+
+      q.onChange(renderList);
+      buildPanel();
+      let lastStarted = A.started;
       setInterval(() => {
-        const show = !!(A.running || A.starting || q.size());
-        if (show) ensureBar();
-        if (bar) bar.style.display = show ? "block" : "none";
+        if (A.started !== lastStarted) { lastStarted = A.started; renderList(); }
+        else renderState();
       }, 600);
       return {
         add: (text) => q.add(text, keyNow()),
