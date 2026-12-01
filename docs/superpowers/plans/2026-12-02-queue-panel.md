@@ -17,6 +17,7 @@
 - Keys in the queue input: Enter = Queue, Ctrl+Enter (or Cmd+Enter) = Send now, Shift+Enter = new line. keydown/keyup/keypress never reach the site.
 - Before Start: Send now disabled with title `Press Start first`; queued items go out in order once Start finishes.
 - An urgent item shows the label `sending with the next step…`.
+- Hide/show (added by the user 2026-12-02): a toggle in the panel header collapses the panel to its header line only (`Queue · N`, plus the urgent/paused state) and expands it again. The choice persists in `chrome.storage.local` key `zsQueueCollapsed`. Queued items keep sending while collapsed.
 - Urgent (Send now) items bypass the pause; other items are sent only after a clean finish (today's rule).
 - Never in subagent or Context Relay helper tabs (`A.subagent`).
 - Panel: same left and width as `#zs-bar`, bottom edge 6px above the bar (above `#zs-unstable` when it shows); hidden when the bar is hidden (HUD collapsed, captcha, modal); list scrolls after 4 items.
@@ -127,6 +128,7 @@
   - "Send now is disabled before Start": render sets `.disabled = !A.started` on `.zs-q-send` / `.zs-q-now` and title `Press Start first`
   - "placeQueue follows the bar and hides with it": `placeQueue` reads `bar.getBoundingClientRect()`, hides on `hudHidden`, `bar.style.display === "none"` and `A.subagent`, accounts for `unstableEl`, and `placeBar` calls it
   - "panel shows before Start": the old `A.running || A.starting || items.length` visibility interval is gone
+  - "panel can be hidden and shown, and remembers it": a `.zs-q-toggle` button flips a `zs-q-collapsed` class on `#zs-queue` and persists `zsQueueCollapsed` via `chrome.storage.local.set`; the value is read back with `chrome.storage.local.get`; overlay.css hides `.zs-q-list` and the input row under `#zs-queue.zs-q-collapsed`
 
 - [ ] **Step 2: Run** `node snapgent-extension/test-queue.js` — expected: the new cases FAIL.
 
