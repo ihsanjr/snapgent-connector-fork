@@ -748,9 +748,18 @@ html.zs-light .zs-mcp-check:checked + .zs-mcp-toggle { background: #059669; }
    same band. Hide the site's placeholder for as long as the cover is intended
    to be on; it comes back the moment inputCover(false) runs when the loop ends.
    Keyed on <html> (not the placeholder node) so an editor rebuild cannot bring
-   it back mid-run. */
-html.zs-cover-on [data-placeholder],
+   it back mid-run.
+   Never hide the editor itself. Gemini's Quill .ql-editor and Claude's
+   ProseMirror root carry data-placeholder on the contenteditable and draw the
+   text in ::before. A bare [data-placeholder] rule made the whole composer
+   visibility:hidden, a hidden element cannot take focus, and every injected
+   message landed nowhere (Gemini: Start never sent the system prompt). For
+   those editors only the ::before is hidden. */
+html.zs-cover-on [data-placeholder]:not([contenteditable]):not(textarea),
 html.zs-cover-on p.placeholder {
+  visibility: hidden !important;
+}
+html.zs-cover-on [contenteditable][data-placeholder]::before {
   visibility: hidden !important;
 }
 

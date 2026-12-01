@@ -79,5 +79,41 @@ ok("the placeholder comes back when the loop ends",
 ok("it also comes back while the cover is scroll-hidden",
   /if \(on && scrollSuppressed\(\)\) \{[\s\S]{0,60}cover\.style\.display = "none";[\s\S]{0,320}remove\("zs-cover-on"\)/.test(src));
 
+// ── 5. Hiding the placeholder never hides the composer itself ──────────────
+//       (report 2026-12-02: "untuk gemini, tidak ada sesuatu pesan yang
+//        terkirim"). Gemini's Quill editor (.ql-editor) and Claude's
+//       ProseMirror root carry data-placeholder on the contenteditable ITSELF.
+//       A bare [data-placeholder] rule made the whole editor visibility:hidden
+//       for the entire loop; a hidden element cannot take focus, so every
+//       execCommand("insertText") landed nowhere and Start never sent the
+//       system prompt (measured live: activeElement stayed BODY, editor empty,
+//       send.click found:false).
+const coverHides = [];
+for (const m of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+  if (!/visibility:\s*hidden/.test(m[2])) continue;
+  for (const sel of m[1].split(",").map((s) => s.trim())) if (sel.includes("zs-cover-on")) coverHides.push(sel);
+}
+ok("no cover rule hides an editable element itself",
+  coverHides.length > 0 &&
+  coverHides.every((sel) => {
+    if (/::(before|after)$/.test(sel)) return true; // only a pseudo-element
+    const last = sel.split(/\s+/).pop();
+    return !/\[data-placeholder\]/.test(last) ||
+      (/:not\(\[contenteditable\]\)/.test(last) && /:not\(textarea\)/.test(last));
+  }));
+ok("an editor that carries its own data-placeholder hides only its ::before",
+  coverHides.includes("html.zs-cover-on [contenteditable][data-placeholder]::before"));
+
+// ── 6. The MCP target pill follows the selected target ─────────────────────
+//       Providers with barMount() (Gemini) move #zs-bar into the site's
+//       composer, out of #zs-root. setTarget() looked the pill label up with
+//       root.querySelector, found nothing, and the pill kept saying "None"
+//       while the session ran against the chosen target (measured live: select
+//       "antigravity", pill "None", status "Active · Antigravity IDE").
+const setTargetBody = (src.match(/function setTarget\(id = selectedTargetId\) \{[\s\S]*?\n    \}/) || [""])[0];
+ok("setTarget finds the pill label through the cached button, not #zs-root",
+  /targetBtn && targetBtn\.querySelector\("#zs-target-name"\)/.test(setTargetBody) &&
+  !/root && root\.querySelector\("#zs-target-name"\)/.test(setTargetBody));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

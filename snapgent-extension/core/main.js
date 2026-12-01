@@ -4258,7 +4258,10 @@
       }
       targetSelect.value = id;
       targetSelect.disabled = false; // never locked: the user may switch MCP target at any time
-      const nameEl = root && root.querySelector("#zs-target-name");
+      // Through the cached button, not #zs-root: a provider's barMount() (Gemini)
+      // moves #zs-bar into the site's composer, where root.querySelector cannot
+      // reach it and the pill kept saying "None".
+      const nameEl = targetBtn && targetBtn.querySelector("#zs-target-name");
       if (nameEl) nameEl.textContent = (options.find((option) => option.id === id) || { name: id }).name;
       if (targetMenuEl && !targetMenuEl.hidden) renderTargetMenu();
     }
