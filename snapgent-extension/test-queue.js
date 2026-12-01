@@ -118,4 +118,50 @@ ok("injectNote of nothing is empty", Q.injectNote([]) === "");
     lists.length >= 14 && lists.every((js) => js.indexOf("core/queue.js") >= 0 && js.indexOf("core/queue.js") < js.indexOf("core/main.js")));
 }
 
+// ── 2. Loop wiring in core/main.js (source level: main.js is a browser IIFE) ──
+const src = fs.readFileSync(path.join(__dirname, "core", "main.js"), "utf8");
+const fnBody = (name) => {
+  const at = src.indexOf(`function ${name}(`);
+  if (at < 0) return "";
+  const open = src.indexOf(") {", at) + 2; // skip default params like opts = {}
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(at, i + 1);
+  }
+  return "";
+};
+ok("queueClean starts true", /const A = \{[\s\S]{0,4000}?\n    queueClean: true,/.test(src));
+{
+  const body = fnBody("withUserNotes");
+  ok("withUserNotes skips subagents and appends ZSQueue.injectNote",
+    /if \(A\.subagent[^)]*\) return text;/.test(body) && /ZSQueue\.injectNote\(/.test(body) && /diag\("queue\.inject"/.test(body));
+}
+ok("note is appended after withSysResend",
+  /toSend = withSysResend\(toSend\);\s*\n\s*toSend = withUserNotes\(toSend\);[\s\S]{0,400}submitAndGetBase\(toSend, images\)/.test(src));
+ok("parse-error and multi-tool feedback carry user notes",
+  src.includes("submitAndGetBase(withUserNotes(ZS.FEEDBACK.parseError(") &&
+  src.includes("submitAndGetBase(withUserNotes(ZS.FEEDBACK.multiTool("));
+{
+  const body = fnBody("queueMaybeFlush");
+  ok("flush sends urgent items even when paused or not clean",
+    /const gated = ui\.queue\.isPaused\(\) \|\| !A\.queueClean;/.test(body) &&
+    /ui\.queue\.hasUrgent\(\)/.test(body) &&
+    /ui\.queue\.shift\(\{ urgentOnly: gated \}\)/.test(body) &&
+    !/ui\.queue\.isPaused\(\)\) return;/.test(body));
+  ok("flush is still gated on A.started", /A\.subagent \|\| !A\.started\) return;/.test(body));
+}
+{
+  const body = fnBody("startSession");
+  const fin = body.slice(body.lastIndexOf("} finally {"));
+  ok("Start finishing flushes items queued before Start", /queueMaybeFlush\(\)/.test(fin));
+}
+{
+  const at = src.indexOf("const queueApi = (() => {");
+  const api = at >= 0 ? src.slice(at, src.indexOf("\n    })();", at)) : "";
+  ok("queue state lives in ZSQueue", /ZSQueue\.create\(\{ max: 10 \}\)/.test(api) && !/const items = \[\];/.test(api));
+  ok("sendNow flushes at once when idle",
+    /function sendNow\(id\)[\s\S]{0,500}A\.started && !A\.running && !A\.starting[\s\S]{0,200}queueMaybeFlush\(\)/.test(api));
+}
+
 console.log(failed ? `\n${failed} failed` : "\nall passed");

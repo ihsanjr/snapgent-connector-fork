@@ -279,6 +279,9 @@
 
   const A = {
     running: false,
+    // The queue may send its next item only after a clean finish. Nothing has
+    // failed before the first loop, so a message queued before Start goes out.
+    queueClean: true,
     stop: false,
     // stopping: the user clicked Stop and we are winding the loop down. Set the
     // instant the button is clicked so the bar can show immediate "Stopping…"
@@ -1809,11 +1812,16 @@
   // error pauses the queue instead (the user decides via Resume). Never runs in subagents.
   async function queueMaybeFlush() {
     if (A.queueFlushing || A.running || A.starting || A.injecting || A.subagent || !A.started) return;
-    if (!ui.queue || ui.queue.size() === 0 || ui.queue.isPaused()) return;
-    if (!A.queueClean) { ui.queue.pause(); diag("queue.paused"); return; }
+    if (!ui.queue || ui.queue.size() === 0) return;
+    // Send now items bypass the pause: the user asked for them explicitly.
+    const gated = ui.queue.isPaused() || !A.queueClean;
+    if (gated && !ui.queue.hasUrgent()) {
+      if (!A.queueClean && !ui.queue.isPaused()) { ui.queue.pause(); diag("queue.paused"); }
+      return;
+    }
     A.queueFlushing = true;
     try {
-      const text = ui.queue.shift();
+      const text = ui.queue.shift({ urgentOnly: gated });
       if (!text) return;
       diag("queue.send", { text: text.slice(0, 60), left: ui.queue.size() });
       const base = await submitAndGetBase(text);
@@ -2012,7 +2020,7 @@
           // Pass the detected command name so the feedback only offers the
           // ###LUA### block when it actually applies (execute_luau) - never for a
           // truncated/broken execute_blender_code or other JSON-only command.
-          base = await submitAndGetBase(ZS.FEEDBACK.parseError(res.reason, failName));
+          base = await submitAndGetBase(withUserNotes(ZS.FEEDBACK.parseError(res.reason, failName)));
           continue;
         }
         if (res.kind === "text") {
@@ -2039,7 +2047,7 @@
         if (res.kind === "tool") {
           const calls = res.calls;
           if (calls.length > 1) {
-            base = await submitAndGetBase(ZS.FEEDBACK.multiTool(calls.map((c) => c.tool || "?")));
+            base = await submitAndGetBase(withUserNotes(ZS.FEEDBACK.multiTool(calls.map((c) => c.tool || "?"))));
             continue;
           }
           const call = calls[0];
@@ -2188,6 +2196,7 @@
           // Ride the system-prompt re-statement out on this result if one is due
           // and it fits (see withSysResend - the result itself is never trimmed).
           toSend = withSysResend(toSend);
+          toSend = withUserNotes(toSend);
           const images = A.pendingImages;
           A.pendingImages = null;
           diag("images.consumed", { count: images ? images.length : 0 });
@@ -2833,6 +2842,18 @@
     return text + rider;
   }
 
+  // Send now: messages the user pushed while the agent works ride along with the
+  // next message the loop sends, so the agent reads them on its next step
+  // without losing its progress. Appended LAST: a provider that trims a long
+  // message keeps head and tail (Gemini's truncateForSend), so the note survives.
+  function withUserNotes(text) {
+    if (A.subagent || !ui.queue) return text;
+    const notes = ui.queue.takeUrgent();
+    if (!notes.length) return text;
+    diag("queue.inject", { count: notes.length });
+    return text + ZSQueue.injectNote(notes);
+  }
+
   // ════════════════════════════════════════════════════════════════════════
   //  SESSION BOOTSTRAP  ("Starting Up" animated chip, shown in the conversation)
   // ════════════════════════════════════════════════════════════════════════
@@ -3060,6 +3081,9 @@
         ui.inputCover(false); // lift the Starting Up composer cover
         P.setInputLock(false); // always unlock after bootstrap
         decorate.sweep();
+        // Messages queued before Start go out now that the session is up
+        // (queueMaybeFlush itself refuses when Start did not complete).
+        setTimeout(() => { queueMaybeFlush().catch(() => { }); }, 800);
       }
     }
   }
@@ -5781,12 +5805,12 @@
     build();
     // ── Message queue: type while the agent works; sent one by one after a clean finish ──
     const queueApi = (() => {
-      const MAX = 10;
-      const items = [];
-      let paused = false, bar = null, listEl = null, inputEl = null, hintEl = null, resumeBtn = null;
+      const q = ZSQueue.create({ max: 10 });
+      let bar = null, listEl = null, inputEl = null, hintEl = null, resumeBtn = null;
       const keyNow = () => { try { return P.conversationKey ? P.conversationKey() : ""; } catch { return ""; } };
       function render() {
         if (!bar) return;
+        const items = q.list();
         listEl.textContent = "";
         items.forEach((it, i) => {
           const chip = document.createElement("div");
@@ -5795,16 +5819,18 @@
           t.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
           t.textContent = (i + 1) + ". " + it.text.slice(0, 80);
           const x = document.createElement("button");
-          x.textContent = "\u00d7";
+          x.textContent = "×";
           x.title = "Remove from queue";
           x.style.cssText = "background:none;border:0;color:inherit;cursor:pointer;font-size:14px";
-          x.addEventListener("click", () => { const k = items.indexOf(it); if (k >= 0) items.splice(k, 1); render(); });
+          x.addEventListener("click", () => q.remove(it.id));
           chip.append(t, x);
           listEl.appendChild(chip);
         });
+        const paused = q.isPaused();
         hintEl.textContent = paused ? "Queue paused (stopped or error)" : (items.length ? items.length + " queued" : "Type a message to queue it");
         resumeBtn.style.display = paused && items.length ? "" : "none";
       }
+      const add = (text) => !!q.add(text, keyNow());
       function ensureBar() {
         if (bar) return;
         bar = document.createElement("div");
@@ -5839,30 +5865,32 @@
         document.documentElement.appendChild(bar);
         render();
       }
-      function add(text) {
-        const clean = String(text || "").trim();
-        if (!clean || items.length >= MAX) return false;
-        items.push({ text: clean, key: keyNow() });
-        render();
-        return true;
+      // Send now: the agent loop injects the item into its next message
+      // (withUserNotes). When the agent is idle it goes out at once.
+      function sendNow(id) {
+        if (!q.sendNow(id)) return;
+        diag("queue.sendNow", { running: !!A.running });
+        if (A.started && !A.running && !A.starting) queueMaybeFlush().catch(() => { });
       }
-      function shift() {
-        // Only messages queued in THIS chat are sent here; others are dropped.
-        while (items.length) {
-          const it = items.shift();
-          if (!it.key || it.key === keyNow()) { render(); return it.text; }
-        }
-        render();
-        return "";
-      }
-      function pause() { paused = true; render(); }
-      function resume() { paused = false; A.queueClean = true; render(); queueMaybeFlush(); }
+      function resume() { A.queueClean = true; q.resume(); queueMaybeFlush(); }
+      q.onChange(render);
       setInterval(() => {
-        const show = !!(A.running || A.starting || items.length);
+        const show = !!(A.running || A.starting || q.size());
         if (show) ensureBar();
         if (bar) bar.style.display = show ? "block" : "none";
       }, 600);
-      return { add, shift, pause, resume, size: () => items.length, isPaused: () => paused };
+      return {
+        add: (text) => q.add(text, keyNow()),
+        shift: ({ urgentOnly = false } = {}) => q.shift(keyNow(), { urgentOnly }),
+        takeUrgent: () => q.takeUrgent(keyNow()),
+        hasUrgent: () => q.hasUrgent(keyNow()),
+        sendNow,
+        pause: () => q.pause(),
+        resume,
+        size: () => q.size(),
+        isPaused: () => q.isPaused(),
+        state: q,
+      };
     })();
 
     return { queue: queueApi, actionBanner, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };

@@ -51,6 +51,7 @@ const vm = require("vm");
 const mainSrc = fs.readFileSync(__dirname + "/core/main.js", "utf8");
 const parserSrc = fs.readFileSync(__dirname + "/core/parser.js", "utf8");
 const guardSrc = fs.readFileSync(__dirname + "/core/guard.js", "utf8");
+const queueSrc = fs.readFileSync(__dirname + "/core/queue.js", "utf8"); // manifest loads it before main.js
 ok("core/main.js uses ZS.isSystemPrompt helper", mainSrc.includes("ZS.isSystemPrompt"));
 ok("core/main.js supports allowExisting session bootstrap", mainSrc.includes("allowExisting"));
 ok("core/main.js renders start-existing action instead of dead-end", mainSrc.includes("start-existing"));
@@ -365,7 +366,7 @@ function createMainSandbox(opts = {}) {
   };
   sandboxWindow.document = doc;
   vm.createContext(sandbox);
-  vm.runInContext(configSrc + "\n" + parserSrc + "\n" + guardSrc + "\n" + mainSrc, sandbox);
+  vm.runInContext(configSrc + "\n" + parserSrc + "\n" + guardSrc + "\n" + queueSrc + "\n" + mainSrc, sandbox);
 
   const tickStallDetector = (deltaMs) => {
     nowMs += deltaMs;
@@ -1272,7 +1273,7 @@ function createMainSandbox(opts = {}) {
     };
     sandbox.globalThis = sandbox;
     vm.createContext(sandbox);
-    vm.runInContext(aimodeSrc + "\n" + configSrc + "\n" + parserSrc + "\n" + guardSrc + "\n" + mainSrc, sandbox);
+    vm.runInContext(aimodeSrc + "\n" + configSrc + "\n" + parserSrc + "\n" + guardSrc + "\n" + queueSrc + "\n" + mainSrc, sandbox);
     if (opts.responseTimeoutMs) {
       vm.runInContext(`ZSProvider.timings.RESPONSE_TIMEOUT_MS = ${Number(opts.responseTimeoutMs)};`, sandbox);
     }
