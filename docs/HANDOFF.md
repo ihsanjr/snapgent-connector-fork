@@ -35,7 +35,7 @@ For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, br
 
 ## Known gaps
 
-- Snapgent Remote real-device notes (TECNO CM5): `adb reverse` is lost whenever adbd restarts (for example after `adb install`), so the app shows "Relay unreachable" until it is re-added; the app's backoff reconnects by itself within ~15 s. Typing settings into the app over adb is fragile because the keyboard covers "Simpan"; a QR / deep-link setup is on the roadmap. `get_notifications` only lists notifications that arrive after the accessibility service started.
+- Snapgent Remote real-device notes (TECNO CM5): `adb reverse` is lost whenever adbd restarts (for example after `adb install`), so the app shows "Relay unreachable" until it is re-added; the app's backoff reconnects by itself within ~15 s. Typing settings into the app over adb is fragile because the keyboard covers "Simpan"; a QR / deep-link setup is on the roadmap. `get_notifications` only lists notifications that arrive after the accessibility service started. Overnight the phone went to Doze with the screen locked: the relay link dropped and HiOS had switched the accessibility service off; the app now has an "Allow running in background" button (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS), not yet verified on the device.
 - Snapgent Remote frames carry base64 JPEGs inside JSON; fine for control, too heavy for smooth video. A binary screen stream is a roadmap item.
 - Building the APK on this PC needed `kotlin.compiler.execution.strategy=in-process`, `-Xmx1024m` and a 256 MB test heap because the Windows commit limit was almost full.
 

@@ -12,6 +12,10 @@
     <string name="control_on">Aktif: aplikasi bisa membaca layar dan mengetuk.</string>
     <string name="control_off">Mati: aktifkan \"Snapgent Remote control\" di pengaturan Aksesibilitas.</string>
     <string name="open_accessibility">Buka pengaturan Aksesibilitas</string>
+    <string name="background">Tetap jalan saat layar mati</string>
+    <string name="background_on">Diizinkan: HP tetap bisa dijangkau saat layar mati.</string>
+    <string name="background_off">Dibatasi: penghemat baterai memutus koneksi saat layar mati.</string>
+    <string name="allow_background">Izinkan jalan di latar</string>
     <string name="relay">Server relay</string>
     <string name="relay_key_hint">Kunci relay (kalau relay-mu memakainya)</string>
     <string name="save">Simpan</string>

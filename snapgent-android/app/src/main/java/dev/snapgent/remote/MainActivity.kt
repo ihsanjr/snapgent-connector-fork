@@ -9,7 +9,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
@@ -32,6 +34,7 @@ class MainActivity : Activity(), RemoteService.Observer {
     private lateinit var passwordView: TextView
     private lateinit var statusView: TextView
     private lateinit var controlView: TextView
+    private lateinit var backgroundView: TextView
     private lateinit var startButton: Button
     private lateinit var endButton: Button
     private lateinit var relayInput: EditText
@@ -89,6 +92,9 @@ class MainActivity : Activity(), RemoteService.Observer {
         controlView.text = getString(if (enabled) R.string.control_on else R.string.control_off)
         controlView.setTextColor(if (enabled) ok else warn)
         startButton.text = getString(if (RemoteService.running) R.string.stop else R.string.start)
+        val unrestricted = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        backgroundView.text = getString(if (unrestricted) R.string.background_on else R.string.background_off)
+        backgroundView.setTextColor(if (unrestricted) ok else warn)
         renderTrusted()
     }
 
@@ -138,6 +144,7 @@ class MainActivity : Activity(), RemoteService.Observer {
         passwordView = label("", 26f, accent, bold = true).apply { setTextIsSelectable(true); typeface = Typeface.MONOSPACE }
         statusView = label(RemoteService.detail, 14f)
         controlView = label("", 13f)
+        backgroundView = label("", 13f)
         relayInput = input("wss://relay.example.com/ws", prefs.relayUrl, secret = false)
         relayKeyInput = input(getString(R.string.relay_key_hint), prefs.relayKey, secret = true)
         trustedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -172,6 +179,14 @@ class MainActivity : Activity(), RemoteService.Observer {
                 label(getString(R.string.control)), controlView,
                 button(getString(R.string.open_accessibility)) {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                },
+            ))
+            addView(card(
+                label(getString(R.string.background)), backgroundView,
+                button(getString(R.string.allow_background)) {
+                    // Without this, Doze cuts the relay connection once the screen is off, so a
+                    // phone left on a desk drops offline (seen on a TECNO CM5 overnight).
+                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
                 },
             ))
             addView(card(

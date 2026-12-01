@@ -13,6 +13,10 @@
     <string name="control_on">On: the app can read the screen and tap.</string>
     <string name="control_off">Off: turn on \"Snapgent Remote control\" in Accessibility settings.</string>
     <string name="open_accessibility">Open Accessibility settings</string>
+    <string name="background">Run with the screen off</string>
+    <string name="background_on">Allowed: the phone stays reachable while the screen is off.</string>
+    <string name="background_off">Restricted: battery saving drops the connection when the screen is off.</string>
+    <string name="allow_background">Allow running in background</string>
     <string name="relay">Relay server</string>
     <string name="relay_key_hint">Relay key (if your relay has one)</string>
     <string name="save">Save</string>

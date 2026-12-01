@@ -69,7 +69,8 @@ On the phone:
 1. Open **Snapgent Remote**. It shows **Your ID** (9 digits) and a **Password** (8 characters).
 2. Enter the relay URL (and relay key), tap **Save**.
 3. Tap **Open Accessibility settings** and turn on **Snapgent Remote control**. Android warns that the app can see the screen and act for you; that is exactly what it does.
-4. Tap **Start**. The notification says `Online · ID 123 456 789`.
+4. Tap **Allow running in background** and accept. Without it, Doze cuts the relay connection once the screen is off.
+5. Tap **Start**. The notification says `Online · ID 123 456 789`.
 
 ## 3. Pair the computer (once)
 
@@ -130,5 +131,7 @@ Limits of the design:
 - Android 11+ only (system screenshot and IME-enter APIs).
 - Screens that block screenshots (banking apps, DRM video, the lock screen) return an error.
 - About 3 screenshots per second at most; the live view is for operating the phone, not for watching video.
-- The phone must stay online with the app started; aggressive battery savers (MIUI, ColorOS) may need Snapgent Remote set to "no restrictions".
+- The phone must stay online with the app started. Allow it to run in the background (battery optimisation off); vendor battery savers (HiOS, MIUI, ColorOS) may also need Snapgent Remote set to "no restrictions" or "auto-start".
+- Some vendor ROMs (seen on TECNO HiOS) switch the accessibility service off after an app update or overnight. The app shows "Off" under screen control and the AI gets a clear error; turn it on again in Accessibility settings.
+- Screenshots and taps need the phone unlocked: the lock screen is a secure window.
 - Controlling the Windows PC from the phone is not part of this release (see `docs/ROADMAP.md`).
