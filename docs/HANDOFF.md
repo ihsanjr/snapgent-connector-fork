@@ -1,6 +1,6 @@
 # Handoff notes
 
-For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, branch `sync/upstream-v3.9.15`.
+For the next maintainer or coding agent. Updated 1 Dec 2026, version 3.12.0, branch `sync/upstream-v3.9.15`. The fork is now called **Sub-In Connect** (see `NOTICE`).
 
 `.snapgent/HANDOFF.md` is a private, git-ignored scratch file. This file is the tracked one.
 
@@ -12,8 +12,10 @@ For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, br
 | Android MCP | Done, `ad50dfb`. Unit-tested with a fake adb. Not yet tried end to end with a real phone in a chat session (no phone was connected when it was written; `python android_mcp.py --check` found adb but no device). |
 | Context Relay | Done, `18eda7a`. Pure logic is unit-tested; the in-browser flow (banner, new tab, claim, session start) has not been run against live sites yet. |
 | Sub-In Remote | Done. App builds (`app-debug.apk`, 3.8 MB), 8 Kotlin protocol tests pass with the same known-answer vectors as `test_remote.py`; relay + controller + Python fake phone tested end to end. **Run on a real phone** (TECNO CM5, Android 16, HiOS) through a local relay + `adb reverse`: install, relay registration, auto-reconnect, password pairing, pairing-key reconnect, remote info, screenshot (~250 ms), UI tree, global keys, `open_url` all work. `type_text` into Chrome's omnibox failed right after the tap; fixed in `4d529a3` (refresh + retry + clipboard-paste fallback) but the fix is not yet re-verified on the phone. The live view (`snapgent_remote.py view`) is not yet tried on the phone. |
-| Docs | README rewritten; `docs/` holds this file, roadmap, relay, Android, Sub-In Remote and upstream-sync guides. |
-| Tests | Python 129 pass (`python -m pytest -q`); 12 extension suites pass; app and VS Code companion suites pass; `snapgent-android` 8 unit tests pass. |
+| Name and look | Done, `06ee22f`. Sub-In Connect / Sub-In Remote, logo, mint-on-ink palette. Internal identifiers keep `snapgent` on purpose (list in `NOTICE`). |
+| Docs | README rewritten with real screenshots (`docs/assets/screens/`) and a 44 s intro video (`docs/assets/intro.mp4`, GIF, source in `docs/video/`); project page `docs/index.html` and `snapgent-extension/README.md` rewritten (`035fb16`). |
+| nightshift | Plugin installed; `CLAUDE.md` section and generated `.nightshift/repo-facts.md` committed (`c8d2146`). **repo-facts is not reviewed by a human yet**, and no staging branch is named. |
+| Tests | Python 130 pass (`python -m pytest -q`); 12 extension suites pass; app and VS Code companion suites pass; `snapgent-android` 8 unit tests pass. |
 | Release | Not tagged. `release-notes/v3.12.0.md` is ready. |
 
 ## First things to verify by hand
@@ -39,20 +41,22 @@ For the next maintainer or coding agent. Updated 30 Nov 2026, version 3.12.0, br
 - Sub-In Remote frames carry base64 JPEGs inside JSON; fine for control, too heavy for smooth video. A binary screen stream is a roadmap item.
 - Building the APK on this PC needed `kotlin.compiler.execution.strategy=in-process`, `-Xmx1024m` and a 256 MB test heap because the Windows commit limit was almost full.
 
-- `snapgent-extension/README.md` still has upstream's Roblox-focused text with the fork header; it needs the same rewrite as the root README.
-- `docs/index.html` (project page) still describes upstream features only.
+- No current screenshot of the Sub-In Remote app: the phone was locked and unplugged during this run. The intro video and README state the phone facts in text instead of a mockup.
 - Qwen Coder has a content script but is not in `SUBAGENT_PROVIDER_URLS`, so it cannot be a subagent or handoff target yet.
 - Screenshots from `android_mcp.py` are full-resolution PNGs; on some providers they may be large.
 - The ChatGPT `turnAssistantBlocks` whole-turn fallback is now read-only (`strict` mode for masking). Watch for narration-only turns being masked on new ChatGPT layouts.
 
 ## Unfinished work from earlier sessions
 
-**Rust port of `snapgent_security.py`** (`rust/snapgent-security-rs`, git-ignored, built with `rust-anything`). The last `gate` run passed fmt, clippy, cargo test, unsafe, ported, literals, panics, build and api, and failed two checks:
+**Rust port of `snapgent_security.py`** (`rust/snapgent-security-rs`, git-ignored): **gate passes** (1 Dec 2026), 3164/3164 recorded cases, 1747 lines of Rust for 641 of Python (2.7x). The five token-file functions (`load_auth_token`, `ensure_auth_token`, `load_approver_token`, `ensure_approver_token`, `rotate_tokens`) stay in Python: they are listed under `js_only` in `rust-anything.json` and removed from `port.rs`, because their results depend on random tokens and on files present at record time. `IRREVERSIBLE_SERVERS` in the port now includes `android`. The rules are in `rust/_pystage/rust/RULES.md`.
 
-- `behavior`: 3694/3745 recorded cases match. The 51 misses are the token functions: `ensure_auth_token`, `ensure_approver_token`, `rotate_tokens` generate random tokens (44 cases) and `load_auth_token` / `load_approver_token` expected token files that existed when the cases were recorded (7 cases). These are expected differences; the decision is whether to list them in `known-diffs.jsonl` or keep those five functions in Python.
-- `size`: 1973 lines of Rust for 640 lines of Python (3.1x, limit 3x). Folding repeated code in `port/py.rs` should get it under.
+Run every `record`, `diff` and `gate` with `HOME` and `USERPROFILE` pointed at a scratch folder and `RUSTUP_HOME` / `CARGO_HOME` set to the real ones, so the real `~/.snapgent` tokens are never touched. Do not use the MCP `gate` tool for this crate: it cannot set those variables.
 
-Always build that crate with an isolated profile (`USERPROFILE`/`HOME` pointed at a scratch folder) so the real `~/.snapgent` tokens are never touched.
+**Found by the nightshift recon, not fixed yet:**
+
+- CI does not install `cryptography`, which `remote_protocol.py` imports, so the Python job fails at collection on GitHub. Add it to the `pip install` line in `.github/workflows/ci.yml` (left alone: CI changes were not approved for this run).
+- Plain `python -m pytest` reads and creates the real `~/.snapgent/approver-token`; `test_ai_gateway.py:480` sets `SNAPGENT_AUTH_TOKEN` and never clears it.
+- The documented `for f in ...; do node "$f"; done` loop hides failures; the README now uses `|| exit 1`.
 
 ## Useful commands
 
