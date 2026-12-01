@@ -1,0 +1,27 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #34d399; overflow: hidden; font-family: "Inter", sans-serif; color: #0b1020; }
+    #reveal-wipe { position: absolute; inset: 0; background: #fb7185; }
+    #reveal-arrow { position: absolute; left: 1600px; top: 0; width: 240px; height: 480px; }
+    #reveal-word { position: absolute; left: 150px; top: 340px; font-weight: 900; font-size: 196px; letter-spacing: -0.045em; line-height: 1; }
+    #reveal-sub { position: absolute; left: 158px; top: 590px; font-weight: 700; font-size: 72px; letter-spacing: -0.02em; color: rgba(11,16,32,.82); }
+  </style>
+  <div id="root" data-composition-id="reveal" data-width="1920" data-height="1080">
+    <div id="reveal-wipe" class="clip" data-start="0" data-duration="4"></div>
+    <svg id="reveal-arrow" class="clip" data-start="0" data-duration="4" viewBox="0 0 120 240" fill="none" stroke="#0b1020" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M60 220V50" /><path d="M14 90l46-52 46 52" />
+    </svg>
+    <h1 id="reveal-word" class="clip" data-start="0" data-duration="4">Sub-In Connect</h1>
+    <p id="reveal-sub" class="clip" data-start="0" data-duration="4">The next AI subs in</p>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // The coral of the previous scene is pushed off by the rising mint.
+    tl.fromTo("#reveal-wipe", { clipPath: "inset(0 0 0% 0)" }, { clipPath: "inset(0 0 100% 0)", duration: 0.55, ease: "power2.inOut" }, 0);
+    tl.fromTo("#reveal-arrow", { y: 1100 }, { y: 300, duration: 0.8, ease: "power3.out" }, 0.05);
+    tl.fromTo("#reveal-word", { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.65, ease: "power3.out" }, 0.55);
+    tl.fromTo("#reveal-sub", { clipPath: "inset(0 0 100% 0)", y: 20 }, { clipPath: "inset(0 0 0% 0)", y: 0, duration: 0.45, ease: "power3.out" }, 1.35);
+    tl.fromTo("#reveal-arrow", { y: 300 }, { y: -700, duration: 0.5, ease: "power2.in", immediateRender: false }, 3.45);
+    window.__timelines["reveal"] = tl;
+  </script>
+</template>

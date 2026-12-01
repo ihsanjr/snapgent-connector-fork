@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://herdodp.github.io/snapgent-connector/sitemap.xml
+Sitemap: https://ihsanjr.github.io/snapgent-connector-fork/sitemap.xml

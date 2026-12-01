@@ -1,0 +1,26 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #d9f7ea; overflow: hidden; font-family: "Inter", sans-serif; color: #0b1020; }
+    #phone-title { position: absolute; left: 140px; top: 190px; font-weight: 900; font-size: 150px; letter-spacing: -0.04em; line-height: 1; }
+    #phone-title em { font-style: normal; color: #047857; }
+    .phone-f { position: absolute; left: 150px; font-weight: 700; font-size: 54px; letter-spacing: -0.015em; }
+    .phone-f span { color: #047857; }
+    #phone-f1 { top: 470px; } #phone-f2 { top: 580px; } #phone-f3 { top: 690px; }
+    #phone-tag { position: absolute; left: 150px; top: 840px; font-weight: 700; font-size: 34px; color: rgba(11,16,32,.55); }
+  </style>
+  <div id="root" data-composition-id="phone" data-width="1920" data-height="1080">
+    <h2 id="phone-title" class="clip" data-start="0" data-duration="4.5">Your <em>phone</em>, too</h2>
+    <p id="phone-f1" class="phone-f clip" data-start="0" data-duration="4.5"><span>USB or Wi-Fi</span> through adb</p>
+    <p id="phone-f2" class="phone-f clip" data-start="0" data-duration="4.5"><span>Over the internet</span> with the Sub-In Remote app</p>
+    <p id="phone-f3" class="phone-f clip" data-start="0" data-duration="4.5"><span>End-to-end encrypted</span>, through your own relay</p>
+    <p id="phone-tag" class="clip" data-start="0" data-duration="4.5">Android 11+ · no root · always shows a notification</p>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#phone-title", { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.55, ease: "power3.out" }, 0.05);
+    ["#phone-f1", "#phone-f2", "#phone-f3"].forEach((id, i) =>
+      tl.fromTo(id, { x: -60, clipPath: "inset(0 100% 0 0)" }, { x: 0, clipPath: "inset(0 0% 0 0)", duration: 0.45, ease: "power3.out" }, 0.45 + i * 0.3));
+    tl.fromTo("#phone-tag", { clipPath: "inset(0 0 100% 0)" }, { clipPath: "inset(0 0 0% 0)", duration: 0.4, ease: "power3.out" }, 1.35);
+    window.__timelines["phone"] = tl;
+  </script>
+</template>
