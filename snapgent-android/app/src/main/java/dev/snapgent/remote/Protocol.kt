@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Snapgent Remote protocol v1, device side. Mirrors remote_protocol.py byte for byte;
+// Sub-In Remote protocol v1, device side. Mirrors remote_protocol.py byte for byte;
 // ProtocolTest.kt pins the shared known-answer vectors.
 package dev.snapgent.remote
 

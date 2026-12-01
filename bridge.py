@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-platform local WebSocket bridge for Snapgent MCP servers."""
+"""Cross-platform local WebSocket bridge for Sub-In Connect MCP servers (fork of snapgent-connector)."""
 
 import asyncio
 import inspect
@@ -113,28 +113,28 @@ def _websocket_origin(websocket: Any) -> Optional[str]:
 # /status poll for the "running now" elapsed time.
 INDEX_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<title>snapgentV3 bridge · live</title>
+<title>Sub-In Connect bridge · live</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
  :root{color-scheme:dark}
- body{margin:0;background:#0d0f12;color:#e6e6ea;font:13px/1.45 ui-sans-serif,"Segoe UI",sans-serif}
- header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid #23262d;position:sticky;top:0;background:#0d0f12}
+ body{margin:0;background:#0b1020;color:#e6e6ea;font:13px/1.45 ui-sans-serif,"Segoe UI",sans-serif}
+ header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid #1e2a45;position:sticky;top:0;background:#0b1020}
  h1{font-size:14px;margin:0;font-weight:700;letter-spacing:.2px}
- .dot{width:8px;height:8px;border-radius:50%;background:#5cbf9a;box-shadow:0 0 8px #5cbf9a}
- .dot.busy{background:#eab308;box-shadow:0 0 8px #eab308}
+ .dot{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399}
+ .dot.busy{background:#fb7185;box-shadow:0 0 8px #fb7185}
  .muted{color:#8a8f9a}
  .mono{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
- #now{padding:12px 18px;border-bottom:1px solid #23262d}
+ #now{padding:12px 18px;border-bottom:1px solid #1e2a45}
  #now .row{display:flex;justify-content:space-between;gap:12px;padding:3px 0}
  table{width:100%;border-collapse:collapse}
- th,td{text-align:left;padding:6px 18px;border-bottom:1px solid #171a1f;white-space:nowrap}
+ th,td{text-align:left;padding:6px 18px;border-bottom:1px solid #141d33;white-space:nowrap}
  th{color:#8a8f9a;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px}
- tr.start td:nth-child(2){color:#fde68a}
- tr.end td:nth-child(2){color:#5cbf9a}
+ tr.start td:nth-child(2){color:#93c5fd}
+ tr.end td:nth-child(2){color:#34d399}
  tr.end.bad td:nth-child(2){color:#ef6b6b}
  td.cmd{max-width:46vw;overflow:hidden;text-overflow:ellipsis}
 </style></head><body>
-<header><span class="dot" id="dot"></span><h1>snapgentV3 bridge</h1>
+<header><span class="dot" id="dot"></span><h1>Sub-In Connect bridge</h1>
  <span class="muted mono" id="meta">connecting…</span></header>
 <div id="now"><div class="row muted"><span>running now</span><span class="mono" id="queue">0</span></div><div id="busy"></div></div>
 <table><thead><tr><th>time</th><th>event</th><th>tool</th><th>ms</th><th>tok</th><th>detail</th></tr></thead>
@@ -769,7 +769,7 @@ class Bridge:
                 return self._reject_ws_http(
                     connection,
                     HTTPStatus.UNAUTHORIZED,
-                    "Unauthorized: provide a valid Snapgent token via Native Messaging or Sec-WebSocket-Protocol",
+                    "Unauthorized: provide a valid Sub-In Connect token via Native Messaging or Sec-WebSocket-Protocol",
                     is_modern,
                     auth_error=err_code,
                     cors_origin=cors_origin,
@@ -900,7 +900,7 @@ class Bridge:
                 "approved": False,
                 "kind": "no_approver_ui",
                 "error": (
-                    f"{reason} No authenticated approval UI (Antigravity/VS Code Companion, Snapgent App, "
+                    f"{reason} No authenticated approval UI (Antigravity/VS Code Companion, Sub-In Connect App, "
                     "or Native Messaging-paired extension popup) is currently connected."
                 ),
             }
@@ -1284,7 +1284,7 @@ class Bridge:
                     self._browser_pending_clients.pop(req_id, None)
                     fut = self._browser_pending.pop(req_id, None)
                     if fut and not fut.done():
-                        fut.set_result({"ok": False, "error": "Snapgent browser extension disconnected before replying."})
+                        fut.set_result({"ok": False, "error": "Sub-In Connect browser extension disconnected before replying."})
             self._forget_client(websocket)
             log(f"client disconnected ({meta['client_id']})")
 
@@ -1926,7 +1926,7 @@ class Bridge:
                 client = non_ide[0] if non_ide else next(iter(self.clients), None)
         if client is None:
             log(f"[browser_chat] !! rejected provider={provider}: no browser extension connected")
-            return {"ok": False, "error": "No Snapgent browser extension is connected to the bridge."}
+            return {"ok": False, "error": "No Sub-In Connect browser extension is connected to the bridge."}
 
         def _sanitize_role_tags(value: str) -> str:
             return re.sub(
@@ -2189,7 +2189,7 @@ class Bridge:
                     "id": request_id,
                     "ok": False,
                     "kind": "emergency_stopped",
-                    "error": "Emergency stop is active on the Snapgent bridge. Clear emergency stop before executing tools.",
+                    "error": "Emergency stop is active on the Sub-In Connect bridge. Clear emergency stop before executing tools.",
                 },
             )
             return
@@ -2663,7 +2663,7 @@ async def run() -> None:
             listening_msg = f"listening on ws://{HOST}:{PORT} and ws://[::1]:{PORT}"
     except Exception:
         pass
-    log(f"snapgent bridge v{BRIDGE_VERSION}")
+    log(f"Sub-In Connect bridge v{BRIDGE_VERSION} (fork of snapgent-connector)")
     log(f"{listening_msg} (auth: {'required' if bridge.security.get('requireAuth', True) else 'disabled'}, pinned ext: {PINNED_EXTENSION_ID})")
     log(f"caller token file: {bridge.token_path} | approver token file: {bridge.approver_token_path}")
     log("browser extension auto-pairs via Native Messaging (run `--install-native-host` once if needed)")
@@ -2790,7 +2790,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if "--rotate-tokens" in cli_args:
         rotate_tokens(DEFAULT_TOKEN_PATH, DEFAULT_APPROVER_TOKEN_PATH)
-        print(f"Rotated Snapgent caller and approver tokens in {DEFAULT_TOKEN_PATH.parent}.")
+        print(f"Rotated Sub-In Connect caller and approver tokens in {DEFAULT_TOKEN_PATH.parent}.")
         print("Restart bridge.py / bridge.exe and update any external :17614 API keys.")
         raise SystemExit(0)
     try:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Snapgent Remote relay: pairs a phone and a controller and forwards their frames.
+"""Sub-In Remote relay: pairs a phone and a controller and forwards their frames.
 
 Run it where both sides can reach it (a VPS, a port-forwarded PC, or behind a
 tunnel such as cloudflared / Tailscale Funnel)::
@@ -220,7 +220,7 @@ def build_app(relay_key: str = "", max_devices: int = 1000) -> web.Application:
 
 
 def main(argv: Optional[list] = None) -> int:
-    parser = argparse.ArgumentParser(description="Snapgent Remote relay")
+    parser = argparse.ArgumentParser(description="Sub-In Remote relay")
     parser.add_argument("--host", default=os.environ.get("SNAPGENT_RELAY_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("SNAPGENT_RELAY_PORT", "21118")))
     parser.add_argument("--key", default=os.environ.get("SNAPGENT_RELAY_KEY", ""),

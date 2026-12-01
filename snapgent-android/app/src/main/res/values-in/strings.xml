@@ -10,7 +10,7 @@
     <string name="end_session">Akhiri sesi</string>
     <string name="control">Kontrol layar dan sentuhan</string>
     <string name="control_on">Aktif: aplikasi bisa membaca layar dan mengetuk.</string>
-    <string name="control_off">Mati: aktifkan \"Snapgent Remote control\" di pengaturan Aksesibilitas.</string>
+    <string name="control_off">Mati: aktifkan \"Sub-In Remote control\" di pengaturan Aksesibilitas.</string>
     <string name="open_accessibility">Buka pengaturan Aksesibilitas</string>
     <string name="background">Tetap jalan saat layar mati</string>
     <string name="background_on">Diizinkan: HP tetap bisa dijangkau saat layar mati.</string>
@@ -24,9 +24,9 @@
     <string name="paired">Komputer terpasang</string>
     <string name="none_paired">Belum ada. Pasangkan dari komputer dengan: python snapgent_remote.py pair</string>
     <string name="remove">Hapus</string>
-    <string name="warning">Siapa pun yang punya ID dan kata sandimu, atau komputer yang sudah dipasangkan, bisa melihat dan mengendalikan HP ini selama Snapgent Remote berjalan. Tekan Berhenti kalau sudah selesai. Berikan kata sandi hanya ke komputer milikmu.</string>
+    <string name="warning">Siapa pun yang punya ID dan kata sandimu, atau komputer yang sudah dipasangkan, bisa melihat dan mengendalikan HP ini selama Sub-In Remote berjalan. Tekan Berhenti kalau sudah selesai. Berikan kata sandi hanya ke komputer milikmu.</string>
     <string name="channel_name">Sesi remote</string>
     <string name="notif_online">Online · ID %1$s</string>
     <string name="notif_controlled">HP ini sedang dikendalikan</string>
-    <string name="accessibility_description">Mengizinkan komputer yang sudah dipasangkan dengan Snapgent Remote melihat layar ini serta mengetuk, menggeser, dan mengetik, hanya selama kamu memulai sesi di aplikasi Snapgent Remote. Notifikasi tampil sepanjang waktu.</string>
+    <string name="accessibility_description">Mengizinkan komputer yang sudah dipasangkan dengan Sub-In Remote melihat layar ini serta mengetuk, menggeser, dan mengetik, hanya selama kamu memulai sesi di aplikasi Sub-In Remote. Notifikasi tampil sepanjang waktu.</string>
 </resources>

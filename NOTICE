@@ -1,0 +1,25 @@
+Sub-In Connect
+==============
+
+Sub-In Connect is a fork of snapgent-connector (snapgentV3) by herdodp:
+https://github.com/herdodp/snapgent-connector
+
+The original project, including the browser extension, the local bridge and the
+MCP integrations it is built on, is the work of herdodp and its contributors.
+This fork keeps tracking upstream releases (see docs/UPSTREAM-SYNC.md) and is
+distributed under the same license, the GNU General Public License v3.0 (see
+LICENSE). Upstream copyright notices are kept in the files that carry them.
+
+Fork additions (hardened local trust boundary, Context Relay, Android control,
+Sub-In Remote, the OpenAI-compatible gateway, the VS Code companion and the
+new name and artwork) are maintained at:
+https://github.com/ihsanjr/snapgent-connector-fork
+
+Names kept for compatibility
+----------------------------
+Several internal identifiers still say "snapgent" on purpose, so existing
+installs, paired phones and open chats keep working: file and module names,
+the ~/.snapgent folder, the snapgent.v1 WebSocket subprotocol, the
+snapgent-remote/v1 handshake label, the in-chat snapgentV3 command protocol,
+the pinned browser-extension ID, the Android applicationId dev.snapgent.remote
+and the VS Code command IDs (snapgent.*).

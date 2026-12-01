@@ -10,7 +10,7 @@ Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Don
 - [x] **Android control** (`android_mcp.py`): screenshots, UI tree, tap/type/swipe, apps, files, shell and root shell, wireless pairing; approval-gated.
 - [x] Live view moved to `:17615`, loopback-Host only, no wildcard CORS.
 - [x] Remote-command DOM observer only exists while the feature is on.
-- [x] **Snapgent Remote**: Android app + self-hosted relay + end-to-end encrypted protocol; AI tools and a live view over the internet.
+- [x] **Sub-In Remote**: Android app + self-hosted relay + end-to-end encrypted protocol; AI tools and a live view over the internet.
 
 ### 3.10–3.11 (fork)
 - [x] Loopback Host checks, pinned extension ID, split caller/approver tokens, Native Messaging pairing.
@@ -29,9 +29,9 @@ Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Don
 - [ ] Hand off to an **API provider through the gateway** when every browser provider is cooling down.
 - [ ] Return to the original provider when its cooldown ends ("home" provider), with a summary of what the others did.
 - [ ] Per-provider usage-cap patterns kept next to each provider file instead of one shared list.
-- [ ] Show the handoff chain in the snapgentV3 bar, not only in the popup.
+- [ ] Show the handoff chain in the Sub-In Connect bar, not only in the popup.
 
-### Snapgent Remote 2
+### Sub-In Remote 2
 - [ ] Run-on-device test pass (real phones from 3 vendors) and an instrumented test for the accessibility actions.
 - [ ] Binary screen stream (MediaProjection + H.264 or JPEG deltas) for a smoother live view.
 - [ ] Direct connection with UDP hole punching before falling back to the relay (as RustDesk does).
@@ -48,7 +48,7 @@ Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Don
 
 ### Bridge and security
 - [ ] Rust port of `snapgent_security.py` (`rust/snapgent-security-rs`, local only): finish the gate (see `docs/HANDOFF.md`).
-- [ ] Signed release builds of `bridge.exe` and the Snapgent App installer.
+- [ ] Signed release builds of `bridge.exe` and the Sub-In Connect desktop app installer.
 - [ ] Per-tool approval memory ("always allow `android/tap` this session").
 - [ ] Audit log export (who approved what, when) from the live view.
 

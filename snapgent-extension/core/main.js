@@ -139,7 +139,7 @@
   }
 
   // GitHub releases page - where users download the Bridge + start.bat.
-  const GITHUB_URL = "https://github.com/herdodp/snapgent-connector";
+  const GITHUB_URL = "https://github.com/ihsanjr/snapgent-connector-fork";
   // AI chat sites snapgentV3 works on. Keep in sync with manifest.json
   // content_scripts and background.js PROVIDER_URLS when adding a provider.
   const AI_SITES = [
@@ -1605,7 +1605,7 @@
     }
     if (r.kind === "emergency_stopped") {
       ui.banner("warn", "Emergency stop active", "Clear emergency stop in popup or Companion to run tools.");
-      return `ERROR: ${r.error || "Emergency stop is active on the Snapgent bridge."}`;
+      return `ERROR: ${r.error || "Emergency stop is active on the Sub-In Connect bridge."}`;
     }
     if (
       r.kind === "approval_denied" ||
@@ -1624,7 +1624,7 @@
       const detail =
         r.kind === "no_approver_ui"
           ? `Open Antigravity/VS Code Companion or pair popup via Native Messaging to approve ${targetLabel}.`
-          : `${targetLabel} requires out-of-DOM approval in IDE Companion or the Snapgent popup.`;
+          : `${targetLabel} requires out-of-DOM approval in IDE Companion or the Sub-In Connect popup.`;
       ui.banner("warn", title, detail);
       return `ERROR: ${r.error || `Out-of-DOM approval was not granted for '${targetLabel}'. Do NOT repeat this call without asking the user first.`}`;
     }
@@ -4014,7 +4014,7 @@
           <button id="zs-switch" aria-label="Switch AI and options" title="Switch AI and options"><span id="zs-switch-name"></span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>
           <button id="zs-bar-hide" type="button" aria-label="Hide status card" title="Hide status card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
         </div>
-        <button id="zs-dot" type="button" hidden aria-label="Show Snapgent status" title="Show Snapgent status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
+        <button id="zs-dot" type="button" hidden aria-label="Show Sub-In Connect status" title="Show Sub-In Connect status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
         <div id="zs-menu" hidden></div>
         <div id="zs-target-menu" hidden></div>
         ${P.unstableWarning ? `<button id="zs-unstable" aria-label="Provider may be unstable" hidden>⚠ unstable</button>` : ""}
@@ -4522,7 +4522,7 @@
           : `<button class="zs-site-opt" data-u="${s.url}">${label}<span class="zs-site-go">&rarr;</span></button>`;
       }
       menuEl.innerHTML =
-        `<div class="zs-menu-head"><span class="zs-menu-logo">snapgentV3</span></div>
+        `<div class="zs-menu-head"><span class="zs-menu-logo">Sub-In Connect</span></div>
          <section class="zs-menu-sec">
            <div class="zs-sec-label zs-sec-label-row"><span>Switch AI</span><span><button id="zs-skills-settings" class="zs-gear" title="Skills" aria-label="Skills">&#9733;</button><button id="zs-mcp-settings" class="zs-gear" title="MCP settings" aria-label="MCP settings">&#9881;</button></span></div>
            <div class="zs-site-grid">${sites}</div>
@@ -4566,7 +4566,7 @@
       setupCard.id = "zs-setup";
       setupCard.hidden = true;
       setupCard.innerHTML =
-        `<div id="zs-setup-head"><span id="zs-setup-logo">snapgentV3</span><span id="zs-setup-tag">Setup</span></div>` +
+        `<div id="zs-setup-head"><span id="zs-setup-logo">Sub-In Connect</span><span id="zs-setup-tag">Setup</span></div>` +
         `<div id="zs-setup-sub">3 quick steps.</div>` +
         `<ol id="zs-setup-steps">` +
         `<li>Open <b>Settings</b></li>` +
@@ -5033,7 +5033,7 @@
       const b = document.createElement("div");
       b.className = "zs-banner limit zs-stale";
       b.innerHTML = `<div class="zs-banner-t">⚠ Reload page</div>
-        <div class="zs-banner-m">snapgentV3 was updated. Reload this page to continue.</div>
+        <div class="zs-banner-m">Sub-In Connect was updated. Reload this page to continue.</div>
         <div class="zs-banner-acts"><button class="zs-banner-reload">Reload page</button></div>`;
       b.querySelector(".zs-banner-reload").addEventListener("click", () => location.reload());
       root.appendChild(b);
@@ -5049,7 +5049,7 @@
       if (bridgeBannerEl) return; // already shown
       const b = document.createElement("div");
       b.className = "zs-banner limit";
-      b.innerHTML = `<div class="zs-banner-t">⚠ snapgentV3 disconnected</div>
+      b.innerHTML = `<div class="zs-banner-t">⚠ Sub-In Connect disconnected</div>
         <div class="zs-banner-m">Bridge stopped. Run start.bat and keep the selected target app open.</div>
         <div class="zs-banner-acts"><button class="zs-banner-x">Close</button></div>`;
       b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (bridgeBannerEl === b) bridgeBannerEl = null; });

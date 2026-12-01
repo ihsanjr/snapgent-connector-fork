@@ -1,13 +1,13 @@
-# Snapgent Remote: control an Android phone over the internet
+# Sub-In Remote: control an Android phone over the internet
 
-Snapgent Remote connects a phone and a Windows (or macOS/Linux) computer that are on different networks, in the style of RustDesk: the phone shows an **ID** and a **password**, the computer connects through a **relay**, and everything after the handshake is end-to-end encrypted. The AI in your browser (through `android_mcp.py`) or you yourself (through the live view) can then see the screen, tap, swipe, type and open apps.
+Sub-In Remote connects a phone and a Windows (or macOS/Linux) computer that are on different networks, in the style of RustDesk: the phone shows an **ID** and a **password**, the computer connects through a **relay**, and everything after the handshake is end-to-end encrypted. The AI in your browser (through `android_mcp.py`) or you yourself (through the live view) can then see the screen, tap, swipe, type and open apps.
 
-Use it only with phones you own or are allowed to manage. The phone always shows a notification while Snapgent Remote runs, and you can stop it from there.
+Use it only with phones you own or are allowed to manage. The phone always shows a notification while Sub-In Remote runs, and you can stop it from there.
 
 ```
  Android phone                       relay (yours)                      Windows PC
 ┌──────────────────┐   wss  ┌────────────────────────────┐  wss   ┌──────────────────────────┐
-│ Snapgent Remote  │ ─────▶ │ snapgent_relay.py           │ ◀───── │ android_mcp.py  (AI)     │
+│ Sub-In Remote  │ ─────▶ │ snapgent_relay.py           │ ◀───── │ android_mcp.py  (AI)     │
 │ app (APK)        │        │ pairs ID ↔ controller,      │        │ snapgent_remote.py view  │
 │ accessibility +  │ ◀───── │ forwards encrypted frames   │ ─────▶ │ (you, in a browser tab)  │
 │ foreground svc   │        │ never holds keys            │        │                          │
@@ -66,9 +66,9 @@ Install with `adb install app/build/outputs/apk/debug/app-debug.apk`, or copy th
 
 On the phone:
 
-1. Open **Snapgent Remote**. It shows **Your ID** (9 digits) and a **Password** (8 characters).
+1. Open **Sub-In Remote**. It shows **Your ID** (9 digits) and a **Password** (8 characters).
 2. Enter the relay URL (and relay key), tap **Save**.
-3. Tap **Open Accessibility settings** and turn on **Snapgent Remote control**. Android warns that the app can see the screen and act for you; that is exactly what it does.
+3. Tap **Open Accessibility settings** and turn on **Sub-In Remote control**. Android warns that the app can see the screen and act for you; that is exactly what it does.
 4. Tap **Allow running in background** and accept. Without it, Doze cuts the relay connection once the screen is off.
 5. Tap **Start**. The notification says `Online · ID 123 456 789`.
 
@@ -86,7 +86,7 @@ The computer now holds a random 256-bit pairing key in `~/.snapgent/remote-devic
 
 ## 4. Use it
 
-**From the AI.** Choose the **android** MCP target in the snapgentV3 bar and ask, for example:
+**From the AI.** Choose the **android** MCP target in the Sub-In Connect bar and ask, for example:
 
 > "Connect to my phone 123456789 and tell me what is on the screen."
 
@@ -131,7 +131,7 @@ Limits of the design:
 - Android 11+ only (system screenshot and IME-enter APIs).
 - Screens that block screenshots (banking apps, DRM video, the lock screen) return an error.
 - About 3 screenshots per second at most; the live view is for operating the phone, not for watching video.
-- The phone must stay online with the app started. Allow it to run in the background (battery optimisation off); vendor battery savers (HiOS, MIUI, ColorOS) may also need Snapgent Remote set to "no restrictions" or "auto-start".
+- The phone must stay online with the app started. Allow it to run in the background (battery optimisation off); vendor battery savers (HiOS, MIUI, ColorOS) may also need Sub-In Remote set to "no restrictions" or "auto-start".
 - Some vendor ROMs (seen on TECNO HiOS) switch the accessibility service off after an app update or overnight. The app shows "Off" under screen control and the AI gets a clear error; turn it on again in Accessibility settings.
 - Screenshots and taps need the phone unlocked: the lock screen is a secure window.
 - Controlling the Windows PC from the phone is not part of this release (see `docs/ROADMAP.md`).

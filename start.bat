@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 chcp 65001 >nul
-title Snapgent Bridge
+title Sub-In Connect Bridge
 cd /d "%~dp0"
 
 if not exist "%~dp0logs" mkdir "%~dp0logs" >nul 2>nul
@@ -43,7 +43,7 @@ if "%USE_PYTHON%"=="1" (
 if errorlevel 1 (
     echo   WARN: Native Messaging host registration failed; manual popup pairing remains available.
 ) else (
-    echo   NOTE: If upgrading an unpacked extension, reload snapgentV3 once in chrome://extensions.
+    echo   NOTE: If upgrading an unpacked extension, reload Sub-In Connect once in chrome://extensions.
 )
 if exist "%~dp0start-figcraft.ps1" (
     echo.
@@ -62,7 +62,7 @@ powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name
 
 echo.
 echo   +--------------------------------------------------+
-echo   ^| Snapgent is now running.                         ^|
+echo   ^| Sub-In Connect is now running.                   ^|
 echo   ^| Keep this window open while you use the agent.   ^|
 echo   ^| Minimise it freely - closing it stops the bridge.^|
 echo   +--------------------------------------------------+

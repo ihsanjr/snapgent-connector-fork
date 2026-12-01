@@ -307,7 +307,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 return "pressed enter"
             }
             else -> throw IllegalArgumentException(
-                "Unknown key '$name'. Over Snapgent Remote: back, home, recents, notifications, quick_settings, power, lock, screenshot, enter."
+                "Unknown key '$name'. Over Sub-In Remote: back, home, recents, notifications, quick_settings, power, lock, screenshot, enter."
             )
         }
         if (!performGlobalAction(action)) throw IllegalStateException("system refused '$name'")

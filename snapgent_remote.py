@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Snapgent Remote controller: reach a phone running the Snapgent Remote app over the internet.
+"""Sub-In Remote controller: reach a phone running the Sub-In Remote app over the internet.
 
 Commands::
 
@@ -323,7 +323,7 @@ class RemoteDevice:
 
 # ── local live view (RustDesk-style screen + touch, for humans) ────────────
 VIEW_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Snapgent Remote</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Sub-In Remote</title>
 <style>
 :root{color-scheme:dark}body{margin:0;background:#0d0f12;color:#e6e6ea;font:13px/1.4 system-ui,sans-serif;
 display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px}
@@ -472,7 +472,7 @@ def _cmd_view(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[list] = None) -> int:
-    parser = argparse.ArgumentParser(description="Snapgent Remote controller")
+    parser = argparse.ArgumentParser(description="Sub-In Remote controller")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pair", help="pair with a phone using the password it shows")
     p.add_argument("--relay", required=True, help="relay URL, e.g. wss://relay.example.com/ws")

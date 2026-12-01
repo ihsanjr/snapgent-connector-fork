@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t">
+  <title id="t">Sub-In Connect</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#16203A"/>
+      <stop offset="1" stop-color="#0B1020"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="27.25" fill="none" stroke="#2A3656" stroke-width="1.5"/>
+  <!-- out: coral arrow going down (the AI that hit its limit) -->
+  <path d="M44 30v50" stroke="#FB7185" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <path d="M28 70l16 18 16-18" stroke="#FB7185" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <!-- in: mint arrow going up (the next AI subbing in) -->
+  <path d="M84 98V48" stroke="#34D399" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <path d="M68 58l16-18 16 18" stroke="#34D399" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

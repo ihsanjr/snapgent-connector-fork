@@ -28,9 +28,9 @@ Install Android platform-tools: <https://developer.android.com/tools/releases/pl
 
    It prints the adb path and each device with its state. `device` means ready; `unauthorized` means the prompt on the phone was not accepted.
 
-## 3. Connect it to snapgentV3
+## 3. Connect it to Sub-In Connect
 
-Run `start.bat` / `MacOS_Start.command` / `Linux_Start.sh` again. The launcher prints `Android MCP configured (adb: ...)` and adds an `android` server to `config.json`. In the snapgentV3 bar choose **android** as the MCP target, click **Start**, and ask, for example:
+Run `start.bat` / `MacOS_Start.command` / `Linux_Start.sh` again. The launcher prints `Android MCP configured (adb: ...)` and adds an `android` server to `config.json`. In the Sub-In Connect bar choose **android** as the MCP target, click **Start**, and ask, for example:
 
 > "Take a screenshot of my phone and tell me which apps are open."
 >
@@ -83,7 +83,7 @@ The AI works best when it calls `get_ui_tree` before tapping instead of guessing
 
 Without root, `adb shell` already reaches a lot: settings (`settings put ...`), activity manager (`am`), package manager (`pm`), `dumpsys`, input, screen recording (`screenrecord`), file access under `/sdcard`.
 
-With a rooted phone (Magisk, KernelSU or similar) whose root manager allows the shell user, `shell` with `as_root: true` runs commands as uid 0, for example reading app data under `/data/data` or changing system properties. `get_device_info` reports `root: granted`, `not available` or `unavailable`. snapgentV3 does not root phones and does not bypass a root manager's prompt.
+With a rooted phone (Magisk, KernelSU or similar) whose root manager allows the shell user, `shell` with `as_root: true` runs commands as uid 0, for example reading app data under `/data/data` or changing system properties. `get_device_info` reports `root: granted`, `not available` or `unavailable`. Sub-In Connect does not root phones and does not bypass a root manager's prompt.
 
 Root commands can break the phone. Keep **Approval mode** on **Ask** when you use them.
 

@@ -213,7 +213,7 @@ class RemoteRoutingTests(unittest.TestCase):
 
     def test_phone_side_errors_become_tool_errors_not_crashes(self):
         def boom(method, params=None, timeout=30):
-            raise RuntimeError("Snapgent Remote's accessibility service is off on the phone.")
+            raise RuntimeError("Sub-In Remote's accessibility service is off on the phone.")
         self.link.call = boom
         for tool in ("screen_capture", "tap"):
             reply = self.server.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/call",

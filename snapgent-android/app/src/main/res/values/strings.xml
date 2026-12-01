@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Snapgent Remote</string>
+    <string name="app_name">Sub-In Remote</string>
     <string name="tagline">Let your computer or its AI agent control this phone over the internet.</string>
     <string name="your_id">Your ID</string>
     <string name="password">Password</string>
@@ -11,7 +11,7 @@
     <string name="end_session">End session</string>
     <string name="control">Screen and touch control</string>
     <string name="control_on">On: the app can read the screen and tap.</string>
-    <string name="control_off">Off: turn on \"Snapgent Remote control\" in Accessibility settings.</string>
+    <string name="control_off">Off: turn on \"Sub-In Remote control\" in Accessibility settings.</string>
     <string name="open_accessibility">Open Accessibility settings</string>
     <string name="background">Run with the screen off</string>
     <string name="background_on">Allowed: the phone stays reachable while the screen is off.</string>
@@ -25,10 +25,10 @@
     <string name="paired">Paired computers</string>
     <string name="none_paired">None yet. Pair from the computer with: python snapgent_remote.py pair</string>
     <string name="remove">Remove</string>
-    <string name="warning">Anyone with your ID and password, or a paired computer, can see and control this phone while Snapgent Remote is running. Press Stop when you are done. Only share the password with computers you own.</string>
+    <string name="warning">Anyone with your ID and password, or a paired computer, can see and control this phone while Sub-In Remote is running. Press Stop when you are done. Only share the password with computers you own.</string>
     <string name="channel_name">Remote session</string>
     <string name="notif_online">Online · ID %1$s</string>
     <string name="notif_controlled">This phone is being controlled</string>
-    <string name="accessibility_label">Snapgent Remote control</string>
-    <string name="accessibility_description">Lets a computer you paired with Snapgent Remote see this screen and tap, swipe and type, only while you have started a session in the Snapgent Remote app. A notification is shown the whole time.</string>
+    <string name="accessibility_label">Sub-In Remote control</string>
+    <string name="accessibility_description">Lets a computer you paired with Sub-In Remote see this screen and tap, swipe and type, only while you have started a session in the Sub-In Remote app. A notification is shown the whole time.</string>
 </resources>

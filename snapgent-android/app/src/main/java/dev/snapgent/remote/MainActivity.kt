@@ -41,12 +41,14 @@ class MainActivity : Activity(), RemoteService.Observer {
     private lateinit var relayKeyInput: EditText
     private lateinit var trustedBox: LinearLayout
 
-    private val bg = Color.parseColor("#0F1115")
-    private val surface = Color.parseColor("#181B21")
-    private val fg = Color.parseColor("#E8E8EC")
-    private val muted = Color.parseColor("#9A9FAA")
-    private val accent = Color.parseColor("#FACC15")
-    private val ok = Color.parseColor("#3DDC97")
+    private val bg = Color.parseColor("#0B1020")
+    private val surface = Color.parseColor("#131B30")
+    private val fg = Color.parseColor("#E8EEF9")
+    private val muted = Color.parseColor("#94A3BF")
+    private val accent = Color.parseColor("#34D399")
+    private val ok = Color.parseColor("#34D399")
+    // Coral while a computer is in control, so the state is impossible to miss.
+    private val live = Color.parseColor("#FB7185")
     private val warn = Color.parseColor("#FFB454")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,7 +77,7 @@ class MainActivity : Activity(), RemoteService.Observer {
         statusView.text = detail
         statusView.setTextColor(when (state) {
             RelayClient.State.ONLINE -> ok
-            RelayClient.State.CONTROLLED -> accent
+            RelayClient.State.CONTROLLED -> live
             RelayClient.State.ERROR -> warn
             else -> muted
         })
@@ -121,7 +123,7 @@ class MainActivity : Activity(), RemoteService.Observer {
         isAllCaps = false
         setTextColor(if (primary) Color.BLACK else fg)
         background = GradientDrawable().apply {
-            setColor(if (primary) accent else Color.parseColor("#262A33"))
+            setColor(if (primary) accent else Color.parseColor("#1E2A45"))
             cornerRadius = dp(10).toFloat()
         }
         setOnClickListener { onClick() }

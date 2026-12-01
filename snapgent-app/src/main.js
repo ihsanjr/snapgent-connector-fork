@@ -168,7 +168,7 @@ function connectBridgeWs(port) {
         buttons: ["Deny", "Approve"],
         defaultId: 0,
         cancelId: 0,
-        title: "Snapgent Security Approval",
+        title: "Sub-In Connect Security Approval",
         message: `Allow ${msg.server || "mcp"}/${msg.tool || "tool"}?`,
         detail: `${msg.reason || "High-impact action requires approval."}\n\nArguments:\n${msg.arguments_preview || "{}"}`,
       }).then((choice) => {
@@ -440,7 +440,7 @@ function layout() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1280, height: 860, title: "Snapgent",
+    width: 1280, height: 860, title: "Sub-In Connect",
     webPreferences: { preload: path.join(__dirname, "toolbar-preload.js"), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   win.loadFile(path.join(__dirname, "toolbar.html"));

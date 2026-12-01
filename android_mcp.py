@@ -6,12 +6,12 @@ Everything runs on this machine through the user's own ``adb`` binary. Nothing i
 sent to a cloud service. The phone must have USB debugging (or Wireless
 debugging on Android 11+) enabled and must have authorised this computer.
 
-Tool names follow the Snapgent security convention: read-only tools start with
+Tool names follow the Sub-In Connect security convention: read-only tools start with
 ``get_`` / ``list_`` / ``find_`` / ``read_`` or are ``screen_capture``; every other
 tool changes the phone and is gated by the bridge's out-of-DOM approval prompt
 (``android`` is listed in ``IRREVERSIBLE_SERVERS``).
 
-Over the internet, the same tools reach a phone running the Snapgent Remote app
+Over the internet, the same tools reach a phone running the Sub-In Remote app
 (``snapgent-android/``) through a relay: call ``remote_connect`` once, and every tool the
 app supports goes to that phone, end-to-end encrypted (see ``remote_protocol.py``).
 Tools that need adb itself (shell, install, files, logcat) stay USB / LAN only.
@@ -680,7 +680,7 @@ TOOLS: List[Dict[str, Any]] = [
      "inputSchema": {"type": "object", "properties": {"host_port": STR, "code": STR}, "required": ["host_port", "code"]}},
     _tool("enable_tcpip", "Switch a USB-connected phone to adb over Wi-Fi on a port (default 5555).", {"port": INT}),
     {"name": "remote_connect",
-     "description": ("Connect over the internet to a phone running the Snapgent Remote app. Use device_id alone for a "
+     "description": ("Connect over the internet to a phone running the Sub-In Remote app. Use device_id alone for a "
                      "phone paired with `python snapgent_remote.py pair` (preferred: the password never enters the "
                      "chat). While connected, screen/UI/input/app tools act on that phone."),
      "inputSchema": {"type": "object", "properties": {
@@ -693,7 +693,7 @@ TOOLS: List[Dict[str, Any]] = [
      "inputSchema": {"type": "object", "properties": {}}},
 ]
 
-# Tool -> (app method, argument builder) for phones reached through Snapgent Remote.
+# Tool -> (app method, argument builder) for phones reached through Sub-In Remote.
 REMOTE_ROUTES: Dict[str, Tuple[str, Callable[[Dict[str, Any]], Dict[str, Any]]]] = {
     "get_device_info": ("info", lambda a: {}),
     "get_ui_tree": ("ui_tree", lambda a: {"only_interactive": bool(a.get("only_interactive", True)),
@@ -724,14 +724,14 @@ class AndroidMCPServer:
         self.link_factory = link_factory
         self.remote: Any = None
 
-    # ── Snapgent Remote (internet) ─────────────────────────────────────────
+    # ── Sub-In Remote (internet) ─────────────────────────────────────────
     def _new_link(self) -> Any:
         if self.link_factory is not None:
             return self.link_factory()
         try:
             import snapgent_remote
         except ImportError as error:
-            raise AdbError(f"Snapgent Remote needs the 'cryptography' and 'websockets' packages: {error}") from error
+            raise AdbError(f"Sub-In Remote needs the 'cryptography' and 'websockets' packages: {error}") from error
         return snapgent_remote.RemoteLink()
 
     def _remote_active(self) -> bool:
@@ -783,11 +783,11 @@ class AndroidMCPServer:
                     "tap/swipe coordinates are SCREEN pixels; prefer get_ui_tree centres.")},
             ]}
         if name in ADB_ONLY:
-            raise AdbError(f"{name} needs adb (USB or LAN). It is not available over Snapgent Remote; "
+            raise AdbError(f"{name} needs adb (USB or LAN). It is not available over Sub-In Remote; "
                            "call remote_disconnect to use a USB/Wi-Fi adb phone instead.")
         route = REMOTE_ROUTES.get(name)
         if route is None:
-            raise AdbError(f"{name} is not supported over Snapgent Remote.")
+            raise AdbError(f"{name} is not supported over Sub-In Remote.")
         method, build = route
         try:
             params = build(a)

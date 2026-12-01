@@ -1,6 +1,6 @@
 # Context Relay: automatic handoff to another AI
 
-Context Relay moves a running snapgentV3 task to another AI chat when the current one cannot continue. The new chat gets the original request, a compact transcript and the same MCP target, and picks up where the last AI stopped.
+Context Relay moves a running Sub-In Connect task to another AI chat when the current one cannot continue. The new chat gets the original request, a compact transcript and the same MCP target, and picks up where the last AI stopped.
 
 ## When it triggers
 
@@ -28,7 +28,7 @@ A banner names the problem and counts down 6 seconds with **Move now** and **Sta
 
 ## What the next AI receives
 
-`ZSHandoff.buildPacket()` builds one prompt, sent as the first task after the normal snapgentV3 system prompt:
+`ZSHandoff.buildPacket()` builds one prompt, sent as the first task after the normal system prompt (the in-chat protocol keeps its `snapgentV3` name):
 
 ```
 [SNAPGENT HANDOFF #1] ChatGPT reached its usage limit, so you are taking over the SAME task

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" role="img" aria-labelledby="t d">
+  <title id="t">Sub-In Connect</title>
+  <desc id="d">When one AI taps out, the next one subs in. Your browser AI gets real hands on your PC and phone.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#121A30"/>
+      <stop offset="1" stop-color="#070B16"/>
+    </linearGradient>
+    <radialGradient id="glowIn" cx="0.82" cy="0.2" r="0.5">
+      <stop offset="0" stop-color="#34D399" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#34D399" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowOut" cx="0.1" cy="0.95" r="0.45">
+      <stop offset="0" stop-color="#FB7185" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FB7185" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#1C2742" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="400" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#grid)" opacity="0.55"/>
+  <rect width="1280" height="400" rx="24" fill="url(#glowIn)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#glowOut)"/>
+
+  <g transform="translate(96 104) scale(1.5)">
+    <rect x="4" y="4" width="120" height="120" rx="28" fill="#0B1020" stroke="#2A3656" stroke-width="1.5"/>
+    <path d="M44 30v50" stroke="#FB7185" stroke-width="12" stroke-linecap="round" fill="none"/>
+    <path d="M28 70l16 18 16-18" stroke="#FB7185" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <path d="M84 98V48" stroke="#34D399" stroke-width="12" stroke-linecap="round" fill="none"/>
+    <path d="M68 58l16-18 16 18" stroke="#34D399" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </g>
+
+  <g font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif">
+    <text x="340" y="190" font-size="88" font-weight="800" fill="#E8EEF9" letter-spacing="-2">Sub-In <tspan fill="#34D399">Connect</tspan></text>
+    <text x="344" y="246" font-size="30" font-weight="500" fill="#A9B6CF">When one AI taps out, the next one subs in.</text>
+    <g font-size="20" font-weight="600">
+      <rect x="344" y="282" width="168" height="40" rx="20" fill="#13203A" stroke="#2A3656"/>
+      <text x="428" y="308" text-anchor="middle" fill="#34D399">14 AI chat sites</text>
+      <rect x="524" y="282" width="176" height="40" rx="20" fill="#13203A" stroke="#2A3656"/>
+      <text x="612" y="308" text-anchor="middle" fill="#E8EEF9">MCP on your PC</text>
+      <rect x="712" y="282" width="196" height="40" rx="20" fill="#13203A" stroke="#2A3656"/>
+      <text x="810" y="308" text-anchor="middle" fill="#E8EEF9">Android, anywhere</text>
+      <rect x="920" y="282" width="176" height="40" rx="20" fill="#13203A" stroke="#2A3656"/>
+      <text x="1008" y="308" text-anchor="middle" fill="#FB7185">No API key</text>
+    </g>
+  </g>
+</svg>

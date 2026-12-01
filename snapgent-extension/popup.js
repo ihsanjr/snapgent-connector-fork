@@ -285,7 +285,7 @@ function render(s) {
       delete authMsg.dataset.userAction;
     } else if (s.authErrorCode && !authMsg.dataset.userAction) {
       if (s.authErrorCode === "forbidden_origin") {
-        authMsg.textContent = "Extension ID mismatch. Reload snapgentV3 in chrome://extensions to apply the pinned key.";
+        authMsg.textContent = "Extension ID mismatch. Reload Sub-In Connect in chrome://extensions to apply the pinned key.";
       } else if (s.authErrorCode === "query_token_deprecated") {
         authMsg.textContent = "Reload extension to use subprotocol auth.";
       } else if (s.authHalted) {

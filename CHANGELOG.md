@@ -4,10 +4,19 @@ All notable changes to snapgentV3 Free are documented here.
 
 ## [3.12.0] - 2026-11-30
 
-Fork release. Merges upstream V3.9.12 to V3.9.15 and adds Context Relay, Android control and Snapgent Remote.
+First release under the name **Sub-In Connect** (fork of herdodp/snapgent-connector). Merges upstream V3.9.12 to V3.9.15 and adds Context Relay, Android control and Sub-In Remote.
+
+### Changed
+- **New name and look: Sub-In Connect.** The fork now has its own name, logo (substitution-board
+  arrows) and mint-on-ink palette in the extension popup, the chat bar, the desktop app toolbar
+  and the Android app (now **Sub-In Remote**); the VS Code companion and launchers use the new
+  name. Internal identifiers are kept so
+  existing installs keep working: the pinned extension ID, ports, `~/.snapgent`, the `snapgent.v1`
+  subprotocol, the `snapgent-remote/v1` handshake label, the in-chat `snapgentV3` command protocol,
+  the Android `applicationId` and the VS Code command IDs. See `NOTICE` for attribution.
 
 ### Added
-- **Snapgent Remote: phone control over the internet (RustDesk style).** New Android app
+- **Sub-In Remote: phone control over the internet (RustDesk style).** New Android app
   (`snapgent-android/`, Kotlin, Android 11+) shows a 9-digit ID and a password, reads the screen
   and acts through an accessibility service (no root, no adb), and stays visible with a
   notification. `snapgent_relay.py` pairs phone and controller by ID and forwards frames;
@@ -55,7 +64,7 @@ Fork release. Merges upstream V3.9.12 to V3.9.15 and adds Context Relay, Android
 - The remote-command DOM observer is created only while the feature is turned on.
 - ChatGPT masking uses strict assistant-turn detection; the whole-turn fallback is only used
   for reading replies.
-- CI installs `aiohttp` and syntax-checks `core/handoff.js`, and builds and tests the Snapgent Remote APK.
+- CI installs `aiohttp` and syntax-checks `core/handoff.js`, and builds and tests the Sub-In Remote APK.
 - Extension, bridge and app version **3.12.0**.
 
 ### Removed

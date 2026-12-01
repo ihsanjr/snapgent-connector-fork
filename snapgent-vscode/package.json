@@ -1,7 +1,7 @@
 {
   "name": "snapgent-companion",
-  "displayName": "SnapgentV3 Companion",
-  "description": "Companion extension for SnapgentV3 in VS Code and Antigravity IDE: Bridge status bar, live Sidebar Webview Preview, active workspace sync, Send to Snapgent, and Quick Skills manager.",
+  "displayName": "Sub-In Connect Companion",
+  "description": "Companion extension for Sub-In Connect in VS Code and Antigravity IDE: Bridge status bar, live Sidebar Webview Preview, active workspace sync, Send to Snapgent, and Quick Skills manager.",
   "version": "0.5.0",
   "publisher": "snapgent",
   "engines": {
@@ -19,7 +19,7 @@
       "activitybar": [
         {
           "id": "snapgent-sidebar",
-          "title": "SnapgentV3",
+          "title": "Sub-In Connect",
           "icon": "media/snapgent-icon.svg"
         }
       ]
@@ -36,51 +36,51 @@
     "commands": [
       {
         "command": "snapgent.openMenu",
-        "title": "Snapgent: Open Bridge Menu"
+        "title": "Sub-In: Open Bridge Menu"
       },
       {
         "command": "snapgent.sendSelection",
-        "title": "Snapgent: Send Selection to Snapgent"
+        "title": "Sub-In: Send Selection to Sub-In Connect"
       },
       {
         "command": "snapgent.manageSkills",
-        "title": "Snapgent: Manage Skills"
+        "title": "Sub-In: Manage Skills"
       },
       {
         "command": "snapgent.syncWorkspace",
-        "title": "Snapgent: Sync Active Workspace Now"
+        "title": "Sub-In: Sync Active Workspace Now"
       },
       {
         "command": "snapgent.restartMcp",
-        "title": "Snapgent: Restart MCP Servers"
+        "title": "Sub-In: Restart MCP Servers"
       },
       {
         "command": "snapgent.copyDiagnostics",
-        "title": "Snapgent: Copy Problems Diagnostics"
+        "title": "Sub-In: Copy Problems Diagnostics"
       },
       {
         "command": "snapgent.runInTerminal",
-        "title": "Snapgent: Run Command in Integrated Terminal"
+        "title": "Sub-In: Run Command in Integrated Terminal"
       },
       {
         "command": "snapgent.previewChanges",
-        "title": "Snapgent: Preview Git Changes (Diff / Revert)"
+        "title": "Sub-In: Preview Git Changes (Diff / Revert)"
       },
       {
         "command": "snapgent.copyContextBundle",
-        "title": "Snapgent: Copy Workspace Context Bundle"
+        "title": "Sub-In: Copy Workspace Context Bundle"
       },
       {
         "command": "snapgent.cancelSubagents",
-        "title": "Snapgent: Emergency Stop Subagents & Tools"
+        "title": "Sub-In: Emergency Stop Subagents & Tools"
       },
       {
         "command": "snapgent.clearEmergencyStop",
-        "title": "Snapgent: Clear Emergency Stop"
+        "title": "Sub-In: Clear Emergency Stop"
       },
       {
         "command": "snapgent.copyAuthToken",
-        "title": "Snapgent: Copy Bridge Pairing Token"
+        "title": "Sub-In: Copy Bridge Pairing Token"
       }
     ],
     "menus": {
@@ -93,12 +93,12 @@
       ]
     },
     "configuration": {
-      "title": "SnapgentV3 Companion",
+      "title": "Sub-In Connect Companion",
       "properties": {
         "snapgent.bridgePort": {
           "type": "number",
           "default": 17613,
-          "description": "Local WebSocket port used by SnapgentV3 bridge.py."
+          "description": "Local WebSocket port used by the Sub-In Connect bridge (bridge.py)."
         }
       }
     }

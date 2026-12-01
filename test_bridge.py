@@ -796,7 +796,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             messages=[{"role": "user", "content": "ping"}],
         )
         self.assertFalse(res["ok"])
-        self.assertIn("No Snapgent browser extension", res["error"])
+        self.assertIn("No Sub-In Connect browser extension", res["error"])
 
     @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
     async def test_execute_browser_chat_roundtrip_over_websocket(self):

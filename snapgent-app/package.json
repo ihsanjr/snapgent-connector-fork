@@ -1,7 +1,7 @@
 {
   "name": "snapgent-app",
   "version": "0.2.0",
-  "description": "Standalone snapgent app: built-in AI browser, agent UI bar and canonical bridge",
+  "description": "Standalone Sub-In Connect app: built-in AI browser, agent UI bar and canonical bridge",
   "main": "src/main.js",
   "license": "GPL-3.0-or-later",
   "private": true,
@@ -18,7 +18,7 @@
   },
   "build": {
     "appId": "com.snapgent.app",
-    "productName": "Snapgent",
+    "productName": "Sub-In Connect",
     "files": ["src/**/*", "extension/**/*", "package.json"],
     "extraResources": [
       { "from": "bin", "to": "bin", "filter": ["bridge.exe", "vscode_mcp.exe"] }

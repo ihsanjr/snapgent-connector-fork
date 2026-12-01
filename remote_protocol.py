@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Snapgent Remote protocol v1: end-to-end encrypted control of a phone over a relay.
+"""Sub-In Remote protocol v1: end-to-end encrypted control of a phone over a relay.
 
 Three parties, RustDesk style:
 
