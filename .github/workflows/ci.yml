@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test dependencies
-        run: pip install pytest websockets aiohttp
+        run: pip install pytest websockets aiohttp cryptography
       - name: Run Python test suite
         run: pytest -v
 
