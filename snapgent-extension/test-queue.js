@@ -208,6 +208,21 @@ ok("the list scrolls after a few items",
   /#zs-queue \.zs-q-list \{[^}]*max-height:[^}]*overflow-y: auto/.test(css));
 ok("collapsed panel shows its header only",
   /#zs-queue\.zs-q-collapsed \.zs-q-list,\s*#zs-queue\.zs-q-collapsed \.zs-q-row,\s*#zs-queue\.zs-q-collapsed \.zs-q-hint \{\s*display: none/.test(css));
+{
+  const at = src.indexOf("const queueApi = (() => {");
+  const api = at >= 0 ? src.slice(at, src.indexOf("\n    })();", at)) : "";
+  // Final review: with the panel always visible, a message queued while the
+  // session is idle sat there forever (flush only ran when a loop ended).
+  ok("Queue while the agent is idle sends at once",
+    /function submit\(now\)[\s\S]{0,700}else if \(A\.started && !A\.running && !A\.starting\) queueMaybeFlush\(\)/.test(api));
+  // Final review: Chrome fires blur when a focused node is removed, so a list
+  // rebuild during an edit re-entered renderList (duplicate rows) and saved
+  // a half-typed edit. The rebuild must not count as leaving the edit.
+  ok("a list rebuild does not save or end an edit",
+    /let rendering = false;/.test(api) &&
+    /rendering = true;[\s\S]{0,40}try \{/.test(api) && /finally \{ rendering = false; \}/.test(api) &&
+    /addEventListener\("blur", \(\) => \{ if \(!rendering && editingId === it\.id\)/.test(api));
+}
 ok("collapsed panel hides Clear, so nothing unseen gets wiped",
   /#zs-queue\.zs-q-collapsed \.zs-q-clear \{ display: none; \}/.test(css));
 ok("Send now uses the mint accent with dark text", /#zs-queue \.zs-q-send \{[^}]*background: #34d399;[^}]*color: #04120c;/.test(css));

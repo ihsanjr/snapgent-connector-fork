@@ -5864,6 +5864,9 @@
       const put = (parent, ...kids) => { for (const k of kids) parent.appendChild(k); };
 
       let collapsed = false, editingId = null, editDraft = "", hintTimer = null, flash = "";
+      // Chrome fires blur when a focused node is removed: a rebuild must not
+      // count as the user leaving an edit (it would save it and re-enter).
+      let rendering = false;
       let toggleBtn, countEl, qStateEl, clearBtn, resumeBtn, listEl, inputEl, addBtn, sendBtn, hintEl;
 
       function buildPanel() {
@@ -5946,7 +5949,10 @@
         if (!it) { hint(`The queue is full (${q.max}).`); return; }
         inputEl.value = "";
         autoGrow();
+        // Idle session: nothing will end a loop to flush it, so go now (the
+        // flush still honours a pause after Stop or an error).
         if (now) sendNow(it.id);
+        else if (A.started && !A.running && !A.starting) queueMaybeFlush().catch(() => { });
       }
 
       function saveEdit(id, text) {
@@ -5956,52 +5962,55 @@
 
       // Rebuilt on every queue change. An item being edited keeps its draft.
       function renderList() {
-        if (!listEl) return;
-        listEl.textContent = "";
-        q.list().forEach((it, i) => {
-          const row = el("div", "zs-q-item" + (it.urgent ? " zs-q-is-urgent" : ""), { role: "listitem" });
-          const num = el("span", "zs-q-num");
-          num.textContent = String(i + 1);
-          row.appendChild(num);
-          if (editingId === it.id) {
-            const box = el("textarea", "zs-q-editbox", { rows: "2", "aria-label": "Edit queued message" });
-            box.value = editDraft;
-            box.addEventListener("input", () => { editDraft = box.value; });
-            box.addEventListener("keydown", (e) => {
-              e.stopPropagation();
-              if (e.isComposing) return;
-              if (e.key === "Escape") { e.preventDefault(); editingId = null; renderList(); }
-              else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(it.id, box.value); }
-            });
-            box.addEventListener("keyup", stopKey);
-            box.addEventListener("keypress", stopKey);
-            box.addEventListener("blur", () => { if (editingId === it.id) saveEdit(it.id, box.value); });
-            row.appendChild(box);
-            setTimeout(() => { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }, 0);
-          } else {
-            const text = el("span", "zs-q-text", { title: "Click to edit" });
-            text.textContent = it.text;
-            text.addEventListener("click", () => startEdit(it));
-            row.appendChild(text);
-            if (it.urgent) {
-              const tag = el("span", "zs-q-urgent");
-              tag.textContent = "sending with the next step…";
-              row.appendChild(tag);
+        if (!listEl || rendering) return;
+        rendering = true;
+        try {
+          listEl.textContent = "";
+          q.list().forEach((it, i) => {
+            const row = el("div", "zs-q-item" + (it.urgent ? " zs-q-is-urgent" : ""), { role: "listitem" });
+            const num = el("span", "zs-q-num");
+            num.textContent = String(i + 1);
+            row.appendChild(num);
+            if (editingId === it.id) {
+              const box = el("textarea", "zs-q-editbox", { rows: "2", "aria-label": "Edit queued message" });
+              box.value = editDraft;
+              box.addEventListener("input", () => { editDraft = box.value; });
+              box.addEventListener("keydown", (e) => {
+                e.stopPropagation();
+                if (e.isComposing) return;
+                if (e.key === "Escape") { e.preventDefault(); editingId = null; renderList(); }
+                else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(it.id, box.value); }
+              });
+              box.addEventListener("keyup", stopKey);
+              box.addEventListener("keypress", stopKey);
+              box.addEventListener("blur", () => { if (!rendering && editingId === it.id) saveEdit(it.id, box.value); });
+              row.appendChild(box);
+              setTimeout(() => { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }, 0);
+            } else {
+              const text = el("span", "zs-q-text", { title: "Click to edit" });
+              text.textContent = it.text;
+              text.addEventListener("click", () => startEdit(it));
+              row.appendChild(text);
+              if (it.urgent) {
+                const tag = el("span", "zs-q-urgent");
+                tag.textContent = "sending with the next step…";
+                row.appendChild(tag);
+              }
             }
-          }
-          const up = iconBtn("zs-q-up", "Move up", ICON.up);
-          up.disabled = i === 0;
-          up.addEventListener("click", () => q.moveUp(it.id));
-          const ed = iconBtn("zs-q-edit", "Edit", ICON.edit);
-          ed.addEventListener("click", () => startEdit(it));
-          const now = iconBtn("zs-q-now", "Send now", ICON.send);
-          now.disabled = !A.started || it.urgent;
-          now.addEventListener("click", () => sendNow(it.id));
-          const del = iconBtn("zs-q-del", "Remove", ICON.del);
-          del.addEventListener("click", () => { if (editingId === it.id) editingId = null; q.remove(it.id); });
-          put(row, up, ed, now, del);
-          listEl.appendChild(row);
-        });
+            const up = iconBtn("zs-q-up", "Move up", ICON.up);
+            up.disabled = i === 0;
+            up.addEventListener("click", () => q.moveUp(it.id));
+            const ed = iconBtn("zs-q-edit", "Edit", ICON.edit);
+            ed.addEventListener("click", () => startEdit(it));
+            const now = iconBtn("zs-q-now", "Send now", ICON.send);
+            now.disabled = !A.started || it.urgent;
+            now.addEventListener("click", () => sendNow(it.id));
+            const del = iconBtn("zs-q-del", "Remove", ICON.del);
+            del.addEventListener("click", () => { if (editingId === it.id) editingId = null; q.remove(it.id); });
+            put(row, up, ed, now, del);
+            listEl.appendChild(row);
+          });
+        } finally { rendering = false; }
         renderState();
       }
 
