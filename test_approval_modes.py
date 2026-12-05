@@ -80,5 +80,30 @@ class ApprovalModeTests(unittest.TestCase):
         self.assertFalse(sec.mode_auto_approves("nonsense", "run_command", d))
 
 
+class ConnectedFrameCarriesModeTests(unittest.TestCase):
+    """The bridge keeps its mode across extension reloads (report 2026-12-02).
+
+    The "connected" frame is the only thing a freshly started service worker
+    hears, so it must carry the live mode. Without it the popup shows Ask while
+    Turbo is still approving everything.
+    """
+
+    def test_connected_frame_reports_the_live_mode(self):
+        import tempfile
+        from pathlib import Path
+
+        import bridge
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = bridge.Bridge(
+                auth_token="caller-test-token",
+                token_path=Path(tmp) / "auth-token",
+                approver_token="approver-test-token",
+            )
+            self.assertEqual(manager._connected_message()["approval_mode"], "ask")
+            manager.approval_mode = "turbo"
+            self.assertEqual(manager._connected_message()["approval_mode"], "turbo")
+
+
 if __name__ == "__main__":
     unittest.main()

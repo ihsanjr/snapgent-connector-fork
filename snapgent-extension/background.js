@@ -1090,6 +1090,10 @@ function handleBridgeMessage(msg) {
     bridgeVersion = typeof msg.bridge_version === "string" ? msg.bridge_version : null;
     mcpAlive = !!msg.mcp_alive;
     emergencyStopped = !!msg.emergency_stopped;
+    // The bridge keeps its approval mode across an extension reload; without
+    // this a fresh worker shows Ask while Turbo is still live. Older bridges
+    // omit the field, so the last known mode stays.
+    if (typeof msg.approval_mode === "string" && msg.approval_mode) approvalMode = msg.approval_mode;
     if (typeof msg.can_approve === "boolean") canApprove = msg.can_approve;
     if (Array.isArray(msg.pending_approvals)) {
       pendingApprovals.clear();

@@ -192,6 +192,38 @@ function sendBg(payload, cb) {
   } catch (_) {}
 }
 
+// Chrome keeps running the service worker from the build the extension was
+// last reloaded with, while this popup is read fresh from disk. A background
+// older than approval modes (2026-11-28) never reports approvalMode and answers
+// set_approval_mode with "unknown message", so Turbo showed up here but snapped
+// back to Ask without a word (report 2026-12-02).
+const STALE_BG_HINT = "This Chrome profile still runs an old Sub-In Connect background. Open chrome://extensions and click Reload on Sub-In Connect.";
+const APPROVAL_MODES = ["ask", "auto_edit", "turbo"];
+// Why the last mode change failed; shown until the next attempt.
+let approvalModeErr = "";
+
+// What the approval-mode control shows for a status snapshot.
+function approvalModeView(s, err) {
+  const mode = APPROVAL_MODES.includes(s.approvalMode) ? s.approvalMode : "ask";
+  if (typeof s.approvalMode !== "string") {
+    return { mode, disabled: true, hint: STALE_BG_HINT, alert: true };
+  }
+  const disabled = !s.connected || !s.canApprove;
+  if (err) return { mode, disabled, hint: err, alert: true };
+  const hint = !s.canApprove
+    ? "Approver access required to change the mode."
+    : mode === "turbo" ? "TURBO ON: everything is approved automatically, sensitive paths included."
+    : mode === "auto_edit" ? "Auto-accept edits: file edits skip approval; commands and sensitive paths still ask."
+    : "Ask: every gated action needs your approval.";
+  return { mode, disabled, hint, alert: mode === "turbo" };
+}
+
+// The reason shown when set_approval_mode does not succeed.
+function approvalModeError(r) {
+  if (!r || r.error === "unknown message") return STALE_BG_HINT;
+  return `Mode not changed: ${r.error || "the bridge refused the change."}`;
+}
+
 function refreshMetrics(connected, gatewayUrl) {
   if (!connected || !gatewayUrl) {
     renderGatewayMetrics(null);
@@ -303,17 +335,13 @@ function render(s) {
   const modeSel = document.getElementById("approvalMode");
   const modeHint = document.getElementById("approvalModeHint");
   if (modeSel) {
-    const mode = ["ask", "auto_edit", "turbo"].includes(s.approvalMode) ? s.approvalMode : "ask";
-    if (document.activeElement !== modeSel) modeSel.value = mode;
-    modeSel.disabled = !s.connected || !s.canApprove;
-    modeSel.dataset.mode = mode;
+    const view = approvalModeView(s, approvalModeErr);
+    if (document.activeElement !== modeSel) modeSel.value = view.mode;
+    modeSel.disabled = view.disabled;
+    modeSel.dataset.mode = view.mode;
     if (modeHint) {
-      modeHint.textContent = !s.canApprove
-        ? "Approver access required to change the mode."
-        : mode === "turbo" ? "TURBO ON: everything is approved automatically, sensitive paths included."
-        : mode === "auto_edit" ? "Auto-accept edits: file edits skip approval; commands and sensitive paths still ask."
-        : "Ask: every gated action needs your approval.";
-      modeHint.style.color = mode === "turbo" ? "#d33" : "";
+      modeHint.textContent = view.hint;
+      modeHint.style.color = view.alert ? "#d33" : "";
     }
   }
   const ver = document.getElementById("ver");
@@ -490,10 +518,21 @@ if (approvalModeSel) {
       approvalModeSel.value = prev;
       return;
     }
-    sendBg({ type: "set_approval_mode", mode: next }, (r) => {
-      if (!r || !r.ok) approvalModeSel.value = prev;
+    approvalModeErr = "";
+    const done = (r) => {
+      if (!r || !r.ok) {
+        approvalModeSel.value = prev;
+        approvalModeErr = approvalModeError(r);
+      }
       setTimeout(refresh, 250);
-    });
+    };
+    try {
+      chrome.runtime.sendMessage({ type: "set_approval_mode", mode: next }, (r) => {
+        done(chrome.runtime.lastError ? undefined : r);
+      });
+    } catch (_) {
+      done(undefined);
+    }
   });
 }
 

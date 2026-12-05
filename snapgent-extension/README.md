@@ -59,5 +59,6 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-config-session.js` | system prompt and session detection |
 | `test-chatgpt.js`, `test-gemini.js`, `test-gemini-reminder.js`, `test-meta.js`, `test-aimode.js` | provider reply reading against stub DOMs |
 | `test-chip.js`, `test-hud.js` | chip and bar styling contracts in `overlay.css` / `core/main.js` |
+| `test-popup.js` | popup approval-mode control: stale-background hint, refused changes |
 
 Each suite prints one line per case and exits non-zero on failure.

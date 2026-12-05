@@ -1161,6 +1161,9 @@ class Bridge:
             "routing": self.gateway.routing,
             "gateway_url": f"http://{HOST}:{HTTP_PORT}/v1",
             "emergency_stopped": self.emergency_stopped,
+            # The mode outlives an extension reload; a fresh service worker
+            # learns it only from this frame.
+            "approval_mode": self.approval_mode,
             "auth_required": bool(self.security.get("requireAuth", True)),
             "pinned_extension_id": PINNED_EXTENSION_ID,
         }

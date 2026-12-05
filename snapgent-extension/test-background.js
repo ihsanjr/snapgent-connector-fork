@@ -1584,6 +1584,22 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
     ok("stream: no id is attached (bridge must stay silent)", frame.id === undefined);
     ok("stream: no pending request is registered", pending.size === before);
   }
+
+  // ── approval mode survives an extension reload (report 2026-12-02) ───
+  // The bridge keeps its mode when the extension reloads. A fresh service
+  // worker only hears the "connected" frame, so it must take the mode from
+  // there; otherwise the popup shows Ask while Turbo is still live.
+  {
+    handleBridgeMessage({ type: "connected", approval_mode: "turbo" });
+    ok("approval mode: the connected frame sets the live mode",
+      statusObj(false).approvalMode === "turbo");
+    handleBridgeMessage({ type: "connected" });
+    ok("approval mode: an older bridge without the field keeps the last known mode",
+      statusObj(false).approvalMode === "turbo");
+    handleBridgeMessage({ type: "connected", approval_mode: "ask" });
+    ok("approval mode: a reset back to ask is taken too",
+      statusObj(false).approvalMode === "ask");
+  }
 })().catch((e) => {
   console.error(e);
   process.exitCode = 1;
