@@ -1888,6 +1888,20 @@ class Bridge:
                 if not res.get("ok"):
                     log(f"[insomnia] auto-end skipped/failed: {res.get('error')}")
 
+    def extension_clients(self) -> List[Tuple[Any, Dict[str, Any]]]:
+        """The connected browser extensions, with what is known about each.
+
+        Editor companions and MCP clients use the same port, so any client is not enough.
+        """
+        found = []
+        for ws in self.clients:
+            meta = self._client_meta.get(ws, {})
+            if meta.get("client_type") == "extension" or str(meta.get("origin", "")).startswith(
+                ("chrome-extension://", "edge-extension://", "moz-extension://")
+            ):
+                found.append((ws, meta))
+        return found
+
     async def execute_browser_chat(
         self,
         provider: str,
@@ -1899,14 +1913,7 @@ class Bridge:
         reuse_worker: bool = True,
     ) -> Dict[str, Any]:
         async with self._client_lock:
-            ext_candidates = [
-                (ws, self._client_meta.get(ws, {}))
-                for ws in self.clients
-                if self._client_meta.get(ws, {}).get("client_type") == "extension"
-                or str(self._client_meta.get(ws, {}).get("origin", "")).startswith(
-                    ("chrome-extension://", "edge-extension://", "moz-extension://")
-                )
-            ]
+            ext_candidates = self.extension_clients()
             if ext_candidates:
                 def _ext_sort_key(pair: Tuple[Any, Dict[str, Any]]) -> Tuple[Any, ...]:
                     m = pair[1]
@@ -1921,12 +1928,14 @@ class Bridge:
                 ext_candidates.sort(key=_ext_sort_key)
                 client = ext_candidates[0][0]
             else:
-                non_ide = [
+                # A client that has not said what it is can be an extension. Editors and the app
+                # have no web AI tabs: the chat would wait there for its whole time limit.
+                unnamed = [
                     ws
                     for ws in self.clients
-                    if self._client_meta.get(ws, {}).get("client_type") not in ("vscode", "antigravity")
+                    if self._client_meta.get(ws, {}).get("client_type") not in ("vscode", "antigravity", "snapgent-app")
                 ]
-                client = non_ide[0] if non_ide else next(iter(self.clients), None)
+                client = unnamed[0] if unnamed else None
         if client is None:
             log(f"[browser_chat] !! rejected provider={provider}: no browser extension connected")
             return {"ok": False, "error": "No Sub-In Connect browser extension is connected to the bridge."}
@@ -2624,6 +2633,20 @@ async def _start_stream_server(hub: "EventHub") -> Any:
     return runner
 
 
+def _websocket_serve() -> Any:
+    """The server that ``Bridge.process_request`` and ``select_subprotocol`` are written for.
+
+    websockets 13 already has it, but ``websockets.serve`` is still the old server there. That one
+    never picks a subprotocol, and a browser then drops the connection. Other programs can hold
+    websockets at 13 (frida-tools does), so the version cannot be relied on.
+    """
+    try:
+        from websockets.asyncio.server import serve
+    except ImportError:
+        return websockets.serve
+    return serve
+
+
 async def _serve_bridge(bridge_instance: "Bridge", port: int = PORT) -> Any:
     """Start the extension WebSocket server with the full trust gate attached.
 
@@ -2638,17 +2661,18 @@ async def _serve_bridge(bridge_instance: "Bridge", port: int = PORT) -> Any:
         "ping_interval": 20,
         "ping_timeout": 90,
     }
+    serve = _websocket_serve()
     try:
-        if "select_subprotocol" in inspect.signature(websockets.serve).parameters:
+        if "select_subprotocol" in inspect.signature(serve).parameters:
             options["select_subprotocol"] = bridge_instance.select_subprotocol
         else:
             options["subprotocols"] = [WS_SUBPROTOCOL]
     except (TypeError, ValueError):
         options["select_subprotocol"] = bridge_instance.select_subprotocol
     try:
-        return await websockets.serve(bridge_instance.handle_client, HOSTS, port, **options)
+        return await serve(bridge_instance.handle_client, HOSTS, port, **options)
     except OSError:
-        return await websockets.serve(bridge_instance.handle_client, HOST, port, **options)
+        return await serve(bridge_instance.handle_client, HOST, port, **options)
 
 
 async def run() -> None:

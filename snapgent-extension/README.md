@@ -31,8 +31,8 @@ core/antislop-data.js  bundled writing-style skills offered to the VS Code works
 core/main.js           agent loop, bar UI, session state, chips, message queue
 
 providers/<site>.js    aimode, arena, chatgpt (+ chatgpt-cm MAIN-world CodeMirror tap), claude,
-                       deepseek, gemini, glm, grok, kimi, meta, mistral, ptero,
-                       qwen (+ qwen-net MAIN-world SSE tap), qwen-coder
+                       deepseek, gemini (+ gemini-idle MAIN-world idle callbacks), glm, grok,
+                       kimi, meta, mistral, ptero, qwen (+ qwen-net MAIN-world SSE tap), qwen-coder
 ```
 
 **Adding a site:** write `providers/<site>.js` with the same interface, add its URL pattern to `manifest.json` (`content_scripts` and `host_permissions`) and to `PROVIDER_URLS` in `background.js`, and add it to `SUBAGENT_PROVIDER_URLS` and the handoff order if it should take part in subagents and Context Relay. `core/` needs no change.
@@ -58,6 +58,7 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-queue.js` | message queue state (`core/queue.js`), its loop wiring and panel |
 | `test-config-session.js` | system prompt and session detection |
 | `test-chatgpt.js`, `test-gemini.js`, `test-gemini-reminder.js`, `test-meta.js`, `test-aimode.js` | provider reply reading against stub DOMs |
+| `test-gemini-idle.js` | idle callbacks of a hidden Gemini page |
 | `test-chip.js`, `test-hud.js` | chip and bar styling contracts in `overlay.css` / `core/main.js` |
 | `test-popup.js` | popup approval-mode control: stale-background hint, refused changes |
 

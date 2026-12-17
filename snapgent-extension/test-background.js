@@ -869,6 +869,29 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
           && wsResults.some((r) => r.id === "pool-2" && r.ok === true && r.result === "turn-2-ok")
         );
 
+        // A worker tab that refuses the reset (it is hidden) is loaded again in the same tab.
+        const prevUpdate = chrome.tabs.update;
+        const answerAll = chrome.tabs.sendMessage;
+        const loads = [];
+        chrome.tabs.update = async (id, props) => { if (props && props.url) loads.push({ id, url: props.url }); return { id, status: "complete" }; };
+        chrome.tabs.sendMessage = (tabId, payload, cb) => {
+          if (!payload || payload.type !== "zs-worker-reset") return answerAll(tabId, payload, cb);
+          cb({ ok: false });
+          return Promise.resolve({ ok: false });
+        };
+        handleBridgeMessage({ type: "browser_chat", id: "pool-hidden", provider: "claude", task: "Hidden turn", reuse_worker: true, timeout: 5000 });
+        await new Promise((r) => setTimeout(r, 60));
+        const hiddenTurn = starts.find((s) => s.task === "Hidden turn");
+        if (hiddenTurn) settleSubagent(hiddenTurn.subagentId, { ok: true, provider: "claude", result: "hidden-ok" });
+        await new Promise((r) => setTimeout(r, 25));
+        chrome.tabs.update = prevUpdate;
+        chrome.tabs.sendMessage = answerAll;
+        ok(
+          "a worker tab that refuses its reset is loaded again instead of opening another tab",
+          createCount === 1 && loads.length === 1 && loads[0].url === SUBAGENT_TEMP_URLS.claude
+          && wsResults.some((r) => r.id === "pool-hidden" && r.ok === true && r.result === "hidden-ok")
+        );
+
         // browser_chat_cancel aborts active pooled session cleanly.
         abortSent = false;
         handleBridgeMessage({

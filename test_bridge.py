@@ -978,6 +978,66 @@ class OriginGuardTests(unittest.IsolatedAsyncioTestCase):
                 connected = json.loads(await client.recv())
         self.assertEqual(connected["type"], "connected")
 
+    async def test_serve_bridge_completes_the_handshake_of_a_browser(self):
+        # A browser drops the connection when the answer picks none of the subprotocols it offered.
+        # Python's own client does not mind, so this test speaks to the socket itself.
+        async with self._server() as port:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                upgrade = [
+                    "GET / HTTP/1.1",
+                    f"Host: 127.0.0.1:{port}",
+                    "Connection: Upgrade",
+                    "Upgrade: websocket",
+                    "Sec-WebSocket-Version: 13",
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+                    f"Origin: chrome-extension://{bridge.PINNED_EXTENSION_ID}",
+                    f"Sec-WebSocket-Protocol: {bridge.WS_SUBPROTOCOL}, snapgent-auth.{TEST_APPROVER_TOKEN}",
+                    "",
+                    "",
+                ]
+                writer.write("\r\n".join(upgrade).encode("ascii"))
+                await writer.drain()
+                answer = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)).decode("latin-1").lower()
+                self.assertTrue(answer.startswith("http/1.1 101"), answer)
+                self.assertIn(f"\r\nsec-websocket-protocol: {bridge.WS_SUBPROTOCOL}\r\n", answer)
+                length = (await asyncio.wait_for(reader.readexactly(2), 5))[1]
+                if length >= 126:
+                    size = 2 if length == 126 else 8
+                    length = int.from_bytes(await asyncio.wait_for(reader.readexactly(size), 5), "big")
+                connected = json.loads(await asyncio.wait_for(reader.readexactly(length), 5))
+            finally:
+                writer.close()
+        # The popup can approve a tool call only when its token and Origin were recognised.
+        self.assertTrue(connected["can_approve"])
+        self.assertTrue(connected["client_id"].startswith("extension-"), connected["client_id"])
+
+    async def test_an_editor_never_gets_a_browser_chat(self):
+        # An editor companion uses the same port. It has no web AI tabs and would leave the chat
+        # unanswered until it times out.
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = bridge.Bridge(
+                auth_token=TEST_CALLER_TOKEN,
+                approver_token=TEST_APPROVER_TOKEN,
+                token_path=Path(tmp) / "auth-token",
+            )
+            for client_type in ("vscode", "antigravity", "snapgent-app"):
+                client = object()
+                manager.clients.add(client)
+                manager._client_meta[client] = {"client_type": client_type}
+            sent = []
+
+            async def record(client, payload):
+                sent.append(payload)
+
+            manager._send_client = record
+            result = await asyncio.wait_for(
+                manager.execute_browser_chat("gemini", [{"role": "user", "content": "hi"}], timeout=1), 5
+            )
+        self.assertFalse(result["ok"])
+        self.assertIn("No Sub-In Connect browser extension is connected", result["error"])
+        self.assertEqual(sent, [])
+
     async def test_serve_bridge_rejects_an_unpinned_extension_origin(self):
         # The fork pins the extension ID, so another extension cannot reach MCP tools
         # even with a stolen caller token.

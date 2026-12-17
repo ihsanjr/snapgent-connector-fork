@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -10,8 +11,46 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import ai_gateway
+
+READ_FILE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "parameters": {"type": "object", "properties": {"Path": {"type": "string"}}, "required": ["Path"]},
+        },
+    }
+]
+
+
+def _calls_shown_in(prompt):
+    """Every tool call a prompt shows, with the code block around it if it has one."""
+    return re.findall(r"^(?:````xml\n)?<tool_call\b[\s\S]*?</tool_call>(?:\n````)?", prompt, re.MULTILINE)
+
+
+def _as_page_text(markdown):
+    """What can be read from a page that shows `markdown`: code as it is, under the block's label;
+    outside of code no HTML tags, no emphasis marks and no backslash before punctuation."""
+    out = []
+    fence = ""
+    for line in markdown.split("\n"):
+        mark = re.match(r"(`{3,})(\w*)\s*$", line)
+        if fence:
+            if mark and len(mark.group(1)) >= len(fence) and not mark.group(2):
+                fence = ""
+            else:
+                out.append(line)
+        elif mark:
+            fence = mark.group(1)
+            out.append(mark.group(2))
+        else:
+            line = re.sub(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>", "", line)
+            line = re.sub(r"(?<!\w)(\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", line)
+            out.append(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", line))
+    return "\n".join(out)
 
 
 class _MockOpenAIHandler(BaseHTTPRequestHandler):
@@ -330,6 +369,36 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                 server.close()
                 await server.wait_closed()
 
+    async def test_health_tells_a_browser_from_other_clients(self):
+        import bridge as bridge_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            b = bridge_mod.Bridge(
+                auth_token="test-token",
+                token_path=Path(tmp) / "auth-token",
+                approver_token_path=Path(tmp) / "approver-token",
+            )
+            server = await ai_gateway.start_http_gateway(b, "127.0.0.1", 0, auth_token="test-token")
+            port = server.sockets[0].getsockname()[1]
+
+            def extension_connected():
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/health", headers={"Authorization": "Bearer test-token"}
+                )
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))["extension_connected"]
+
+            try:
+                self.assertFalse(await asyncio.to_thread(extension_connected))
+                for client_type, expected in (("vscode", False), ("unknown", False), ("extension", True)):
+                    client = object()
+                    b.clients.add(client)
+                    b._client_meta[client] = {"client_type": client_type}
+                    self.assertEqual(await asyncio.to_thread(extension_connected), expected, client_type)
+            finally:
+                server.close()
+                await server.wait_closed()
+
     async def test_readonly_tool_cache_in_subagent(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = self._make_config(Path(tmp))
@@ -526,6 +595,138 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(prompt_msgs[0]["content"]), 30000)
         self.assertIn("- tool_0(path*: string, items?: [string])", prompt_msgs[0]["content"])
 
+    def test_tool_prompt_keeps_a_system_message_that_comes_in_parts(self):
+        tools = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object", "properties": {}}}}]
+        rules = 'Rule one: say "ok".\nRule two: use C:\\work.'
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": rules}, {"type": "text", "text": "Rule three."}]},
+            {"role": "user", "content": "hi"},
+        ]
+        prompt = ai_gateway._flatten_browser_messages(ai_gateway._inject_browser_tools_prompt(messages, tools))
+        self.assertTrue(prompt.startswith(f"[SYSTEM]\n{rules}\nRule three.\n\n[OPENAI FUNCTION-CALLING BRIDGE"), prompt[:200])
+        self.assertIsInstance(messages[0]["content"], list)  # the caller's messages stay as they were
+
+    def test_tool_prompt_ends_with_the_call_format(self):
+        # A long system message puts the protocol far above the question. A web AI then asks the
+        # user for an upload instead of calling a tool.
+        messages = [{"role": "system", "content": "Rules."}, {"role": "user", "content": "Read a.txt"}]
+        for provider in ("chatgpt", "gemini", "aimode", ""):
+            with self.subTest(provider=provider):
+                out = ai_gateway._inject_browser_tools_prompt(messages, READ_FILE_TOOLS, provider)
+                self.assertEqual(out[1], messages[1])
+                self.assertEqual(out[-1]["role"], "system")
+                self.assertLess(len(out[-1]["content"]), 700)
+                prompt = ai_gateway._flatten_browser_messages(out)
+                self.assertGreater(prompt.rfind("</tool_call>"), prompt.find("Read a.txt"))
+        self.assertEqual(ai_gateway._inject_browser_tools_prompt(messages, []), messages)
+
+    def test_every_call_a_prompt_shows_survives_the_page(self):
+        # The page shows an answer as Markdown. Gemini wrote `<arg>` outside of a code block, the page
+        # took the tags out, and the bare values that were left could not be read as a call.
+        earlier_call = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": '{"Path": "pkg/__init__.py"}'}}
+        messages = [
+            {"role": "user", "content": "Read it"},
+            {"role": "assistant", "content": "Reading.", "tool_calls": [earlier_call]},
+            {"role": "tool", "name": "read_file", "tool_call_id": "call_1", "content": "x = 1"},
+        ]
+        for provider in ("gemini", "aimode", "claude", ""):
+            with self.subTest(provider=provider):
+                prompt = ai_gateway._flatten_browser_messages(
+                    ai_gateway._inject_browser_tools_prompt(messages, READ_FILE_TOOLS, provider)
+                )
+                shown = _calls_shown_in(prompt)
+                self.assertEqual(len(shown), 3)  # the protocol, the earlier call, the reminder
+                self.assertNotIn("<arg", prompt)
+                for example in shown:
+                    example = example.replace("tool_name_here", "read_file").replace('"param"', '"Path"')
+                    _, calls = ai_gateway._parse_browser_tool_calls(_as_page_text(example), READ_FILE_TOOLS)
+                    self.assertEqual([c["function"]["name"] for c in calls], ["read_file"], example)
+                _, calls = ai_gateway._parse_browser_tool_calls(_as_page_text(shown[1]), READ_FILE_TOOLS)
+                self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"Path": "pkg/__init__.py"})
+        self.assertIn("tool_calls", messages[1])  # the caller's messages stay as they were
+
+    def test_chatgpt_keeps_the_arg_form_in_a_code_block(self):
+        messages = [{"role": "user", "content": "Read a.txt"}]
+        prompt = ai_gateway._flatten_browser_messages(
+            ai_gateway._inject_browser_tools_prompt(messages, READ_FILE_TOOLS, "chatgpt")
+        )
+        shown = _calls_shown_in(prompt)
+        self.assertEqual(len(shown), 2)
+        for example in shown:
+            self.assertTrue(example.startswith('````xml\n<tool_call name="'), example)
+            self.assertIn("<arg ", _as_page_text(example))
+
+    async def test_retry_after_lost_arg_tags_shows_a_form_that_survives(self):
+        # The reply is what Gemini's page showed on 2026-12-17, twice in a row: the retry asked for
+        # the form that had just been lost.
+        lost = (
+            '<tool_call name="run_command">\ndir\n5000\nList workspace directory\n</tool_call>\n'
+            '<tool_call name="read_file">\nC:/Users/me/.gemini/references/core.md\n</tool_call>'
+        )
+        self.assertEqual(lost, _as_page_text(
+            '<tool_call name="run_command">\n<arg name="CommandLine">dir</arg>\n<arg name="WaitMsBeforeAsync">5000</arg>\n'
+            '<arg name="toolSummary">List workspace directory</arg>\n</tool_call>\n'
+            '<tool_call name="read_file">\n<arg name="Path">C:/Users/me/.gemini/references/core.md</arg>\n</tool_call>'
+        ))
+        for provider in ("gemini", "chatgpt"):
+            seen = []
+
+            async def executor(provider, messages, timeout):
+                seen.append(messages)
+                if len(seen) == 1:
+                    return {"ok": True, "provider": provider, "content": lost}
+                example = _calls_shown_in(str(messages[-1]["content"]))[-1]
+                reply = example.replace("tool_name_here", "read_file").replace('"param"', '"Path"')
+                return {"ok": True, "provider": provider, "content": _as_page_text(reply)}
+
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as tmp:
+                gw = ai_gateway.AIGateway(self._make_config(Path(tmp)), browser_executor=executor)
+                res = await gw.chat_completion(
+                    model=f"browser/{provider}",
+                    messages=[{"role": "user", "content": "hello"}],
+                    tools=READ_FILE_TOOLS,
+                )
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(seen[1][-1]["role"], "user")
+                calls = res["message"].get("tool_calls") or []
+                self.assertEqual([c["function"]["name"] for c in calls], ["read_file"])
+                self.assertEqual(list(json.loads(calls[0]["function"]["arguments"])), ["Path"])
+
+    async def test_call_form_follows_the_web_ai_that_answers(self):
+        # A prompt too long for AI Mode goes to another web AI, which needs its own form.
+        seen = []
+
+        async def executor(provider, messages, timeout):
+            seen.append((provider, ai_gateway._flatten_browser_messages(messages)))
+            return {"ok": True, "provider": provider, "content": "done"}
+
+        caps = {"aimode": {**ai_gateway.BROWSER_PROVIDER_CAPABILITIES["aimode"], "overflow_reroute": "chatgpt"}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(ai_gateway.BROWSER_PROVIDER_CAPABILITIES, caps):
+            gw = ai_gateway.AIGateway(self._make_config(Path(tmp)), browser_executor=executor)
+            for text in ("short", "x" * 40000):
+                await gw.chat_completion(
+                    model="browser/aimode",
+                    messages=[{"role": "user", "content": text}],
+                    tools=READ_FILE_TOOLS,
+                )
+        self.assertEqual([provider for provider, _ in seen], ["aimode", "chatgpt"])
+        self.assertNotIn("<arg ", seen[0][1])
+        self.assertIn("<arg ", seen[1][1])
+
+    def test_tool_call_in_a_code_block_leaves_no_block_remains(self):
+        tools = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object", "properties": {"Path": {"type": "string"}}}}}]
+        call = '<tool_call name="read_file">\n<arg name="Path">a.txt</arg>\n</tool_call>'
+        for content, rest in [
+            (f"````xml\n{call}\n````", ""),  # the reply as the web AI wrote it
+            (f"XML\n{call}\n", ""),  # the same reply as page text: the block's label stays
+            (f"I read it first.\nxml\n{call}\nXML\n{call}", "I read it first."),
+            (f"The file is XML\n{call}", "The file is XML"),
+        ]:
+            with self.subTest(content=content):
+                text, calls = ai_gateway._parse_browser_tool_calls(content, tools)
+                self.assertEqual(text, rest)
+                self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"Path": "a.txt"})
+
     async def test_browser_openai_tools_bridge_non_stream_and_sse_stream(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = self._make_config(Path(tmp))
@@ -705,7 +906,7 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                         "messages": messages,
                     }
                 )
-                last_user = str(messages[-1].get("content") or "")
+                last_user = str([m for m in messages if m.get("role") == "user"][-1].get("content") or "")
                 if "RAW_RUST" in last_user:
                     return {
                         "ok": True,
@@ -1139,7 +1340,7 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("get_folif", res["error"])
             self.assertEqual(exec_calls, [])
 
-            # 2. HTTP non-streaming returns 413 Payload Too Large & SSE returns capability_exceeded error event.
+            # 2. HTTP returns 413 Payload Too Large, streamed or not.
             fake_bridge = SimpleNamespace(gateway=gw, auth_token="test-token")
             server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
             port = server.sockets[0].getsockname()[1]
@@ -1182,9 +1383,8 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                         "messages": [{"role": "user", "content": "a" * 80000}],
                     },
                 )
-                self.assertEqual(st_sse, 200)
-                self.assertIn('"type": "capability_exceeded"', raw_sse)
-                self.assertIn("data: [DONE]", raw_sse)
+                self.assertEqual(st_sse, 413)
+                self.assertEqual(json.loads(raw_sse)["error"]["type"], "capability_exceeded")
                 self.assertEqual(exec_calls, [])
             finally:
                 server.close()
@@ -1625,6 +1825,105 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(res_sub["error_code"], "mtid_expired")
                 self.assertTrue(res_sub["fast_failed"])
                 self.assertFalse(gw.is_in_cooldown("browser/aimode"))
+
+
+    async def _serve_browser_chat(self, tmp, browser_executor):
+        gw = ai_gateway.AIGateway(self._make_config(Path(tmp)), browser_executor=browser_executor)
+        server = await ai_gateway.start_http_gateway(
+            SimpleNamespace(gateway=gw, auth_token="test-token"), "127.0.0.1", 0, auth_token="test-token"
+        )
+        return server, server.sockets[0].getsockname()[1]
+
+    async def _ask_over_socket(self, port, stream=True):
+        """Post a chat over a raw socket, so a test sees when the response starts."""
+        body = json.dumps(
+            {"model": "browser/gemini", "stream": stream, "messages": [{"role": "user", "content": "hi"}]}
+        ).encode("utf-8")
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n"
+            b"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+        )
+        await writer.drain()
+        return reader, writer
+
+    async def test_a_chat_that_fails_soon_is_a_real_http_error(self):
+        cases = (
+            ("You've reached your limit", "http_429_rate_limit", 429),
+            ("Unusual traffic, solve the captcha", "captcha_sorry", 429),
+            ("No Sub-In Connect browser extension is connected to the bridge.", "", 502),
+        )
+        for stream in (True, False):
+            for error, code, status in cases:
+                with self.subTest(stream=stream, error=error), tempfile.TemporaryDirectory() as tmp:
+
+                    async def failing_web_ai(provider, messages, timeout):
+                        return {"ok": False, "error": error, "error_code": code}
+
+                    server, port = await self._serve_browser_chat(tmp, failing_web_ai)
+                    try:
+                        reader, writer = await self._ask_over_socket(port, stream)
+                        head = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)).decode("utf-8")
+                        err = json.loads(await asyncio.wait_for(reader.read(), timeout=5))["error"]
+                        writer.close()
+                    finally:
+                        server.close()
+                        await server.wait_closed()
+                    self.assertTrue(head.startswith(f"HTTP/1.1 {status} "), head)
+                    self.assertEqual(err["message"], error)
+                    self.assertEqual(err.get("code", ""), code)
+                    # A client that repeats a failed stream by itself would type the same prompt again.
+                    self.assertEqual("x-should-retry: false" in head.lower(), stream)
+
+    async def test_a_chat_that_takes_longer_starts_its_stream_and_ends_inside_it(self):
+        outcomes = (
+            ({"ok": True, "content": "late answer"}, "late answer"),
+            ({"ok": False, "error": "You've reached your limit"}, '"error": {"message": "You\'ve reached your limit"'),
+        )
+        for outcome, want in outcomes:
+            with self.subTest(want=want), tempfile.TemporaryDirectory() as tmp:
+                answer = asyncio.Event()
+
+                async def slow_web_ai(provider, messages, timeout):
+                    await answer.wait()
+                    return {"provider": provider, **outcome}
+
+                server, port = await self._serve_browser_chat(tmp, slow_web_ai)
+                try:
+                    with mock.patch.object(ai_gateway, "STREAM_STATUS_HOLD_S", 0.05):
+                        reader, writer = await self._ask_over_socket(port)
+                        head = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)).decode("utf-8")
+                        answer.set()
+                        body = (await asyncio.wait_for(reader.read(), timeout=5)).decode("utf-8")
+                    writer.close()
+                finally:
+                    server.close()
+                    await server.wait_closed()
+                self.assertTrue(head.startswith("HTTP/1.1 200 "), head)
+                self.assertIn("text/event-stream", head)
+                self.assertIn(want, body)
+                self.assertTrue(body.endswith("data: [DONE]\n\n"), body)
+
+    async def test_a_client_that_leaves_before_the_stream_starts_stops_the_web_ai(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            asked, stopped = asyncio.Event(), asyncio.Event()
+
+            async def web_ai_that_never_answers(provider, messages, timeout):
+                asked.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+
+            server, port = await self._serve_browser_chat(tmp, web_ai_that_never_answers)
+            try:
+                _, writer = await self._ask_over_socket(port)
+                await asyncio.wait_for(asked.wait(), timeout=5)
+                writer.close()
+                await asyncio.wait_for(stopped.wait(), timeout=5)
+            finally:
+                server.close()
+                await server.wait_closed()
 
 
 if __name__ == "__main__":

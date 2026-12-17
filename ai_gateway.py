@@ -110,6 +110,11 @@ BROWSER_ERROR_COOLDOWNS_S: Dict[str, float] = {
     "captcha_sorry": 180.0,
     "empty_reply": 60.0,
 }
+# A streamed chat holds its status line back this long. A web AI that fails in that time (usage
+# limit, captcha, no extension) then gets a real HTTP status: many clients do not show an error
+# that arrives inside a stream that began with 200. Keep it below 60 s, the time that clients
+# and proxies commonly wait for the status line.
+STREAM_STATUS_HOLD_S = 50.0
 _BROWSER_ROLE_TAG_RE = re.compile(r"\[(SYSTEM|USER|ASSISTANT|TOOL_RESULT)\b", re.IGNORECASE)
 
 
@@ -143,6 +148,28 @@ def _sanitize_browser_role_tags(value: str) -> str:
     return _BROWSER_ROLE_TAG_RE.sub("[\u200b\\1", value)
 
 
+def _message_text(content: Any) -> str:
+    """The text of an OpenAI message, whose content is a string or a list of parts."""
+    if isinstance(content, list):
+        return "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("text"))
+    return str(content or "")
+
+
+def _earlier_call_json(tc: Dict[str, Any]) -> str:
+    """One entry of an assistant message's `tool_calls` as the JSON of a `<tool_call>`."""
+    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+    args = fn.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args) if args.strip() else {}
+        except json.JSONDecodeError:
+            args = {"_raw": args}
+    elif not isinstance(args, dict):
+        args = {}
+    payload = {"id": str(tc.get("id") or ""), "name": str(fn.get("name") or tc.get("name") or ""), "arguments": args}
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def _flatten_browser_messages(
     messages: List[Dict[str, Any]],
     redact_outbound_secrets: bool = True,
@@ -155,35 +182,14 @@ def _flatten_browser_messages(
         if not isinstance(m, dict):
             continue
         role = str(m.get("role") or "user").strip().lower()
-        content = m.get("content")
-        if isinstance(content, list):
-            text = "\n".join(
-                str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("text")
-            )
-        else:
-            text = str(content or "")
-        text = _sanitize_browser_role_tags(text.strip())
+        text = _sanitize_browser_role_tags(_message_text(m.get("content")).strip())
         tool_calls = m.get("tool_calls")
         if role == "assistant" and isinstance(tool_calls, list) and tool_calls:
             tc_lines: List[str] = []
             for tc in tool_calls:
                 if not isinstance(tc, dict):
                     continue
-                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                tc_id = str(tc.get("id") or "")
-                tc_name = str(fn.get("name") or tc.get("name") or "")
-                tc_args = fn.get("arguments")
-                if isinstance(tc_args, str):
-                    try:
-                        tc_args_obj = json.loads(tc_args) if tc_args.strip() else {}
-                    except json.JSONDecodeError:
-                        tc_args_obj = {"_raw": tc_args}
-                elif isinstance(tc_args, dict):
-                    tc_args_obj = tc_args
-                else:
-                    tc_args_obj = {}
-                tc_payload = {"id": tc_id, "name": tc_name, "arguments": tc_args_obj}
-                tc_lines.append(f"<tool_call>{json.dumps(tc_payload, ensure_ascii=False)}</tool_call>")
+                tc_lines.append(f"<tool_call>{_earlier_call_json(tc)}</tool_call>")
             tc_block = "\n".join(tc_lines)
             text = f"{text}\n{tc_block}".strip() if text else tc_block
         elif role == "tool":
@@ -674,15 +680,70 @@ def _coerce_arg_value(raw_val: str, schema: Any) -> Any:
     return cleaned
 
 
+# How a web AI writes a tool call: the form, and what to watch for in it. The call is read from the
+# page, which shows the answer as Markdown, so the form has to come through that. `<tool_call>` does
+# (the underscore keeps it from being an HTML tag) and so does JSON in a code block. `<arg>` is a
+# valid tag: outside of a code block Gemini's page takes it out and only the bare values are left.
+JSON_CALL_FORM = (
+    "<tool_call>\n"
+    "```json\n"
+    "{\"name\":\"tool_name_here\",\"arguments\":{\"param\":\"value\"}}\n"
+    "```\n"
+    "</tool_call>\n",
+    "Keep the ```json code block inside the tags. It holds one valid JSON object with straight double quotes; "
+    "in a value write a line break as \\n, a backslash as \\\\ and a double quote as \\\".",
+)
+# Needs no JSON escaping, which long files are better off with. Four backticks, because the text in
+# it can hold a block with three.
+ARG_CALL_FORM = (
+    "````xml\n"
+    "<tool_call name=\"tool_name_here\">\n"
+    "<arg name=\"param\">raw text or code here</arg>\n"
+    "</tool_call>\n"
+    "````\n",
+    "The code block around the call is required: the page changes whatever stands outside of one. "
+    "Write text and code in <arg> as it is, without JSON escaping.",
+)
+# The web AIs seen to keep to that code block.
+ARG_CALL_PROVIDERS = frozenset({"chatgpt"})
+
+# Comes last in every prompt with tools. The protocol itself stands in the system message, which can
+# be far above the question: a web AI then looks for the file in its own sandbox and asks for an
+# upload.
+BROWSER_TOOLS_REMINDER = (
+    "Reminder from the host application: it runs the host tools listed above on the user's own computer. "
+    "Your built-in tools and your sandbox cannot reach that computer, so never ask the user to upload or paste "
+    "what a host tool can read. If the next step needs a file, a command or a change, write the call now, "
+    "as plain text in exactly this form, then stop:\n"
+    "{form}"
+    "If no tool is needed any more, give the final answer."
+)
+# What is left of such a code block when its calls are taken out: the empty block, or in text read
+# from the page the block's label on a line of its own.
+EMPTY_CODE_BLOCK_RE = re.compile(r"^(`{3,})\w+[ \t]*\n\s*\1[ \t]*$", re.MULTILINE)
+CODE_BLOCK_LABEL_RE = re.compile(r"(?:^|\n)[ \t]*xml\s*$", re.IGNORECASE)
+
+
+def _browser_call_form(provider: str) -> Tuple[str, str]:
+    """The form in which the web AI `provider` writes a tool call, and the rules for it."""
+    return ARG_CALL_FORM if provider in ARG_CALL_PROVIDERS else JSON_CALL_FORM
+
+
 def _inject_browser_tools_prompt(
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]],
+    provider: str = "",
 ) -> List[Dict[str, Any]]:
-    """Augment messages with deterministic OpenAI function-calling instructions for browser providers."""
+    """Augment messages with deterministic OpenAI function-calling instructions for browser providers.
+
+    `provider` is the web AI that gets the prompt. A model repeats the form it sees, so the protocol,
+    the earlier calls and the reminder all show the same one.
+    """
     specs = _normalize_openai_tool_specs(tools)
     if not specs:
         return messages
 
+    call_form, call_rules = _browser_call_form(provider)
     tools_block = _format_tools_for_browser(specs)
     protocol_instruction = (
         "[OPENAI FUNCTION-CALLING BRIDGE - HOST TOOLS AVAILABLE]\n"
@@ -691,27 +752,26 @@ def _inject_browser_tools_prompt(
         "and will execute them directly when you emit a `<tool_call>` block.\n"
         "IMPORTANT:\n"
         "1. These tools ARE available right now through the calling host application (independent of any VS Code or IDE MCP target).\n"
-        "2. Emit each call using ONE of these two formats:\n"
-        "   Format A (RECOMMENDED for file writes, code, or multiline text - zero JSON escaping needed):\n"
-        "   <tool_call name=\"tool_name_here\">\n"
-        "   <arg name=\"param\">raw text or code here</arg>\n"
-        "   </tool_call>\n"
-        "   Format B (compact single-line or small JSON):\n"
-        "   <tool_call>\n"
-        "   ```json\n"
-        "   {\"name\":\"tool_name_here\",\"arguments\":{\"param\":\"value\"}}\n"
-        "   ```\n"
-        "   </tool_call>\n"
+        "2. Write each call in exactly this form:\n"
+        f"{call_form}"
+        f"{call_rules}\n"
         "3. Do NOT claim the tools are unavailable or blocked by a target server. After emitting `<tool_call>` blocks, stop your turn and wait for the `[TOOL_RESULT]` message.\n"
         "4. When no further tool calls are needed, reply normally with your final answer.\n\n"
         f"Available Host Tools:\n{tools_block}"
     )
     out = [dict(m) for m in messages if isinstance(m, dict)]
+    if call_form is JSON_CALL_FORM[0]:
+        for m in out:
+            if m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
+                earlier = [_earlier_call_json(tc) for tc in m.pop("tool_calls") if isinstance(tc, dict)]
+                shown = [f"<tool_call>\n```json\n{call}\n```\n</tool_call>" for call in earlier]
+                m["content"] = "\n".join([_message_text(m.get("content")).strip(), *shown]).strip()
     if out and str(out[0].get("role") or "").lower() == "system":
-        existing = str(out[0].get("content") or "").strip()
+        existing = _message_text(out[0].get("content")).strip()
         out[0]["content"] = f"{existing}\n\n{protocol_instruction}".strip()
     else:
         out.insert(0, {"role": "system", "content": protocol_instruction})
+    out.append({"role": "system", "content": BROWSER_TOOLS_REMINDER.replace("{form}", call_form)})
     return out
 
 
@@ -841,12 +901,12 @@ def _parse_browser_tool_calls(
     last_idx = 0
     for start, end in spans_to_strip:
         if start > last_idx:
-            cleaned_parts.append(content[last_idx:start])
+            cleaned_parts.append(CODE_BLOCK_LABEL_RE.sub("", content[last_idx:start]))
         last_idx = max(last_idx, end)
     if last_idx < len(content):
         cleaned_parts.append(content[last_idx:])
-    cleaned_text = "\n".join(part.strip() for part in cleaned_parts if part.strip()).strip()
-    return cleaned_text, parsed_calls
+    cleaned_text = "\n".join(part.strip() for part in cleaned_parts if part.strip())
+    return EMPTY_CODE_BLOCK_RE.sub("", cleaned_text).strip(), parsed_calls
 
 
 class AIGateway:
@@ -1335,13 +1395,15 @@ class AIGateway:
                     target_thinking = re_norm
             temporary_flag = bool(self.routing.get("temporaryBrowserChat", True))
             redact_outbound = bool(self.security.get("redactOutboundSecrets", True))
-            browser_messages = _inject_browser_tools_prompt(messages, tools) if tools else messages
 
             rerouted_from = ""
             reroute_reason = ""
             caps = get_browser_provider_capabilities(exec_prov)
             if caps:
-                measured = _measure_browser_prompt(browser_messages, redact_outbound_secrets=redact_outbound)
+                measured = _measure_browser_prompt(
+                    _inject_browser_tools_prompt(messages, tools, exec_prov) if tools else messages,
+                    redact_outbound_secrets=redact_outbound,
+                )
                 raw_chars = measured["raw_chars"]
                 encoded_bytes = measured["encoded_query_bytes"]
                 max_chars = int(caps.get("max_prompt_chars") or 0)
@@ -1410,6 +1472,8 @@ class AIGateway:
 
             async def _run_single_browser_attempt() -> Optional[Dict[str, Any]]:
                 nonlocal browser_fallback, exec_prov, target_preset, target_thinking, rerouted_from, reroute_reason
+                # Made here, because a reroute changes the web AI and with it the form of a call.
+                browser_messages = _inject_browser_tools_prompt(messages, tools, exec_prov) if tools else messages
                 started_b = time.monotonic()
                 try:
                     bres = await _invoke_browser_executor(
@@ -1447,14 +1511,15 @@ class AIGateway:
 
                     # Guard against truncated or malformed <tool_call> tags leaking into upstream history.
                     if tools and not parsed_tool_calls and re.search(r"<tool_call\b", raw_content_b, re.IGNORECASE):
+                        call_form, call_rules = _browser_call_form(exec_prov)
                         retry_msgs = list(browser_messages) + [
                             {"role": "assistant", "content": raw_content_b[:600]},
                             {
                                 "role": "user",
                                 "content": (
                                     "Your previous <tool_call> block was truncated or malformed and could not be parsed. "
-                                    'Retry ONCE using exact delimiters: <tool_call name="TOOL_NAME"><arg name="arg_name">value</arg></tool_call>. '
-                                    "Put multiline code/text verbatim inside <arg>...</arg> without JSON string escaping."
+                                    "Retry ONCE using exact delimiters. Write every call again, complete, in exactly this form:\n"
+                                    f"{call_form}{call_rules}"
                                 ),
                             },
                         ]
@@ -1475,7 +1540,8 @@ class AIGateway:
                                 )
                         if retry_allowed:
                             self._log(
-                                f"[gateway] browser/{used_b} emitted malformed/truncated <tool_call>; retrying once with delimiter reminder"
+                                f"[gateway] browser/{used_b} emitted malformed/truncated <tool_call>; retrying once with delimiter reminder. "
+                                f"It began: {redact_secrets(raw_content_b[:160])!r}"
                             )
                             try:
                                 bres_retry = await _invoke_browser_executor(
@@ -1877,7 +1943,7 @@ class AIGateway:
                         "content": raw_text,
                     }
                 ]
-                cand_prompt_msgs = _inject_browser_tools_prompt(cand_msgs, openai_tools) if openai_tools else cand_msgs
+                cand_prompt_msgs = _inject_browser_tools_prompt(cand_msgs, openai_tools, "aimode") if openai_tools else cand_msgs
                 cand_measured = _measure_browser_prompt(cand_prompt_msgs, redact_outbound_secrets=redact_outbound)
                 if (
                     len(raw_text) <= 6000
@@ -1926,7 +1992,7 @@ class AIGateway:
                             "content": notice,
                         }
                     ]
-                    test_prompt_msgs = _inject_browser_tools_prompt(test_msgs, openai_tools) if openai_tools else test_msgs
+                    test_prompt_msgs = _inject_browser_tools_prompt(test_msgs, openai_tools, "aimode") if openai_tools else test_msgs
                     test_measured = _measure_browser_prompt(test_prompt_msgs, redact_outbound_secrets=redact_outbound)
                     if test_measured["raw_chars"] <= max_chars and test_measured["encoded_query_bytes"] <= max_bytes:
                         return notice
@@ -2206,6 +2272,36 @@ def _http_response(
     return ("\r\n".join(headers) + "\r\n\r\n").encode("utf-8") + body
 
 
+def _chat_failure(result: Dict[str, Any]) -> Tuple[int, str, Dict[str, Any]]:
+    """HTTP status, reason phrase and JSON body for a chat that failed."""
+    err_code = str(result.get("error_code") or "").strip()
+    is_cap_err = err_code == "capability_exceeded"
+    err_obj: Dict[str, Any] = {
+        "message": result.get("error") or "Gateway error",
+        "type": "capability_exceeded" if is_cap_err else "gateway_error",
+        "attempts": result.get("attempts", []),
+    }
+    if err_code:
+        err_obj["code"] = err_code
+        err_obj["error_code"] = err_code
+    if "fast_failed" in result:
+        err_obj["fast_failed"] = bool(result.get("fast_failed"))
+    if is_cap_err:
+        return 413, "Payload Too Large", {"error": err_obj}
+    if err_code in ("http_429_rate_limit", "captcha_sorry"):
+        return 429, "Too Many Requests", {"error": err_obj}
+    return 502, "Bad Gateway", {"error": err_obj}
+
+
+async def _wait_for_disconnect(reader: asyncio.StreamReader) -> None:
+    try:
+        while not reader.at_eof():
+            if not await reader.read(1):
+                break
+    except Exception:
+        pass
+
+
 async def start_http_gateway(
     bridge: Any,
     host: str,
@@ -2328,7 +2424,8 @@ async def start_http_gateway(
 
             if method == "GET" and path == "/health":
                 mcp_servers = getattr(bridge, "servers", None) or {}
-                clients = getattr(bridge, "clients", None)
+                extension_clients = getattr(bridge, "extension_clients", None)
+                clients = extension_clients() if callable(extension_clients) else getattr(bridge, "clients", None)
                 ext_connected = bool(clients) or bool(getattr(bridge, "extension_ws", None))
                 payload = {
                     "ok": True,
@@ -2433,16 +2530,7 @@ async def start_http_gateway(
                     )
                 )
 
-                async def _watch_disconnect() -> None:
-                    try:
-                        while not reader.at_eof():
-                            chunk_eof = await reader.read(1)
-                            if not chunk_eof:
-                                break
-                    except Exception:
-                        pass
-
-                disc_task = asyncio.create_task(_watch_disconnect())
+                disc_task = asyncio.create_task(_wait_for_disconnect(reader))
                 done, pending_tasks = await asyncio.wait(
                     {batch_task, disc_task},
                     return_when=asyncio.FIRST_COMPLETED,
@@ -2497,6 +2585,46 @@ async def start_http_gateway(
                     headers.get("x-snapgent-force-browser", "").strip().lower() in ("1", "true", "yes")
                 )
                 if stream:
+                    chat_task = asyncio.create_task(
+                        bridge.gateway.chat_completion(
+                            messages=messages,
+                            provider=req_json.get("provider"),
+                            model=req_json.get("model"),
+                            temperature=req_json.get("temperature"),
+                            max_tokens=req_json.get("max_tokens"),
+                            tools=req_json.get("tools"),
+                            fallback=req_json.get("fallback", True),
+                            force_browser=force_browser,
+                            reasoning_effort=req_json.get("reasoning_effort"),
+                        )
+                    )
+                    left_task = asyncio.create_task(_wait_for_disconnect(reader))
+                    await asyncio.wait(
+                        {chat_task, left_task},
+                        timeout=STREAM_STATUS_HOLD_S,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    client_left = left_task.done() and not chat_task.done()
+                    left_task.cancel()
+                    if client_left:
+                        chat_task.cancel()
+                        await asyncio.gather(chat_task, return_exceptions=True)
+                        return
+                    if chat_task.done() and not chat_task.result().get("ok"):
+                        status_code, reason_text, err_payload = _chat_failure(chat_task.result())
+                        writer.write(
+                            _http_response(
+                                status_code,
+                                reason_text,
+                                json.dumps(err_payload).encode("utf-8"),
+                                cors_origin=cors_origin,
+                                # The web AI was asked already. OpenAI's clients repeat a 429 or 502 by
+                                # themselves, and that would type the same prompt again.
+                                extra_headers=["X-Should-Retry: false"],
+                            )
+                        )
+                        await writer.drain()
+                        return
                     sse_hdrs = [
                         "HTTP/1.1 200 OK",
                         "Content-Type: text/event-stream; charset=utf-8",
@@ -2511,22 +2639,9 @@ async def start_http_gateway(
                                 "Vary: Origin",
                             ]
                         )
-                    writer.write(("\r\n".join(sse_hdrs) + "\r\n\r\n").encode("utf-8"))
-                    await writer.drain()
-                    chat_task = asyncio.create_task(
-                        bridge.gateway.chat_completion(
-                            messages=messages,
-                            provider=req_json.get("provider"),
-                            model=req_json.get("model"),
-                            temperature=req_json.get("temperature"),
-                            max_tokens=req_json.get("max_tokens"),
-                            tools=req_json.get("tools"),
-                            fallback=req_json.get("fallback", True),
-                            force_browser=force_browser,
-                            reasoning_effort=req_json.get("reasoning_effort"),
-                        )
-                    )
                     try:
+                        writer.write(("\r\n".join(sse_hdrs) + "\r\n\r\n").encode("utf-8"))
+                        await writer.drain()
                         while not chat_task.done():
                             done_wait, _ = await asyncio.wait({chat_task}, timeout=15.0)
                             if not done_wait:
@@ -2540,20 +2655,7 @@ async def start_http_gateway(
                     completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
                     created = int(time.time())
                     if not result.get("ok"):
-                        err_code = str(result.get("error_code") or "").strip()
-                        is_cap_err = err_code == "capability_exceeded"
-                        err_obj: Dict[str, Any] = {
-                            "message": result.get("error") or "Gateway error",
-                            "type": "capability_exceeded" if is_cap_err else "gateway_error",
-                        }
-                        if err_code:
-                            err_obj["code"] = err_code
-                            err_obj["error_code"] = err_code
-                        if "fast_failed" in result:
-                            err_obj["fast_failed"] = bool(result.get("fast_failed"))
-                        if result.get("attempts"):
-                            err_obj["attempts"] = result.get("attempts")
-                        err_ev = {"error": err_obj}
+                        _, _, err_ev = _chat_failure(result)
                         writer.write(f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode("utf-8"))
                         await writer.drain()
                         return
@@ -2625,21 +2727,7 @@ async def start_http_gateway(
                     reasoning_effort=req_json.get("reasoning_effort"),
                 )
                 if not result.get("ok"):
-                    err_code = str(result.get("error_code") or "").strip()
-                    is_cap_err = err_code == "capability_exceeded"
-                    err_obj_ns: Dict[str, Any] = {
-                        "message": result.get("error") or "Gateway error",
-                        "type": "capability_exceeded" if is_cap_err else "gateway_error",
-                        "attempts": result.get("attempts", []),
-                    }
-                    if err_code:
-                        err_obj_ns["code"] = err_code
-                        err_obj_ns["error_code"] = err_code
-                    if "fast_failed" in result:
-                        err_obj_ns["fast_failed"] = bool(result.get("fast_failed"))
-                    err_payload = {"error": err_obj_ns}
-                    http_status = 413 if is_cap_err else 502
-                    http_reason = "Payload Too Large" if is_cap_err else "Bad Gateway"
+                    http_status, http_reason, err_payload = _chat_failure(result)
                     writer.write(_http_response(http_status, http_reason, json.dumps(err_payload).encode("utf-8"), cors_origin=cors_origin))
                     await writer.drain()
                     return

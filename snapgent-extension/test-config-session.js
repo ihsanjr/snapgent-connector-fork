@@ -528,6 +528,18 @@ function createMainSandbox(opts = {}) {
     && !eventsAfterSubagent.includes("park.resumed")
   );
 
+  // A hidden worker tab has timers that run once a minute, so a reset in place takes minutes: the background must load the page again.
+  let inPlaceResets = 0;
+  const pooled = createMainSandbox({ providerOverrides: { resetSession: async () => { inPlaceResets++; return { ok: true }; } } });
+  const askReset = () => new Promise((resolve) => pooled.runtimeListeners[0]({ type: "zs-worker-reset", provider: "mockprov", temporary: true }, {}, resolve));
+  const resetVisible = await askReset();
+  pooled.doc.dispatchVisibility("hidden");
+  const resetHidden = await askReset();
+  ok(
+    "zs-worker-reset: a visible worker tab resets in place, a hidden one asks for a fresh load",
+    resetVisible.ok === true && resetHidden.ok === false && inPlaceResets === 1
+  );
+
   // Interactive regression check: with A.subagent null and document.hidden === true, submitAndGetBase parks in waitVisible until visible.
   h.resetChat();
   h.doc.dispatchVisibility("hidden");

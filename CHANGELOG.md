@@ -78,6 +78,43 @@ First release under the name **Sub-In Connect** (fork of herdodp/snapgent-connec
 ### Removed
 - A duplicate **Settings** button in the popup left by the merge.
 
+### Fixed
+- **A streamed gateway chat that fails now says so.** With `stream: true` the gateway answered
+  HTTP 200 before it asked the web AI, and sent a usage limit, a captcha or a missing extension
+  as an error inside the stream. Many clients show nothing then. The gateway now holds its answer
+  for up to 50 s and sends 413, 429 or 502 when the chat fails in that time. A chat that takes
+  longer starts its stream as before, with keep-alives. Limits and captchas are 429 without
+  `stream` too (they were 502). A client that disconnects while it waits stops the web AI at once.
+- **The browser connects again when `websockets` 13 is installed.** `websockets.serve` is still the
+  old server in that version. It never picked a subprotocol, so the browser dropped the connection
+  right after it opened and tried again every few seconds. Another program can hold `websockets` at
+  13 (frida-tools does). The bridge now uses the new server, which version 13 already has.
+- **`extension_connected` in `/health` means the browser extension.** An editor companion on the
+  same port counted as well. A browser chat could even be sent to it, and waited there for its
+  whole time limit. It now fails at once when no browser is connected.
+- **Function calling keeps a system message that comes in parts.** A system message can be a list of
+  parts (`[{"type": "text", "text": "..."}]`), and some clients send it that way. With `tools` the
+  web AI then got that list as Python text, with brackets, quotes and a written-out `\n` for every
+  line break. It now gets the text itself.
+- **Function calling: every prompt with tools now ends with the call format.** The protocol stands in
+  the system message, which a coding agent can make tens of thousands of characters long. ChatGPT
+  then looked for the file in its own sandbox and asked for an upload. A short last message says
+  who runs the tools and shows the format, in a code block so that the page does not change the
+  call. The block's label and fences are taken out of the answer's text.
+- **Function calling works with Gemini again.** The prompt showed a call in four different ways, and
+  Gemini took the one with `<arg>` tags and no code block. Its page treats `<arg>` as HTML and takes
+  it out, so only the bare values were left, and the retry asked for the same form once more. Every
+  web AI is now shown one form only, in the protocol, the earlier calls, the last message and the
+  retry: JSON in a code block inside `<tool_call>`, which no page changes, and for ChatGPT the
+  `<arg>` form in a code block. The bridge log shows how an answer began that could not be read.
+- **Extension: Gemini sends when its worker window is covered or minimized.** Chrome all but stops
+  `requestIdleCallback` in a hidden page, and Gemini puts its send handler in place from there. The
+  text stayed in the composer and the chat failed with "Subagent message could not be sent." The
+  new `providers/gemini-idle.js` runs these callbacks itself while the page is hidden.
+- **Extension: the next chat in a hidden worker tab starts at once.** A page that has been hidden for
+  a minute gets its timers once a minute, so the reset between two chats took more than a minute.
+  A hidden worker tab now loads its page again instead.
+
 ## [Fork 3.10.0 - 3.11.0]
 
 ### Added

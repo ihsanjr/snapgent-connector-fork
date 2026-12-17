@@ -6533,6 +6533,13 @@
         try {
           A.stop = true;
           try { P.stopGeneration(); } catch (_) { }
+          // A page that has been hidden for a minute gets its timers once a minute, so
+          // the waits of a reset in place take minutes. A page that loads again starts
+          // with quick timers: refuse, and the background loads this tab anew.
+          if (document.hidden) {
+            sendResponse({ ok: false, error: "hidden tab: load the page again" });
+            return;
+          }
           if (typeof P.resetSession === "function") {
             const res = await P.resetSession({ temporary: msg.temporary !== false });
             sendResponse(res || { ok: P.chatIsEmpty() && !!P.getEditor() });

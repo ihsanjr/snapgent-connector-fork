@@ -162,7 +162,7 @@ Sessions use P-256 ECDH and AES-256-GCM end to end; the relay only forwards ciph
 ### Subagents, gateway and companion
 
 - **Subagents.** The AI can delegate with `spawn_subagent` (one task) or `spawn_subagents` (up to 6 in parallel) to any provider in a new tab and get a summary back. Aliases such as `gpt`, `anthropic`, `google` and `zai` work. Failing providers cool down and the task fails over.
-- **AI gateway.** `http://127.0.0.1:17614/v1` speaks the OpenAI chat API. It routes to API providers you configure and can fall back to a browser provider. Callers need the bearer token in `~/.snapgent/auth-token` (the popup's **Copy Gateway API Key** copies it).
+- **AI gateway.** `http://127.0.0.1:17614/v1` speaks the OpenAI chat API. It routes to API providers you configure and can fall back to a browser provider. Callers need the bearer token in `~/.snapgent/auth-token` (the popup's **Copy Gateway API Key** copies it). A chat that fails within 50 s is answered with 413, 429 or 502, also with `stream: true`.
 - **`snapgent_mcp.py`.** A stdio MCP server that exposes the gateway and subagents to other MCP clients.
 - **VS Code companion (`snapgent-vscode/`).** Approvals inside the editor, commands in the integrated terminal, git diff preview and revert, active-editor and diagnostics sync, and an emergency stop for subagents.
 

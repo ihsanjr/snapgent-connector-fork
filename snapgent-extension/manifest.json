@@ -85,6 +85,12 @@
     },
     {
       "matches": ["https://gemini.google.com/*"],
+      "js": ["providers/gemini-idle.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
       "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "providers/gemini.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
