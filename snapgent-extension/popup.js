@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// popup.js: the Sub-In Connect popup. Three tabs (Home, Workers, Bridge) over the
-// same background messages as before; the pure helpers at the top are lifted into
-// node by test-popup.js.
+// popup.js: the Sub-In Connect popup, also docked as Chrome's side panel or
+// Firefox's sidebar. Three tabs (Home, Workers, Bridge) over the same background
+// messages as before; the pure helpers at the top are lifted into node by
+// test-popup.js.
 const SUPPORTED_HOSTS = [
   "chat.deepseek.com", "deepseek.com", "chatgpt.com", "chat.openai.com", "claude.ai",
   "gemini.google.com", "www.google.com", "www.kimi.ai", "kimi.ai",
@@ -229,6 +230,43 @@ function sendBg(payload, cb) {
   }
 }
 
+// The same page runs as the toolbar popup and docked beside the tab (Chrome's
+// side panel, Firefox's sidebar). Only the popup is among the popup views;
+// without getViews the page counts as the popup.
+function isPanelView(ext, win) {
+  try {
+    if (!ext || typeof ext.getViews !== "function") return false;
+    return !ext.getViews({ type: "popup" }).includes(win);
+  } catch (_) {
+    return false;
+  }
+}
+
+// Milliseconds until the next status poll; 0 pauses it. A docked page stays
+// open for hours, the background pushes status changes anyway, and every
+// status call made while the bridge is offline starts a reconnect, so the
+// panel polls less often than the popup.
+function pollDelay(panel, hidden) {
+  if (hidden) return 0;
+  return panel ? 10000 : 2000;
+}
+
+// The call that docks this page: Chrome's sidePanel.open() for this window,
+// or Firefox's sidebarAction.open(). null when neither exists, or while
+// Chrome's window id is still unknown. Both only work inside the click itself.
+function sidePanelOpener(env) {
+  const c = env && env.chrome;
+  const b = env && env.browser;
+  if (c && c.sidePanel && typeof c.sidePanel.open === "function") {
+    if (typeof env.windowId !== "number") return null;
+    return () => c.sidePanel.open({ windowId: env.windowId });
+  }
+  if (b && b.sidebarAction && typeof b.sidebarAction.open === "function") {
+    return () => b.sidebarAction.open();
+  }
+  return null;
+}
+
 // Chrome keeps running the service worker from the build the extension was
 // last reloaded with, while this popup is read fresh from disk. A background
 // older than approval modes (2026-11-28) never reports approvalMode and answers
@@ -388,6 +426,42 @@ $("themeBtn").addEventListener("click", () => {
   themePref = nextTheme(themePref);
   try { localStorage.setItem(THEME_KEY, themePref); } catch (_) {}
   applyTheme();
+});
+
+// ── side panel ─────────────────────────────────────────────────────────────
+const IS_PANEL = isPanelView(chrome.extension, window);
+if (IS_PANEL) document.documentElement.classList.add("is-panel");
+let currentWindowId = null;
+
+function sidePanelEnv() {
+  return { chrome: globalThis.chrome, browser: globalThis.browser, windowId: currentWindowId };
+}
+function syncSidePanelBtn() {
+  $("sidePanelBtn").hidden = IS_PANEL || !sidePanelOpener(sidePanelEnv());
+}
+syncSidePanelBtn();
+if (!IS_PANEL) {
+  // sidePanel.open() needs the window id inside the click, where nothing may
+  // be awaited, so it is fetched now. The button shows once it is known.
+  try {
+    chrome.windows.getCurrent((w) => {
+      void chrome.runtime.lastError;
+      if (w && typeof w.id === "number") currentWindowId = w.id;
+      syncSidePanelBtn();
+    });
+  } catch (_) {}
+}
+$("sidePanelBtn").addEventListener("click", () => {
+  const btn = $("sidePanelBtn");
+  const open = sidePanelOpener(sidePanelEnv());
+  if (!open) return;
+  let opened;
+  try {
+    opened = open();
+  } catch (e) {
+    opened = Promise.reject(e);
+  }
+  Promise.resolve(opened).then(() => window.close(), () => iconFlash(btn, "x", "Could not open the side panel"));
 });
 
 // ── tabs ───────────────────────────────────────────────────────────────────
@@ -1335,5 +1409,16 @@ try {
 } catch (_) {
   showTab("home", false);
 }
+let pollTimer = null;
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  const delay = pollDelay(IS_PANEL, document.hidden);
+  if (delay) pollTimer = setTimeout(() => { refresh(); schedulePoll(); }, delay);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh();
+  schedulePoll();
+});
 refresh();
-setInterval(refresh, 2000);
+schedulePoll();

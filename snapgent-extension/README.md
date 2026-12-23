@@ -21,7 +21,8 @@ background.js          service worker: bridge WebSocket (tokens over Sec-WebSock
                        subagent tabs, Context Relay orchestration, Native Messaging pairing
 popup.html / popup.js  three tabs: Home (approvals, approval mode, chat actions, subagents,
                        bridge controls), Workers (worker preset, Context Relay order),
-                       Bridge (servers, AI gateway, traffic, status report); light and dark
+                       Bridge (servers, AI gateway, traffic, status report); light and dark;
+                       the same page docks as Chrome's side panel or Firefox's sidebar
 overlay.css            the bar, chips, banners and menus (mint-on-ink theme, light-site variant)
 
 core/config.js         system prompt, feedback strings, tool categories       (global ZS)

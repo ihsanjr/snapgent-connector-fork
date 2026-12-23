@@ -310,5 +310,75 @@ ok("no emoji in the page or its script",
   !/\p{Extended_Pictographic}/u.test(html.replace(/<!--[\s\S]*?-->/g, "")) && !/\p{Extended_Pictographic}/u.test(src));
 ok("popup.html keeps copy-gateway-key-btn (test-background.js pins it)", html.includes('id="copy-gateway-key-btn"'));
 
+// ── 8. Side panel (Chrome) and sidebar (Firefox) ───────────────────────────
+// The same page runs as the toolbar popup or docked beside the tab. A header
+// button docks it; docked, it fills its frame and polls less often, because it
+// stays open for hours and every status call made while the bridge is offline
+// starts a reconnect in the background.
+const manifest = JSON.parse(fs.readFileSync(__dirname + "/manifest.json", "utf8"));
+ok("the manifest asks for the sidePanel permission",
+  Array.isArray(manifest.permissions) && manifest.permissions.includes("sidePanel"));
+ok("the manifest keeps nativeMessaging (test_security.py pins it)",
+  manifest.permissions.includes("nativeMessaging"));
+ok("Chrome's side panel shows popup.html",
+  !!manifest.side_panel && manifest.side_panel.default_path === "popup.html");
+ok("Firefox's sidebar shows popup.html and stays closed on install",
+  !!manifest.sidebar_action && manifest.sidebar_action.default_panel === "popup.html" &&
+  manifest.sidebar_action.open_at_install === false);
+const spTag = (html.match(/<button[^>]*id="sidePanelBtn"[^>]*>/) || [""])[0];
+ok("the header has a named side panel button, hidden until it can work",
+  spTag.includes('aria-label="Open in side panel"') && /\shidden(?=[\s>=])/.test(spTag));
+ok("a docked page fills its frame (html.is-panel)", /html\.is-panel body\s*\{[^}]*height:\s*100vh/.test(html));
+
+const panelNames = ["isPanelView", "pollDelay", "sidePanelOpener"];
+const pbox = {};
+let ploaded = false;
+try {
+  vm.runInNewContext(panelNames.map(liftFunction).join("\n") +
+    `\nthis.out = { ${panelNames.join(", ")} };`, pbox);
+  ploaded = true;
+} catch (e) {
+  console.error(e.message);
+}
+ok("popup.js defines the side panel helpers", ploaded && pbox.out);
+if (ploaded && pbox.out) {
+  const { isPanelView, pollDelay, sidePanelOpener } = pbox.out;
+  const win = {};
+  const ext = (views) => ({ getViews: (q) => (q && q.type === "popup" ? views : []) });
+  ok("the toolbar popup is not a panel", isPanelView(ext([win]), win) === false);
+  ok("a page outside the popup views is a panel", isPanelView(ext([]), win) === true);
+  ok("without getViews the page counts as the popup",
+    isPanelView(undefined, win) === false &&
+    isPanelView({ getViews() { throw new Error("no"); } }, win) === false);
+
+  ok("the popup polls every 2 s", pollDelay(false, false) === 2000);
+  ok("the panel polls every 10 s", pollDelay(true, false) === 10000);
+  ok("a hidden page does not poll", pollDelay(true, true) === 0 && pollDelay(false, true) === 0);
+
+  const calls = [];
+  const chromeSP = { sidePanel: { open: (o) => { calls.push(["chrome", o]); return Promise.resolve(); } } };
+  const ffSB = { sidebarAction: { open: () => { calls.push(["firefox"]); return Promise.resolve(); } } };
+  const openChrome = sidePanelOpener({ chrome: chromeSP, windowId: 7 });
+  if (openChrome) openChrome();
+  ok("Chrome opens the global side panel of this window",
+    typeof openChrome === "function" && calls.length === 1 && calls[0][0] === "chrome" &&
+    JSON.stringify(calls[0][1]) === '{"windowId":7}');
+  ok("Chrome without a window id yet offers no opener", sidePanelOpener({ chrome: chromeSP }) === null);
+  const openFf = sidePanelOpener({ chrome: {}, browser: ffSB });
+  if (openFf) openFf();
+  ok("Firefox opens the sidebar", typeof openFf === "function" && calls.length === 2 && calls[1][0] === "firefox");
+  ok("no side panel API, no opener", sidePanelOpener({ chrome: {}, browser: {} }) === null &&
+    sidePanelOpener(undefined) === null);
+}
+// sidePanel.open() and sidebarAction.open() only work inside the click's user
+// gesture: nothing may be awaited before the call.
+const spHandler = (src.match(/\$\("sidePanelBtn"\)\.addEventListener\("click",[\s\S]*?\n\}\);/) || [""])[0];
+ok("the side panel button opens the panel inside the click, then closes the popup",
+  spHandler !== "" && !/\bawait\b/.test(spHandler) && /open\(\)/.test(spHandler) &&
+  spHandler.indexOf("open()") < spHandler.indexOf(".then(") && /window\.close\(\)/.test(spHandler));
+ok("the poll is rescheduled from pollDelay and resumes when the page shows again",
+  /pollDelay\(IS_PANEL, document\.hidden\)/.test(src) && /visibilitychange/.test(src) &&
+  !/setInterval\(refresh/.test(src));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

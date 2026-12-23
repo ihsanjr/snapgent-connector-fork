@@ -10,7 +10,7 @@
       "strict_min_version": "128.0"
     }
   },
-  "permissions": ["storage", "tabs", "nativeMessaging"],
+  "permissions": ["storage", "tabs", "nativeMessaging", "sidePanel"],
   "host_permissions": [
     "https://chat.deepseek.com/*",
     "https://deepseek.com/*",
@@ -57,6 +57,15 @@
       "48": "icon48.png",
       "128": "icon.png"
     }
+  },
+  "side_panel": {
+    "default_path": "popup.html"
+  },
+  "sidebar_action": {
+    "default_panel": "popup.html",
+    "default_title": "Sub-In Connect",
+    "default_icon": "icon48.png",
+    "open_at_install": false
   },
   "content_scripts": [
     {

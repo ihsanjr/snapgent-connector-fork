@@ -20,6 +20,11 @@ All notable changes to snapgentV3 Free are documented here.
 - **Copy status report** (Bridge tab) copies versions, connection state, servers, providers and
   counts as plain text for a bug report. It holds no tokens and no tool arguments.
 - **Copy button for the gateway URL** (Bridge tab), next to the endpoint it copies.
+- **Side panel.** The panel button in the popup header docks the same page as Chrome's side
+  panel (Chrome 116 or later, new `sidePanel` permission) or Firefox's sidebar, so approvals
+  stay in view while you work in the chat. Docked, it fills the panel and polls the status every
+  10 s instead of 2 s; the background still pushes changes at once. Polling pauses while the page
+  is hidden.
 
 ## [3.12.0] - 2026-11-30
 
