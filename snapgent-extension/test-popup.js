@@ -309,6 +309,8 @@ ok("no em dash in the page or its script", !/\u2014/.test(html) && !/\u2014/.tes
 ok("no emoji in the page or its script",
   !/\p{Extended_Pictographic}/u.test(html.replace(/<!--[\s\S]*?-->/g, "")) && !/\p{Extended_Pictographic}/u.test(src));
 ok("popup.html keeps copy-gateway-key-btn (test-background.js pins it)", html.includes('id="copy-gateway-key-btn"'));
+// A file name such as auth-token must not break at its hyphen across two lines.
+ok("inline code chips never wrap inside a name", /code\.inline\s*\{[^}]*white-space:\s*nowrap/.test(html));
 
 // ── 8. Side panel (Chrome) and sidebar (Firefox) ───────────────────────────
 // The same page runs as the toolbar popup or docked beside the tab. A header
@@ -316,6 +318,15 @@ ok("popup.html keeps copy-gateway-key-btn (test-background.js pins it)", html.in
 // stays open for hours and every status call made while the bridge is offline
 // starts a reconnect in the background.
 const manifest = JSON.parse(fs.readFileSync(__dirname + "/manifest.json", "utf8"));
+// Docked, the page can be narrower than the 360 px popup: Chrome's side panel
+// goes down to 320 px and Firefox's sidebar lower still (the body stops at 280).
+const segRule = (html.match(/fieldset\.seg \{[^}]*\}/) || [""])[0];
+ok("the approval mode control wraps its labels instead of running out of its card",
+  /grid-template-columns: minmax\(min-content, 1fr\) minmax\(min-content, max-content\) minmax\(min-content, 1fr\)/.test(segRule) &&
+  !/\.seg-opt span \{[^}]*white-space: nowrap/.test(html));
+const narrowAt = html.indexOf("@media (max-width: 339px)");
+ok("two-column rows stack when the docked page is narrower than the popup",
+  narrowAt > 0 && /\.grid-2 \{ grid-template-columns: 1fr; \}/.test(html.slice(narrowAt, narrowAt + 300)));
 ok("the manifest asks for the sidePanel permission",
   Array.isArray(manifest.permissions) && manifest.permissions.includes("sidePanel"));
 ok("the manifest keeps nativeMessaging (test_security.py pins it)",
@@ -411,6 +422,63 @@ if (aloaded && abox.out) {
 }
 ok("renderAuth takes its wording from authMessage",
   /setText\(authMsg, authMessage\(s\)\)/.test(liftFunction("renderAuth")));
+
+// ── 10. A page docked for hours does not act on stale state ────────────────
+// The popup lived seconds; the side panel lives for hours, next to popups
+// that change the same settings.
+const kbox = {};
+let kloaded = false;
+try {
+  vm.runInNewContext(liftFunction("authStateKey") + "\nthis.out = { authStateKey };", kbox);
+  kloaded = true;
+} catch (e) {
+  console.error(e.message);
+}
+ok("popup.js defines authStateKey", kloaded && kbox.out);
+if (kloaded && kbox.out) {
+  const { authStateKey } = kbox.out;
+  const a = authStateKey({ connected: true, hasBridgeToken: true, authNeeded: false, authHalted: false });
+  ok("the auth key changes when the connection or pairing state changes",
+    a !== authStateKey({ connected: false, hasBridgeToken: true, authNeeded: true, authHalted: true }) &&
+    a !== authStateKey({ connected: true, hasBridgeToken: false }) &&
+    a === authStateKey({ connected: true, hasBridgeToken: true, authNeeded: false, authHalted: false, tools: 9 }));
+}
+// A click on Pair hands the card to the user only until the auth state moves:
+// then the automatic rule shows it when pairing is needed and hides it after.
+const authBody = liftFunction("renderAuth");
+ok("renderAuth drops the manual flag when the auth state changes",
+  /authStateKey\(s\)/.test(authBody) && /delete authCard\.dataset\.manual/.test(authBody));
+
+// The background merges presets per provider, so the page sends only the one
+// it edits; sending its whole cached map put back presets another page had
+// changed since this one loaded.
+{
+  const saveSrc = liftFunction("savePickerPrefs");
+  const sent = [];
+  const sbox = {
+    pickerProviderEl: { value: "gemini" },
+    tempPoolToggle: { checked: true },
+    pickerModelEl: { value: " 4 Argon " },
+    pickerThinkingEl: { value: "high" },
+    cachedBrowserPrefs: { temporaryPool: true, defaultProvider: "gemini",
+      providerPresets: { aimode: { model: "stale", thinking: "" }, gemini: { model: "old", thinking: "" } } },
+    sendBg: (p) => sent.push(p),
+    showSaved: () => {},
+  };
+  let ran = false;
+  try {
+    vm.runInNewContext(saveSrc + "\nsavePickerPrefs('Preset saved');", sbox);
+    ran = true;
+  } catch (e) {
+    console.error(e.message);
+  }
+  const p = ran && sent[0] && sent[0].prefs;
+  ok("a saved preset carries only the provider being edited",
+    !!p && sent[0].type === "set_browser_prefs" && JSON.stringify(Object.keys(p.providerPresets)) === '["gemini"]' &&
+    p.providerPresets.gemini.model === "4 Argon" && p.providerPresets.gemini.thinking === "high");
+}
+ok("the page follows storage changes to the handoff order and the browser prefs",
+  /chrome\.storage\.onChanged\.addListener/.test(src) && /zsHandoffPrefs/.test(src) && /zs_browser_prefs/.test(src));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

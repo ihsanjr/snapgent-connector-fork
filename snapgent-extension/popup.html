@@ -204,17 +204,19 @@
     .action-sub { font-size: 12px; color: var(--text-2); }
 
     /* ── approval mode ───────────────────────────────────────────────────── */
+    /* The middle label gets its full width when there is room and wraps when
+       there is not (a narrow side panel), so no option leaves the card. */
     fieldset.seg {
-      display: grid; grid-template-columns: minmax(64px, 1fr) auto minmax(64px, 1fr); gap: 4px;
+      display: grid; grid-template-columns: minmax(min-content, 1fr) minmax(min-content, max-content) minmax(min-content, 1fr); gap: 4px;
       margin: 0; padding: 4px; min-width: 0;
       border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
     }
-    .seg-opt { position: relative; display: block; }
+    .seg-opt { position: relative; display: grid; }
     .seg-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
     .seg-opt span {
       display: flex; align-items: center; justify-content: center;
-      min-height: 34px; padding: 0 10px; border-radius: 7px; white-space: nowrap;
-      font-size: 12.5px; font-weight: 600; text-align: center; color: var(--text-2);
+      min-height: 34px; padding: 4px 10px; border-radius: 7px;
+      font-size: 12.5px; font-weight: 600; line-height: 1.2; text-align: center; color: var(--text-2);
     }
     .seg-opt:hover span { color: var(--text); background: var(--surface-3); }
     .seg-opt input:checked + span { color: var(--text); background: var(--surface); box-shadow: 0 0 0 1px var(--line-strong); }
@@ -329,7 +331,7 @@
     table.mini td { padding: 5px 0; border-bottom: 1px solid var(--line); }
     table.mini th:not(:first-child), table.mini td:not(:first-child) { text-align: right; }
     .cooldown-line { margin: 8px 0 0; font-size: 12px; color: var(--warn); }
-    code.inline { padding: 1px 5px; border-radius: 5px; font: 12px var(--mono); background: var(--surface-2); border: 1px solid var(--line); }
+    code.inline { padding: 1px 5px; border-radius: 5px; font: 12px var(--mono); background: var(--surface-2); border: 1px solid var(--line); white-space: nowrap; }
     a { color: var(--text-2); }
     a:hover { color: var(--text); }
 
@@ -338,6 +340,13 @@
       flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
       padding: 6px 14px; border-top: 1px solid var(--line); background: var(--surface);
       font-size: 12px; color: var(--muted);
+    }
+
+    /* A docked page narrower than the popup (Chrome's side panel goes down to
+       320 px, Firefox's sidebar lower): two-column rows stack, so a button such
+       as Emergency stop never runs out of its card. */
+    @media (max-width: 339px) {
+      .grid-2 { grid-template-columns: 1fr; }
     }
 
     @media (prefers-reduced-motion: reduce) {

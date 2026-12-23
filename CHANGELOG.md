@@ -27,12 +27,18 @@ All notable changes to snapgentV3 Free are documented here.
   panel (Chrome 116 or later, new `sidePanel` permission) or Firefox's sidebar, so approvals
   stay in view while you work in the chat. Docked, it fills the panel and polls the status every
   10 s instead of 2 s; the background still pushes changes at once. Polling pauses while the page
-  is hidden.
+  is hidden. Below 340 px wide, two-column rows stack and the approval mode labels wrap, so the
+  page fits a panel down to 280 px.
 
 ### Fixed
 - **Pairing card on a fresh install.** With no token stored, the popup said "Auto-reconnect
   paused after a 401" although no request had been made. It now shows that line only when the
   bridge refused a token.
+- **A docked panel follows changes made elsewhere.** A side panel left open for hours now picks
+  up a Handoff order or worker preset saved from the popup, instead of saving its older copy over
+  it later. Saving a worker preset sends only the AI being edited, so it can no longer put back an
+  older preset of another AI. A pairing card closed by hand comes back when pairing is needed again.
+- **File names in the pairing card** no longer break across two lines at a hyphen.
 
 ## [3.12.0] - 2026-11-30
 

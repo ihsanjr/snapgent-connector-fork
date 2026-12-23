@@ -245,6 +245,13 @@ function authMessage(s) {
   return "";
 }
 
+// Changes whenever the connection or pairing state does. A click on Pair hands
+// the pairing card to the user only until this key moves.
+function authStateKey(s) {
+  const st = s && typeof s === "object" ? s : {};
+  return [st.connected, st.hasBridgeToken, st.authNeeded, st.authHalted].map((v) => (v ? "1" : "0")).join("");
+}
+
 // The same page runs as the toolbar popup and docked beside the tab (Chrome's
 // side panel, Firefox's sidebar). Only the popup is among the popup views;
 // without getViews the page counts as the popup.
@@ -976,8 +983,15 @@ $("copyReportBtn").addEventListener("click", () => {
 // ── pairing and bridge controls ────────────────────────────────────────────
 function renderAuth(s) {
   const authCard = $("authCard");
-  if (authCard && !authCard.dataset.manual) {
-    authCard.hidden = !(!s.connected && (!s.hasBridgeToken || s.authNeeded || s.authHalted));
+  if (authCard) {
+    const key = authStateKey(s);
+    if (authCard.dataset.authKey !== key) {
+      delete authCard.dataset.manual;
+      authCard.dataset.authKey = key;
+    }
+    if (!authCard.dataset.manual) {
+      authCard.hidden = !(!s.connected && (!s.hasBridgeToken || s.authNeeded || s.authHalted));
+    }
   }
   const authMsg = $("authMsg");
   if (authMsg) {
@@ -1249,13 +1263,14 @@ function showSaved(text, failed) {
   savedTimer = setTimeout(() => setText(pickerSaveStatusEl, ""), 2200);
 }
 
+// The background merges presets per provider, so only the edited one is sent:
+// the rest of this page's copy may be older than what another page saved.
 function savePickerPrefs(statusLabel) {
   const prov = pickerProviderEl.value;
   const prefs = {
     temporaryPool: Boolean(tempPoolToggle.checked),
     defaultProvider: prov,
     providerPresets: {
-      ...(cachedBrowserPrefs && cachedBrowserPrefs.providerPresets ? cachedBrowserPrefs.providerPresets : {}),
       [prov]: { model: pickerModelEl.value.trim(), thinking: pickerThinkingEl.value },
     },
   };
@@ -1283,6 +1298,17 @@ pickerModelEl.addEventListener("keydown", (e) => {
 sendBg({ type: "get_browser_prefs" }, (res) => {
   if (res && res.ok && res.prefs) applyPrefsToPicker(res.prefs, false);
 });
+// The background writes zs_browser_prefs on every save, from any page. A field
+// being edited here keeps its text; the cache still moves on.
+try {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes.zs_browser_prefs) return;
+    const next = changes.zs_browser_prefs.newValue;
+    if (!next || typeof next !== "object") return;
+    if ([pickerProviderEl, pickerModelEl, pickerThinkingEl].includes(document.activeElement)) cachedBrowserPrefs = next;
+    else applyPrefsToPicker(next, false);
+  });
+} catch (_) {}
 
 // ── workers: auto-handoff (zsHandoffPrefs, read by core/handoff.js) ─────────
 function refreshHandoffStatus() {
@@ -1391,15 +1417,22 @@ function refreshHandoffStatus() {
     draw({ key: id, move: "up" });
   });
 
+  function applyPrefs(stored) {
+    const p = stored && typeof stored === "object" ? stored : {};
+    enabledEl.checked = p.enabled !== false;
+    rows = handoffRows(Array.isArray(p.order) && p.order.length ? p.order : KNOWN_AIS, KNOWN_AIS);
+    const hops = String(p.maxHops || 3);
+    if (!Array.from(hopsEl.options).some((o) => o.value === hops)) hopsEl.appendChild(el("option", "", hops));
+    hopsEl.value = hops;
+    draw(null);
+  }
+
   try {
-    chrome.storage.local.get(KEY, (r) => {
-      const p = (r && r[KEY]) || {};
-      enabledEl.checked = p.enabled !== false;
-      rows = handoffRows(Array.isArray(p.order) && p.order.length ? p.order : KNOWN_AIS, KNOWN_AIS);
-      const hops = String(p.maxHops || 3);
-      if (!Array.from(hopsEl.options).some((o) => o.value === hops)) hopsEl.appendChild(el("option", "", hops));
-      hopsEl.value = hops;
-      draw(null);
+    chrome.storage.local.get(KEY, (r) => applyPrefs(r && r[KEY]));
+    // Another page (the popup next to a docked panel) may change the order;
+    // applying it here keeps this page from saving its older copy over it.
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes[KEY]) applyPrefs(changes[KEY].newValue);
     });
   } catch (_) {
     draw(null);
