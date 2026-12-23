@@ -19,7 +19,9 @@ The core never touches a site's DOM directly; each AI site has one provider file
 manifest.json          content scripts per site, host permissions, pinned key
 background.js          service worker: bridge WebSocket (tokens over Sec-WebSocket-Protocol),
                        subagent tabs, Context Relay orchestration, Native Messaging pairing
-popup.html / popup.js  connection, worker pool, Context Relay, approval mode, emergency stop
+popup.html / popup.js  three tabs: Home (approvals, approval mode, chat actions, subagents,
+                       bridge controls), Workers (worker preset, Context Relay order),
+                       Bridge (servers, AI gateway, traffic, status report); light and dark
 overlay.css            the bar, chips, banners and menus (mint-on-ink theme, light-site variant)
 
 core/config.js         system prompt, feedback strings, tool categories       (global ZS)
@@ -60,6 +62,6 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-chatgpt.js`, `test-gemini.js`, `test-gemini-reminder.js`, `test-meta.js`, `test-aimode.js` | provider reply reading against stub DOMs |
 | `test-gemini-idle.js` | idle callbacks of a hidden Gemini page |
 | `test-chip.js`, `test-hud.js` | chip and bar styling contracts in `overlay.css` / `core/main.js` |
-| `test-popup.js` | popup approval-mode control: stale-background hint, refused changes |
+| `test-popup.js` | popup: approval-mode control (stale-background hint, refused changes), status wording, handoff order list, status report, theme and tab keys, keyed lists, page structure and accessibility |
 
 Each suite prints one line per case and exits non-zero on failure.

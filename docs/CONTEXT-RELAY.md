@@ -67,15 +67,15 @@ The new tab's content script asks for it (`zs-handoff-claim`) 1.5 s after loadin
 
 ## Settings
 
-Extension popup → **Auto-handoff** panel, stored as `zsHandoffPrefs` in `chrome.storage.local`:
+Extension popup → **Workers** tab → **Auto-handoff** card, stored as `zsHandoffPrefs` in `chrome.storage.local`:
 
 | Setting | Default | Meaning |
 |---|---|---|
 | Auto-handoff | on | Off disables automatic moves; the manual button still works |
-| Handoff order | `claude, chatgpt, gemini, deepseek, qwen, kimi, glm, grok, mistral, meta, arena, aimode` | Comma-separated provider ids, tried left to right |
+| Handoff order | `claude, chatgpt, gemini, deepseek, qwen, kimi, glm, grok, mistral, meta, arena, aimode` | A list, tried top to bottom. Move an AI with the arrows, remove it, or add it back; the last one cannot be removed |
 | Max handoffs in a row | 3 | Stops ping-pong when every site is failing |
 
-**⇄ Move task to next AI** in the popup forces a handoff from the active chat tab (reason `manual`, no countdown, ignores the hop limit).
+**Move task to next AI** on the popup's **Home** tab forces a handoff from the active chat tab (reason `manual`, no countdown, ignores the hop limit).
 
 ## Limits
 

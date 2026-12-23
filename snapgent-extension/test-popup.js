@@ -9,13 +9,19 @@
 // set_approval_mode with "unknown message", and the popup snapped back to Ask
 // without a word (measured: the bridge log held no "approval mode" line at all).
 //
-// popup.js is a browser page script, so the two pure helpers are lifted out of
+// The redesign of 2026-12-23 (tabs, themes, side panel, handoff checklist) adds
+// more pure helpers: the status wording, the handoff list, the status report,
+// the theme cycle, tab keys, keyed list rendering and sendBg. They are pinned
+// here the same way.
+//
+// popup.js is a browser page script, so the pure helpers are lifted out of
 // the source and run in a sandbox; the wiring is checked at source level.
 // Run: node test-popup.js
 const fs = require("fs");
 const vm = require("vm");
 
 const src = fs.readFileSync(__dirname + "/popup.js", "utf8");
+const html = fs.readFileSync(__dirname + "/popup.html", "utf8");
 
 let pass = 0;
 let fail = 0;
@@ -101,12 +107,208 @@ if (loaded && box.out) {
 const renderBody = (src.match(/function render\(s\) \{[\s\S]*?\n\}\r?\n/) || [""])[0];
 ok("render() draws the control from approvalModeView",
   /approvalModeView\(s, approvalModeErr\)/.test(renderBody));
-const changeBody = (src.match(/approvalModeSel\.addEventListener\("change"[\s\S]*?\n  \}\);/) || [""])[0];
+// Every way to change the mode (the radio group and the inline Turbo
+// confirmation) goes through one sender, so the three guarantees below hold for
+// all of them.
+const sendBody = liftFunction("requestApprovalMode");
 ok("a failed change records its reason instead of reverting silently",
-  /approvalModeErr = approvalModeError\(/.test(changeBody));
+  /approvalModeErr = approvalModeError\(/.test(sendBody));
 ok("a missing reply (chrome.runtime.lastError) counts as a failure",
-  /chrome\.runtime\.lastError/.test(changeBody));
-ok("a new attempt clears the old reason", /approvalModeErr = "";/.test(changeBody));
+  /chrome\.runtime\.lastError/.test(sendBody));
+ok("a new attempt clears the old reason", /approvalModeErr = "";/.test(sendBody));
+ok("the radio group and the Turbo confirmation both use that sender",
+  (src.match(/requestApprovalMode\(/g) || []).length >= 3);
+// The 2 s refresh used to be harmless because window.confirm() blocked the
+// page. The inline confirmation does not block, so render() must leave the
+// pending choice alone while it is open, or Turbo would snap back to Ask.
+ok("render() leaves the choice alone while the Turbo confirmation is open",
+  /!turboAsk/.test(renderBody));
+ok("the popup never calls window.confirm()", !/window\.confirm\s*\(/.test(src));
+
+// ── 5. Pure helpers of the redesign ────────────────────────────────────────
+const helperNames = [
+  "aiName", "formatAge", "formatDuration", "statusView", "handoffRows", "moveRow",
+  "toggleRow", "handoffOrderOf", "statusReport", "nextTheme", "resolveTheme",
+  "tabIndexFromKey", "syncList",
+];
+const helperSrc = [liftConst("THEMES"), liftConst("KNOWN_AIS"), liftConst("AI_NAMES"),
+  ...helperNames.map(liftFunction)].join("\n");
+const hbox = {};
+let hloaded = true;
+try {
+  vm.runInNewContext(helperSrc + `\nthis.out = { THEMES, KNOWN_AIS, AI_NAMES, ${helperNames.join(", ")} };`, hbox);
+} catch (e) {
+  hloaded = false;
+  console.log("      could not load the redesign helpers: " + e.message);
+}
+ok("popup.js defines the redesign helpers", hloaded && hbox.out);
+
+if (hloaded && hbox.out) {
+  const H = hbox.out;
+  const servers = [{ id: "roblox", alive: true, tools: 24 }, { id: "blender", alive: true, tools: 7 }];
+  const on = {
+    connected: true, canApprove: true, mcpAlive: true, studio: true, studioApp: true,
+    studioProc: true, tools: 24, servers, approvalMode: "ask", activeSubagents: 0,
+  };
+  const views = [];
+  const view = (s) => { const v = H.statusView(s); views.push(v); return v; };
+
+  // statusView: one place that words the bridge state, like the in-page bar.
+  const off = view({ connected: false });
+  ok("offline: red, named, and says what to run",
+    off.tone === "bad" && off.title === "Bridge offline" && /start\.bat/.test(off.detail));
+  ok("pairing needed is named", view({ connected: false, authNeeded: true }).title === "Pairing required");
+  ok("a halted reconnect also asks for pairing", view({ connected: false, authHalted: true }).title === "Pairing required");
+  ok("an extension id mismatch asks for a reload",
+    view({ connected: false, authErrorCode: "forbidden_origin" }).title === "Reload the extension");
+  const good = view(on);
+  ok("connected approver: green, with the role and the tool count of every server",
+    good.tone === "ok" && good.title === "Connected" && /Approver/.test(good.detail) && /31 tools/.test(good.detail));
+  ok("a caller-only connection is named", /Caller-only/.test(view({ ...on, canApprove: false }).detail));
+  ok("running subagents are counted", /2 subagents/.test(view({ ...on, activeSubagents: 2 }).detail));
+  const stopped = view({ ...on, emergencyStopped: true });
+  ok("an emergency stop is red and named", stopped.tone === "bad" && stopped.title === "Emergency stop is on");
+  const plugin = view({ ...on, studio: false, studioApp: false, studioProc: true });
+  ok("Studio open but its plugin silent: amber, with the fix that works",
+    plugin.tone === "warn" && plugin.title === "Studio not connected" && /Assistant Settings > MCP Servers/.test(plugin.detail));
+  ok("Studio closed says to open it",
+    /Open Roblox Studio/.test(view({ ...on, studio: false, studioApp: false, studioProc: false }).detail));
+  ok("Studio with no place says to open a place",
+    view({ ...on, studio: false, studioApp: true }).title === "No place open in Studio");
+  const addon = view({ ...on, servers: [{ id: "roblox", alive: false, tools: 0 }, servers[1]] });
+  ok("Roblox down but another server alive: amber and usable",
+    addon.tone === "warn" && addon.title === "Connected without Roblox Studio" && /other MCP servers/i.test(addon.detail));
+  ok("Roblox down and nothing else: amber, open Studio",
+    view({ ...on, mcpAlive: false, tools: 0, servers: [{ id: "roblox", alive: false, tools: 0 }] }).title === "Open Roblox Studio");
+  ok("an old bridge without per-server health still reads connected",
+    view({ connected: true, canApprove: true, mcpAlive: true, tools: 12 }).title === "Connected");
+  ok("no status text uses an em dash", views.every((v) => !/\u2014/.test(v.title + v.detail)));
+
+  // Handoff checklist: the storage schema stays { enabled, maxHops, order }.
+  const rows = H.handoffRows(["chatgpt", "claude"], H.KNOWN_AIS);
+  ok("saved order comes first, ticked",
+    rows[0].id === "chatgpt" && rows[0].on && rows[1].id === "claude" && rows[1].on);
+  ok("every other known AI follows, unticked",
+    rows.length === H.KNOWN_AIS.length && rows.slice(2).every((r) => !r.on));
+  const custom = H.handoffRows(["mycustom", "claude"], H.KNOWN_AIS);
+  ok("an id the popup does not know is kept", custom[0].id === "mycustom" && custom[0].on);
+  ok("duplicates, case and blanks are cleaned",
+    H.handoffRows(["Claude", "claude", " "], H.KNOWN_AIS).filter((r) => r.id === "claude").length === 1);
+  ok("an unknown id is shown by its id", H.aiName("mycustom") === "mycustom" && H.aiName("chatgpt") === "ChatGPT");
+  const moved = H.moveRow(rows, 1, -1);
+  ok("moveRow swaps neighbours", moved[0].id === "claude" && moved[1].id === "chatgpt");
+  ok("moveRow ignores a move past the ends", H.moveRow(rows, 0, -1)[0].id === "chatgpt");
+  const unticked = H.toggleRow(rows, 0, false);
+  ok("unticking moves the row to the top of the unticked group",
+    unticked[0].id === "claude" && unticked[1].id === "chatgpt" && !unticked[1].on);
+  const ticked = H.toggleRow(rows, 2, true);
+  ok("ticking moves the row to the end of the ticked group",
+    ticked[2].id === rows[2].id && ticked[2].on && !ticked[3].on);
+  const single = H.handoffRows(["claude"], H.KNOWN_AIS);
+  ok("the last ticked AI cannot be unticked (an empty order would silently become the default)",
+    H.toggleRow(single, 0, false)[0].on === true);
+  ok("handoffOrderOf keeps only ticked ids, in order",
+    JSON.stringify(H.handoffOrderOf(ticked)) === JSON.stringify(["chatgpt", "claude", rows[2].id]));
+
+  // Status report: plain text a user can paste into a bug report.
+  const secretStatus = {
+    ...on, bridgeVersion: "3.12.0", gatewayUrl: "http://127.0.0.1:17614/v1",
+    aiProviders: [{ id: "aimode", enabled: true, defaultModel: "4 Carbon" }],
+    pendingApprovals: [{ approval_id: "a1", server: "ide", tool: "write_file", arguments_preview: "SECRET-ARG", args_hash: "HASH-1" }],
+    bridgeToken: "tok-123", approverToken: "tok-456",
+  };
+  const report = H.statusReport(secretStatus, { total_requests: 5, total_errors: 1 }, "3.12.0");
+  ok("the report names versions, state, mode, servers and providers",
+    /Sub-In Connect 3\.12\.0/.test(report) && /bridge v3\.12\.0/.test(report) && /Connected/.test(report) &&
+    /ask/.test(report) && /roblox/.test(report) && /aimode/.test(report));
+  ok("the report never carries tool arguments, hashes or tokens",
+    !/SECRET-ARG|HASH-1|tok-123|tok-456/.test(report));
+  ok("an offline report says so", /offline/i.test(H.statusReport({ connected: false }, null, "3.12.0")));
+
+  // Theme and tabs.
+  ok("the theme button cycles auto, light, dark",
+    H.nextTheme("auto") === "light" && H.nextTheme("light") === "dark" && H.nextTheme("dark") === "auto" &&
+    H.nextTheme("bogus") === "auto");
+  ok("auto follows the system; a choice wins",
+    H.resolveTheme("auto", true) === "dark" && H.resolveTheme("auto", false) === "light" &&
+    H.resolveTheme("light", true) === "light" && H.resolveTheme("dark", false) === "dark");
+  ok("arrow keys wrap across the tabs",
+    H.tabIndexFromKey("ArrowRight", 2, 3) === 0 && H.tabIndexFromKey("ArrowLeft", 0, 3) === 2);
+  ok("Home and End jump to the ends, other keys do nothing",
+    H.tabIndexFromKey("Home", 2, 3) === 0 && H.tabIndexFromKey("End", 0, 3) === 2 && H.tabIndexFromKey("a", 1, 3) === -1);
+
+  // syncList keeps rows by key, so a refresh never rebuilds what the user points at.
+  function fakeList() {
+    const list = { children: [] };
+    list.insertBefore = (node, ref) => {
+      const at = list.children.indexOf(node);
+      if (at >= 0) list.children.splice(at, 1);
+      const idx = ref ? list.children.indexOf(ref) : -1;
+      if (idx < 0) list.children.push(node); else list.children.splice(idx, 0, node);
+      node.parent = list;
+    };
+    return list;
+  }
+  function fakeNode(label) {
+    const node = { dataset: {}, label };
+    node.remove = () => {
+      const i = node.parent.children.indexOf(node);
+      if (i >= 0) node.parent.children.splice(i, 1);
+    };
+    return node;
+  }
+  const list = fakeList();
+  let built = 0;
+  const build = (item) => { built++; return fakeNode(item.id); };
+  const update = (node, item) => { node.text = item.text; };
+  H.syncList(list, [{ id: "a", text: "1" }, { id: "b", text: "2" }], (x) => x.id, build, update);
+  const firstA = list.children[0];
+  H.syncList(list, [{ id: "b", text: "3" }, { id: "a", text: "4" }], (x) => x.id, build, update);
+  ok("syncList builds each key once and reorders in place",
+    built === 2 && list.children[1] === firstA && list.children[0].text === "3" && firstA.text === "4");
+  H.syncList(list, [{ id: "a", text: "5" }], (x) => x.id, build, update);
+  ok("syncList removes rows whose key is gone", list.children.length === 1 && list.children[0] === firstA);
+}
+
+// ── 6. sendBg always answers, so a failed action never leaves a button dead ─
+{
+  const sendSrc = liftFunction("sendBg");
+  const run = (chrome) => {
+    const sbox = { chrome, got: "unset" };
+    vm.runInNewContext(sendSrc + "\nsendBg({ type: 'x' }, (r) => { got = r; });", sbox);
+    return sbox.got;
+  };
+  const failing = { runtime: { lastError: { message: "no receiver" }, sendMessage: (p, cb) => cb(undefined) } };
+  ok("sendBg calls back with undefined on chrome.runtime.lastError", sendSrc && run(failing) === undefined);
+  const throwing = { runtime: { sendMessage: () => { throw new Error("context invalidated"); } } };
+  ok("sendBg calls back with undefined when sendMessage throws", sendSrc && run(throwing) === undefined);
+  const fine = { runtime: { sendMessage: (p, cb) => cb({ ok: true }) } };
+  ok("sendBg passes a real reply through", sendSrc && JSON.stringify(run(fine)) === '{"ok":true}');
+}
+
+// ── 7. The page itself ─────────────────────────────────────────────────────
+// Both document.getElementById("x") and the $("x") shorthand count.
+const usedIds = [...new Set([...src.matchAll(/(?:getElementById|\$)\("([^"]+)"\)/g)].map((m) => m[1]))];
+const missing = usedIds.filter((id) => !html.includes(`id="${id}"`));
+ok("every id popup.js looks up exists in popup.html" + (missing.length ? ` (missing: ${missing.join(", ")})` : ""),
+  usedIds.length > 0 && missing.length === 0);
+ok("the page has a language, a title and the four landmarks",
+  /<html lang="en"/.test(html) && /<title>[^<]+<\/title>/.test(html) &&
+  /<header/.test(html) && /<nav/.test(html) && /<main/.test(html) && /<footer/.test(html));
+ok("the page has exactly one h1", (html.match(/<h1[\s>]/g) || []).length === 1);
+ok("tabs follow the ARIA tab pattern",
+  /role="tablist"/.test(html) && (html.match(/role="tab"/g) || []).length === 3 &&
+  (html.match(/role="tabpanel"/g) || []).length === 3 && /aria-selected/.test(html) && /aria-controls/.test(html));
+const iconButtons = html.match(/<button[^>]*class="[^"]*icon-btn[^"]*"[^>]*>/g) || [];
+ok("every icon-only button has an accessible name",
+  iconButtons.length > 0 && iconButtons.every((b) => /aria-label="[^"]+"/.test(b)));
+ok("decorative svg icons are hidden from screen readers",
+  (html.match(/<svg/g) || []).length === (html.match(/<svg[^>]*aria-hidden="true"/g) || []).length);
+ok("motion stops under prefers-reduced-motion", /prefers-reduced-motion: reduce/.test(html));
+ok("no em dash in the page or its script", !/\u2014/.test(html) && !/\u2014/.test(src));
+ok("no emoji in the page or its script",
+  !/\p{Extended_Pictographic}/u.test(html.replace(/<!--[\s\S]*?-->/g, "")) && !/\p{Extended_Pictographic}/u.test(src));
+ok("popup.html keeps copy-gateway-key-btn (test-background.js pins it)", html.includes('id="copy-gateway-key-btn"'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

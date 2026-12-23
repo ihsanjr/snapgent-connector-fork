@@ -2,6 +2,25 @@
 
 All notable changes to snapgentV3 Free are documented here.
 
+## [Unreleased]
+
+### Changed
+- **Popup redesign.** The popup is split into three tabs. **Home** holds pending approvals, the
+  approval mode, chat actions, subagents, browser cooldowns and bridge controls. **Workers** holds
+  the worker model preset and Auto-handoff, whose Handoff order is now a list with up, down,
+  remove and add controls instead of a comma-separated text field. **Bridge** holds the MCP
+  servers, the AI gateway endpoint and providers, gateway traffic and a status report. A badge on
+  Home and a strip under the tabs show waiting approvals from any tab. The popup follows the
+  system light or dark theme, or the theme picked with the header button. Turbo asks for
+  confirmation inside the popup instead of a browser dialog. Lists update in place, so focus,
+  hover and scroll stay put during the 2 s status refresh. The page has landmarks, one heading
+  per card, ARIA tabs with arrow-key navigation, labelled icon buttons and reduced motion.
+
+### Added
+- **Copy status report** (Bridge tab) copies versions, connection state, servers, providers and
+  counts as plain text for a bug report. It holds no tokens and no tool arguments.
+- **Copy button for the gateway URL** (Bridge tab), next to the endpoint it copies.
+
 ## [3.12.0] - 2026-11-30
 
 First release under the name **Sub-In Connect** (fork of herdodp/snapgent-connector). Merges upstream V3.9.12 to V3.9.15 and adds Context Relay, Android control and Sub-In Remote.

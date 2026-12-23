@@ -3,667 +3,638 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sub-In Connect</title>
   <style>
+    /* Palette: the Sub-In mint (#34d399) on ink, as in the in-page bar and chips
+       (overlay.css), and the overlay's warm cream for light mode. Colour marks
+       state only: green ok, amber needs attention, red stopped or failed. The
+       accent is kept for focus, the current tab and the one main action of a card. */
     :root {
-      --bg: #0b1020;
-      --surface: #131b30;
-      --surface-2: #1b2542;
-      --border: rgba(255, 255, 255, 0.08);
-      --text: #e8e8ec;
-      --muted: rgba(232, 232, 236, 0.6);
+      color-scheme: dark;
+      --bg: #07120e;
+      --surface: #0d1b16;
+      --surface-2: #132620;
+      --surface-3: #1b3229;
+      --line: #213a31;
+      --line-strong: #2f4d42;
+      --text: #e4f1eb;
+      --text-2: #a9bfb6;
+      --muted: #8aa197;
       --accent: #34d399;
+      --accent-ink: #04130d;
       --ok: #3ddc97;
-      --warn: #ffb454;
-      --bad: #ff6b6b;
-      --radius: 10px;
+      --warn: #f5b454;
+      --warn-ink: #1d1300;
+      --bad: #ff7a7a;
+      --warn-soft: rgba(245, 180, 84, 0.12);
+      --bad-soft: rgba(255, 122, 122, 0.12);
+      --warn-line: rgba(245, 180, 84, 0.45);
+      --bad-line: rgba(255, 122, 122, 0.45);
+      --focus: #6ee7b7;
+      --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f7f3ea;
+      --surface: #ffffff;
+      --surface-2: #f3eee2;
+      --surface-3: #e9e2d1;
+      --line: #e3dccb;
+      --line-strong: #cfc6b0;
+      --text: #16302a;
+      --text-2: #3b5a50;
+      --muted: #566d63;
+      --accent: #047857;
+      --accent-ink: #ffffff;
+      --ok: #047857;
+      --warn: #8f5200;
+      --warn-ink: #ffffff;
+      --bad: #b42318;
+      --warn-soft: rgba(143, 82, 0, 0.09);
+      --bad-soft: rgba(180, 35, 24, 0.07);
+      --warn-line: rgba(143, 82, 0, 0.40);
+      --bad-line: rgba(180, 35, 24, 0.40);
+      --focus: #047857;
     }
 
     * { box-sizing: border-box; }
-
+    html, body { margin: 0; }
+    /* Popup: a fixed frame, so switching tabs never resizes the window. The side
+       panel (html.is-panel) fills whatever width and height it is given. */
     body {
-      width: 340px;
-      margin: 0;
-      overflow-x: hidden;
-      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      width: 360px;
+      height: 580px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font: 13px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
       background: var(--bg);
       color: var(--text);
       -webkit-font-smoothing: antialiased;
     }
+    html.is-panel body { width: auto; min-width: 280px; height: 100vh; }
 
-    .wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      padding: 14px;
+    button, select, summary, label:has(input), input[type="checkbox"], input[type="radio"] { cursor: pointer; }
+    button:disabled, select:disabled, input:disabled, fieldset:disabled label { cursor: not-allowed; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    [hidden] { display: none !important; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
     }
-
-    /* Header */
-    header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    h1 .logo { align-self: center; border-radius: 5px; }
-    .fork-note {
-      margin: 10px 0 0;
-      font-size: 12px;
-      color: var(--muted);
-      text-align: center;
-    }
-    .fork-note a { color: var(--muted); }
-    h1 {
-      display: flex;
-      align-items: baseline;
-      gap: 8px;
-      margin: 0;
-      font-size: 15px;
-      font-weight: 700;
-      letter-spacing: 0.2px;
-    }
-    .ver {
-      font-size: 10px;
-      font-weight: 500;
-      color: var(--muted);
-    }
-    .badge {
-      font-size: 10px;
-      font-weight: 600;
-      padding: 3px 8px;
-      border-radius: 999px;
-      color: var(--accent);
-      background: rgba(52, 211, 153, 0.12);
-      border: 1px solid rgba(52, 211, 153, 0.3);
+    .ic {
+      width: 16px; height: 16px; flex: none;
+      fill: none; stroke: currentColor; stroke-width: 1.6;
+      stroke-linecap: round; stroke-linejoin: round;
     }
 
-    /* Card */
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 12px;
-    }
-
-    .status {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-    }
+    /* ── header: name, status line, tabs ─────────────────────────────────── */
+    .top { flex: none; background: var(--surface); border-bottom: 1px solid var(--line); }
+    .brand { display: flex; align-items: center; gap: 8px; padding: 8px 8px 0 14px; }
+    .logo { flex: none; border-radius: 6px; }
+    h1 { margin: 0; font-size: 14px; font-weight: 700; }
+    .spacer { flex: 1; }
+    .status { display: flex; align-items: flex-start; gap: 10px; padding: 6px 14px 10px; }
     .dot {
-      flex: none;
-      width: 9px;
-      height: 9px;
-      margin-top: 4px;
-      border-radius: 50%;
+      flex: none; width: 10px; height: 10px; margin-top: 5px; border-radius: 50%;
       background: var(--muted);
-      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.05);
-      transition: background 0.2s, box-shadow 0.2s;
     }
-    .dot.ok   { background: var(--ok);   box-shadow: 0 0 0 3px rgba(61, 220, 151, 0.18); }
-    .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px rgba(255, 180, 84, 0.18); }
-    .dot.bad  { background: var(--bad);  box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.18); }
-
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.bad { background: var(--bad); }
     .status-text { min-width: 0; flex: 1; }
-    #state {
-      font-size: 12.5px;
-      font-weight: 600;
-      line-height: 1.4;
-      overflow-wrap: anywhere;
+    #state { font-size: 14px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
+    #tools { margin-top: 1px; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+    .tabs-nav { padding: 0 6px; }
+    .tabs { display: flex; gap: 2px; }
+    .tab {
+      position: relative; flex: 1;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 38px; padding: 0 8px; border: 0; border-radius: 8px 8px 0 0;
+      background: transparent; color: var(--text-2);
+      font: inherit; font-size: 13px; font-weight: 600;
     }
-    #tools {
-      margin-top: 2px;
-      font-size: 11.5px;
-      color: var(--muted);
-      overflow-wrap: anywhere;
+    .tab:hover { color: var(--text); background: var(--surface-2); }
+    .tab[aria-selected="true"] { color: var(--text); font-weight: 700; }
+    .tab[aria-selected="true"]::after {
+      content: ""; position: absolute; left: 14px; right: 14px; bottom: 0;
+      height: 3px; border-radius: 3px 3px 0 0; background: var(--accent);
     }
-
-    #servers,
-    #gateway {
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px solid var(--border);
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 11px;
-      line-height: 1.6;
-      color: var(--muted);
-      white-space: pre-line;
-      overflow-wrap: anywhere;
-    }
-    #servers:empty,
-    #gateway:empty { display: none; }
-
-    /* Buttons */
-    .actions {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
-    .actions .full { grid-column: 1 / -1; }
-
-    button {
-      width: 100%;
-      min-height: 36px;
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      cursor: pointer;
-      font: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text);
-      background: var(--surface-2);
-      transition: background 0.15s, transform 0.05s, border-color 0.15s;
-    }
-    button:hover { background: #30303a; border-color: rgba(255, 255, 255, 0.16); }
-    button:active { transform: translateY(1px); }
-    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-    button.danger {
-      color: var(--bad);
-      border-color: rgba(255, 107, 107, 0.35);
-      background: rgba(255, 107, 107, 0.1);
-    }
-    button.danger:hover {
-      background: rgba(255, 107, 107, 0.18);
-      border-color: rgba(255, 107, 107, 0.55);
-    }
-    button[hidden] { display: none; }
-
-    /* Live Subagent Monitor */
-    .subagents-card[hidden] { display: none; }
-    .subagents-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 8px;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.3px;
-      text-transform: uppercase;
-      color: var(--muted);
-    }
-    .subagents-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      max-height: 170px;
-      overflow-y: auto;
-    }
-    .sa-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 8px;
-      border-radius: 8px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-    }
-    .sa-meta { min-width: 0; flex: 1; }
-    .sa-title {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11.5px;
-      font-weight: 600;
-      color: var(--text);
-    }
-    .sa-stage {
-      font-size: 10px;
-      font-weight: 600;
-      padding: 1px 6px;
-      border-radius: 999px;
-      color: var(--accent);
-      background: rgba(52, 211, 153, 0.14);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 120px;
-    }
-    .sa-sub {
-      margin-top: 2px;
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 10px;
-      color: var(--muted);
-    }
-    .sa-btns {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex: none;
-    }
-    .sa-btn {
-      width: auto;
-      min-height: 24px;
-      padding: 3px 7px;
-      font-size: 10.5px;
-      border-radius: 6px;
+    .tab:focus-visible { outline-offset: -2px; }
+    .count {
+      min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
+      font-size: 12px; font-weight: 700; line-height: 20px; text-align: center;
+      background: var(--warn); color: var(--warn-ink);
     }
 
-    /* Cooldowns & Gateway Metrics */
-    .panel-card[hidden] { display: none; }
-    .panel-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 8px;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.3px;
-      text-transform: uppercase;
-      color: var(--muted);
+    /* Approvals waiting while another tab is open: one strip, not a jump. */
+    .review {
+      flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 8px 6px 14px; font-weight: 600;
+      background: var(--warn-soft); border-bottom: 1px solid var(--warn-line);
     }
-    .panel-link {
-      width: auto;
-      min-height: 22px;
-      padding: 2px 7px;
-      font-size: 10px;
-      border-radius: 6px;
-    }
-    .metrics-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 6px;
-    }
-    .metric-box {
-      padding: 6px 8px;
-      border-radius: 7px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-    }
-    .metric-label {
-      font-size: 10px;
-      color: var(--muted);
-    }
-    .metric-val {
-      margin-top: 1px;
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 11.5px;
-      font-weight: 600;
-      color: var(--text);
-    }
-    .metric-val.warn { color: var(--warn); }
-    .metric-val.bad { color: var(--bad); }
-    .metrics-detail,
-    .cooldowns-list {
-      margin-top: 8px;
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 10.5px;
-      line-height: 1.55;
-      color: var(--muted);
-      white-space: pre-line;
-      overflow-wrap: anywhere;
-    }
-    .metrics-detail:empty,
-    .cooldowns-list:empty { display: none; }
 
-    /* Bridge Auth Pairing */
-    .auth-row {
-      display: flex;
-      gap: 6px;
-      margin-top: 8px;
+    /* ── panels ──────────────────────────────────────────────────────────── */
+    main {
+      flex: 1; min-height: 0; overflow-y: auto; padding: 12px;
+      scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
     }
-    .auth-input {
-      flex: 1;
-      min-width: 0;
-      padding: 6px 8px;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 11px;
+    .tabpanel { display: flex; flex-direction: column; gap: 10px; }
+    .tabpanel:focus-visible { outline-offset: -2px; border-radius: 10px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+      padding: 12px 14px;
     }
-    .auth-hint {
-      font-size: 10.5px;
-      line-height: 1.45;
-      color: var(--muted);
+    .card.attention { border-color: var(--warn-line); background: var(--warn-soft); }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .card-title { margin: 0; font-size: 13px; font-weight: 700; }
+    .card-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .note { margin: 0; font-size: 12px; color: var(--text-2); }
+    .note + .note { margin-top: 6px; }
+    .empty { margin: 0; font-size: 12.5px; color: var(--text-2); }
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+    .list { display: flex; flex-direction: column; gap: 8px; }
+
+    /* ── buttons ─────────────────────────────────────────────────────────── */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      min-height: 36px; padding: 0 12px;
+      border: 1px solid var(--line-strong); border-radius: 8px;
+      background: var(--surface-2); color: var(--text);
+      font: inherit; font-size: 13px; font-weight: 600; text-align: center;
+      transition: background-color 0.15s, border-color 0.15s;
     }
-    .auth-msg {
-      margin-top: 6px;
-      font-size: 10.5px;
-      color: var(--warn);
+    .btn:hover:not(:disabled) { background: var(--surface-3); }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.55; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+    .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, var(--text)); }
+    .btn-danger { background: transparent; border-color: var(--bad-line); color: var(--bad); }
+    .btn-danger:hover:not(:disabled) { background: var(--bad-soft); }
+    .btn-sm { min-height: 32px; padding: 0 10px; font-size: 12.5px; }
+    .btn-block { width: 100%; }
+    .icon-btn {
+      display: inline-flex; align-items: center; justify-content: center; flex: none;
+      width: 32px; height: 32px; padding: 0;
+      border: 1px solid transparent; border-radius: 8px;
+      background: transparent; color: var(--text-2);
     }
+    .icon-btn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--line); color: var(--text); }
+    .icon-btn:active:not(:disabled) { transform: translateY(1px); }
+    .icon-btn:disabled { opacity: 0.4; }
+    .icon-btn.danger { color: var(--bad); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid-2 .wide { grid-column: 1 / -1; }
+
+    /* Chat actions: a short list, each with what it does. */
+    .action {
+      display: flex; align-items: center; gap: 12px; width: 100%;
+      min-height: 48px; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px;
+      background: transparent; color: var(--text); font: inherit; text-align: left;
+    }
+    .action:hover:not(:disabled) { background: var(--surface-2); border-color: var(--line); }
+    .action:active:not(:disabled) { transform: translateY(1px); }
+    .action .ic-box {
+      display: inline-flex; align-items: center; justify-content: center; flex: none;
+      width: 32px; height: 32px; border-radius: 8px; background: var(--surface-2); color: var(--text);
+      border: 1px solid var(--line);
+    }
+    .action-text { display: flex; flex-direction: column; min-width: 0; }
+    .action .label { font-weight: 600; }
+    .action-sub { font-size: 12px; color: var(--text-2); }
+
+    /* ── approval mode ───────────────────────────────────────────────────── */
+    fieldset.seg {
+      display: grid; grid-template-columns: minmax(64px, 1fr) auto minmax(64px, 1fr); gap: 4px;
+      margin: 0; padding: 4px; min-width: 0;
+      border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
+    }
+    .seg-opt { position: relative; display: block; }
+    .seg-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
+    .seg-opt span {
+      display: flex; align-items: center; justify-content: center;
+      min-height: 34px; padding: 0 10px; border-radius: 7px; white-space: nowrap;
+      font-size: 12.5px; font-weight: 600; text-align: center; color: var(--text-2);
+    }
+    .seg-opt:hover span { color: var(--text); background: var(--surface-3); }
+    .seg-opt input:checked + span { color: var(--text); background: var(--surface); box-shadow: 0 0 0 1px var(--line-strong); }
+    .seg-opt input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+    .seg-opt.turbo input:checked + span { color: var(--warn); background: var(--warn-soft); box-shadow: 0 0 0 1px var(--warn-line); }
+    fieldset.seg:disabled .seg-opt span { opacity: 0.55; }
+    fieldset.seg:disabled .seg-opt:hover span { background: transparent; color: var(--text-2); }
+    .hint { margin: 8px 0 0; font-size: 12px; color: var(--text-2); }
+    .hint.is-alert { color: var(--warn); font-weight: 600; }
+    .confirm {
+      margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--warn-line); background: var(--warn-soft);
+    }
+    .confirm p { margin: 0 0 10px; font-size: 12.5px; }
+    .confirm .grid-2 { gap: 8px; }
+
+    /* ── forms ───────────────────────────────────────────────────────────── */
+    .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .field-label { font-size: 12px; font-weight: 600; color: var(--text-2); }
+    .field-help { font-size: 12px; color: var(--muted); }
+    select, input[type="text"], input[type="password"] {
+      width: 100%; min-height: 34px; padding: 0 10px;
+      border: 1px solid var(--line-strong); border-radius: 8px;
+      background: var(--surface-2); color: var(--text);
+      font: inherit; font-size: 13px;
+    }
+    select:hover:not(:disabled), input[type="text"]:hover, input[type="password"]:hover { border-color: var(--muted); }
+    input::placeholder { color: var(--muted); }
+    .switch-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .row-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .row-title { font-weight: 600; }
+    .row-sub { font-size: 12px; color: var(--text-2); }
+    input.switch {
+      appearance: none; -webkit-appearance: none; flex: none; position: relative;
+      width: 36px; height: 22px; margin: 0; border-radius: 11px;
+      background: var(--line-strong); transition: background-color 0.15s;
+    }
+    input.switch::after {
+      content: ""; position: absolute; top: 3px; left: 3px;
+      width: 16px; height: 16px; border-radius: 50%; background: #ffffff;
+      transition: transform 0.15s;
+    }
+    input.switch:checked { background: var(--accent); }
+    input.switch:checked::after { transform: translateX(14px); }
+    .saved { font-size: 12px; font-weight: 600; color: var(--ok); }
+
+    /* ── handoff order ───────────────────────────────────────────────────── */
+    .order { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .order-row {
+      display: flex; align-items: center; gap: 4px; min-height: 40px; padding: 3px 3px 3px 10px;
+      border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2);
+    }
+    .order-pos { width: 20px; flex: none; font-size: 12px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .order-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .add-row { display: flex; gap: 8px; }
+    .add-row select { flex: 1; }
+
+    /* ── rows: servers, providers, subagents, cooldowns ──────────────────── */
+    .rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+    .row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 0; border-top: 1px solid var(--line); }
+    .row:first-child { border-top: 0; padding-top: 0; }
+    .row .dot { margin-top: 0; width: 8px; height: 8px; }
+    .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .row-name { font-weight: 600; overflow-wrap: anywhere; }
+    .row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+    .row-head .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .row-meta { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .row-btns { display: flex; align-items: center; gap: 4px; flex: none; }
+    .tag {
+      display: inline-block; padding: 0 7px; border-radius: 6px; line-height: 20px;
+      font-size: 12px; font-weight: 600; white-space: nowrap;
+      color: var(--text-2); background: var(--surface-2); border: 1px solid var(--line);
+    }
+    .tag.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-soft); }
+
+    /* ── approvals ───────────────────────────────────────────────────────── */
+    .approval {
+      display: flex; flex-direction: column; gap: 8px; padding: 10px;
+      border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+    }
+    .approval-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .approval-tool { font-weight: 700; overflow-wrap: anywhere; }
+    .approval-reason { margin: 0; font-size: 12.5px; color: var(--text-2); }
+    .approval-args {
+      margin: 0; max-height: 96px; overflow: auto; padding: 8px;
+      border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2);
+      font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text);
+    }
+    .row-msg { margin: 0; font-size: 12px; font-weight: 600; color: var(--warn); }
+
+    /* ── pairing ─────────────────────────────────────────────────────────── */
+    .auth-row { display: flex; gap: 8px; }
+    .auth-row input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; }
+    .auth-msg { margin: 0; font-size: 12px; font-weight: 600; color: var(--warn); }
     .auth-msg:empty { display: none; }
 
-    /* Out-of-DOM Pending Approvals */
-    .approvals-card {
-      border-color: rgba(255, 180, 84, 0.45);
-      background: rgba(255, 180, 84, 0.06);
+    /* ── gateway and traffic ─────────────────────────────────────────────── */
+    .endpoint {
+      display: flex; align-items: center; gap: 6px; padding: 2px 2px 2px 10px;
+      border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2);
     }
-    .approval-item {
-      padding: 8px;
-      border-radius: 8px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .approval-title {
-      font-size: 11.5px;
-      font-weight: 700;
-      color: var(--warn);
-      overflow-wrap: anywhere;
-    }
-    .approval-reason {
-      font-size: 10.5px;
-      color: var(--text);
-      line-height: 1.4;
-    }
-    .approval-args {
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 10px;
-      color: var(--muted);
-      background: rgba(0, 0, 0, 0.25);
-      padding: 5px 6px;
-      border-radius: 6px;
-      max-height: 70px;
-      overflow-y: auto;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-    .approval-actions {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-    }
-    .approval-approve {
-      color: var(--ok);
-      border-color: rgba(61, 220, 151, 0.35);
-      background: rgba(61, 220, 151, 0.1);
-      min-height: 28px;
-      padding: 4px 8px;
-      font-size: 11px;
-    }
-    .approval-approve:hover {
-      background: rgba(61, 220, 151, 0.18);
-      border-color: rgba(61, 220, 151, 0.55);
-    }
-    .approval-deny {
-      min-height: 28px;
-      padding: 4px 8px;
-      font-size: 11px;
+    .endpoint code { flex: 1; min-width: 0; font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .stat { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+    .stat-label { font-size: 12px; color: var(--text-2); }
+    .stat-val { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .stat-val.warn { color: var(--warn); }
+    .stat-val.bad { color: var(--bad); }
+    table.mini { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+    table.mini caption { text-align: left; font-weight: 600; color: var(--text-2); padding-bottom: 4px; }
+    table.mini th { text-align: left; font-weight: 600; color: var(--text-2); padding: 4px 0; border-bottom: 1px solid var(--line); }
+    table.mini td { padding: 5px 0; border-bottom: 1px solid var(--line); }
+    table.mini th:not(:first-child), table.mini td:not(:first-child) { text-align: right; }
+    .cooldown-line { margin: 8px 0 0; font-size: 12px; color: var(--warn); }
+    code.inline { padding: 1px 5px; border-radius: 5px; font: 12px var(--mono); background: var(--surface-2); border: 1px solid var(--line); }
+    a { color: var(--text-2); }
+    a:hover { color: var(--text); }
+
+    /* ── footer ──────────────────────────────────────────────────────────── */
+    .foot {
+      flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 14px; border-top: 1px solid var(--line); background: var(--surface);
+      font-size: 12px; color: var(--muted);
     }
 
-    /* Settings panels (approval mode, handoff) */
-    .panel {
-      display: grid;
-      gap: 6px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 12px;
-    }
-    .panel > label { font-size: 11px; color: var(--muted); }
-    .panel select,
-    .panel input[type="text"] {
-      width: 100%;
-      min-height: 30px;
-      padding: 5px 8px;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-      font: inherit;
-      font-size: 11.5px;
-    }
-    .panel select:focus-visible,
-    .panel input:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-    .panel .switch-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--text);
-      cursor: pointer;
-    }
-    .panel .hint { text-align: left; }
-
-    /* Footer */
-    .hint {
-      margin: 0;
-      font-size: 11px;
-      line-height: 1.5;
-      color: var(--muted);
-      text-align: center;
-    }
-    code {
-      padding: 1px 5px;
-      border-radius: 4px;
-      font-size: 10.5px;
-      background: rgba(255, 255, 255, 0.08);
-    }
-
-    /* Worker & Model Picker */
-    .checkbox-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 11.5px;
-      color: var(--text);
-      margin-bottom: 10px;
-      cursor: pointer;
-    }
-    .checkbox-row input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      accent-color: var(--accent);
-      cursor: pointer;
-    }
-    .picker-grid {
-      display: grid;
-      grid-template-columns: 1.3fr 1fr;
-      gap: 8px;
-      margin-bottom: 8px;
-    }
-    .picker-field {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      font-size: 10.5px;
-      color: #b8b8c4;
-    }
-    .picker-full { margin-bottom: 8px; }
-    .picker-select,
-    .picker-input {
-      width: 100%;
-      min-height: 30px;
-      padding: 5px 8px;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-      font: inherit;
-      font-size: 11.5px;
-    }
-    .picker-select:focus-visible,
-    .picker-input:focus-visible,
-    .checkbox-row input[type="checkbox"]:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-    .picker-actions {
-      display: flex;
-      justify-content: flex-end;
-    }
-    #pickerSaveStatus {
-      font-size: 10px;
-      font-weight: 600;
-      color: var(--ok);
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+      .btn:active, .icon-btn:active, .action:active { transform: none !important; }
     }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <h1><img class="logo" src="icon48.png" alt="" width="20" height="20">Sub-In Connect <span class="ver" id="ver"></span></h1>
-      <!-- <span class="badge">DeepSeek</span> --> <!-- DeepSeek hidden (disabled, not deleted) -->
-    </header>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <symbol id="i-plug" viewBox="0 0 16 16"><path d="M6 1.75v3M10 1.75v3"/><path d="M4.25 4.75h7.5v2.5a3.75 3.75 0 0 1-7.5 0z"/><path d="M8 11v3.25"/></symbol>
+    <symbol id="i-restart" viewBox="0 0 16 16"><path d="M2.75 8a5.25 5.25 0 1 0 1.55-3.72"/><path d="M2.5 2.25v3h3"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 16 16"><path d="M5.6 1.75h4.8l3.85 3.85v4.8l-3.85 3.85H5.6L1.75 10.4V5.6z"/><path d="M5.75 8h4.5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 16 16"><circle cx="5.25" cy="10.75" r="3"/><path d="M7.4 8.6 13.75 2.25M11.5 4.5l1.75 1.75M9.75 6.25 11 7.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"/><path d="M10.75 5.25v-1.5a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5"/></symbol>
+    <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3.25v9.5L12.5 8z"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 16 16"><path d="M2.5 5.25h10.5L10.5 2.75"/><path d="M13.5 10.75H3l2.5 2.5"/></symbol>
+    <symbol id="i-window" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M1.75 5.75h12.5M9.25 8.5h2.75M9.25 10.75h2.75"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M10 2.75v10.5"/></symbol>
+    <symbol id="i-auto" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25a5.75 5.75 0 0 1 0 11.5z" fill="currentColor"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.75"/><path d="M8 1.5V3M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.05 1.05M11.55 11.55l1.05 1.05M3.4 12.6l1.05-1.05M11.55 4.45l1.05-1.05"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.25 9.9A5.75 5.75 0 0 1 6.1 2.75a5.75 5.75 0 1 0 7.15 7.15z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"/></symbol>
+    <symbol id="i-up" viewBox="0 0 16 16"><path d="M4 10l4-4 4 4"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+    <symbol id="i-out" viewBox="0 0 16 16"><path d="M9.25 2.25h4.5v4.5M13.75 2.25 7.5 8.5"/><path d="M11.75 9.75v3a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1h3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></symbol>
+    <symbol id="i-report" viewBox="0 0 16 16"><rect x="3.25" y="2.75" width="9.5" height="11.5" rx="1.5"/><path d="M6 1.75h4v2.25H6zM5.75 7.5h4.5M5.75 10h3"/></symbol>
+  </svg>
 
-    <section class="card">
-      <div class="status">
-        <span id="dot" class="dot"></span>
-        <div class="status-text">
-          <div id="state">Bridge: …</div>
-          <div id="tools"></div>
-        </div>
-      </div>
-      <div id="servers"></div>
-      <div id="gateway"></div>
-    </section>
-
-    <section class="card panel-card approvals-card" id="approvalsCard" hidden>
-      <div class="panel-head">
-        <span>Approval Required</span>
-        <span id="approvalsCount">0</span>
-      </div>
-      <div class="subagents-list" id="approvalsList"></div>
-    </section>
-
-    <section class="card panel-card" id="authCard" hidden>
-      <div class="panel-head">
-        <span>Bridge Pairing</span>
-        <button class="panel-link" id="pairNativeBtn" type="button" title="Request credentials from Chrome Native Messaging host">Auto Pair</button>
-      </div>
-      <div class="auth-hint" id="authHint">
-        Run <code>start.bat</code> (auto-registers Native Messaging), or paste a token from <code>~/.snapgent/approver-token</code> / <code>auth-token</code>.
-      </div>
-      <div class="auth-row">
-        <input class="auth-input" id="tokenInput" type="password" placeholder="Paste bridge token…" autocomplete="off" />
-        <button class="sa-btn" id="saveTokenBtn" type="button">Pair</button>
-      </div>
-      <div class="auth-msg" id="authMsg"></div>
-    </section>
-
-    <section class="card subagents-card" id="subagentsCard" hidden>
-      <div class="subagents-head">
-        <span>Active Subagents</span>
-        <span id="subagentsCount">0</span>
-      </div>
-      <div class="subagents-list" id="subagentsList"></div>
-    </section>
-
-    <section class="card panel-card" id="cooldownsCard" hidden>
-      <div class="panel-head">
-        <span>Browser Cooldowns</span>
-        <button class="panel-link" id="clearCooldowns" type="button">Reset</button>
-      </div>
-      <div class="cooldowns-list" id="cooldownsList"></div>
-    </section>
-
-    <section class="card panel-card" id="metricsCard" hidden>
-      <div class="panel-head">
-        <span>Gateway Metrics</span>
-        <span id="metricsUptime"></span>
-      </div>
-      <div class="metrics-grid" id="metricsGrid"></div>
-      <div class="metrics-detail" id="metricsDetail"></div>
-    </section>
-
-    <section class="card" id="workerModelCard">
-      <div class="panel-head">
-        <span>Worker &amp; Model Picker</span>
-        <span id="pickerSaveStatus" aria-live="polite"></span>
-      </div>
-      <label class="checkbox-row">
-        <input type="checkbox" id="tempPoolToggle" checked />
-        <span>Temporary worker pool (1 background tab)</span>
-      </label>
-      <div class="picker-grid">
-        <label class="picker-field">
-          <span>Provider</span>
-          <select class="picker-select" id="pickerProvider">
-            <option value="aimode">Google AI Mode</option>
-            <option value="gemini">Gemini</option>
-            <option value="claude">Claude</option>
-            <option value="chatgpt">ChatGPT</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="qwen">Qwen</option>
-            <option value="grok">Grok</option>
-            <option value="kimi">Kimi</option>
-            <option value="glm">GLM</option>
-            <option value="mistral">Mistral</option>
-            <option value="meta">Meta AI</option>
-            <option value="arena">Arena</option>
-            <option value="ptero">Ptero</option>
-          </select>
-        </label>
-        <label class="picker-field">
-          <span>Thinking</span>
-          <select class="picker-select" id="pickerThinking">
-            <option value="">Web default</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
-          </select>
-        </label>
-      </div>
-      <label class="picker-field picker-full">
-        <span>Model preset (depends on provider web UI)</span>
-        <input class="picker-input" id="pickerModel" type="text" placeholder="e.g. 4 Carbon, 4 Argon, 3.1 Pro" list="pickerModelSuggestions" autocomplete="off" />
-        <datalist id="pickerModelSuggestions">
-          <option value="4 Carbon"></option>
-          <option value="4 Argon"></option>
-          <option value="4 Hydrogen"></option>
-          <option value="3.1 Pro"></option>
-          <option value="Auto"></option>
-        </datalist>
-      </label>
-      <div class="picker-actions">
-        <button class="panel-link" id="pickerSaveBtn" type="button">Save Preset</button>
-      </div>
-    </section>
-
-    <section class="panel" id="handoffPanel">
-      <label class="switch-row" for="handoffEnabled">
-        <input type="checkbox" id="handoffEnabled" checked>
-        <span>Auto-handoff when an AI hits a limit</span>
-      </label>
-      <label for="handoffOrder">Handoff order</label>
-      <input type="text" id="handoffOrder" spellcheck="false" autocomplete="off"
-        placeholder="claude, chatgpt, gemini, deepseek, qwen, kimi">
-      <label for="handoffMaxHops">Max handoffs in a row</label>
-      <select id="handoffMaxHops">
-        <option value="1">1</option>
-        <option value="2">2</option>
-        <option value="3" selected>3</option>
-        <option value="5">5</option>
-      </select>
-      <p class="hint" id="handoffHint">On a usage limit, rate limit, full context or a dead chat, the task and a compact transcript move to the next AI in this list.</p>
-    </section>
-
-    <section class="panel" id="approvalModePanel">
-      <label for="approvalMode">Approval mode</label>
-      <select id="approvalMode">
-        <option value="ask">Ask (default)</option>
-        <option value="auto_edit">Auto-accept edits</option>
-        <option value="turbo">Turbo (approve everything)</option>
-      </select>
-      <p class="hint" id="approvalModeHint">Ask: every gated action needs your approval.</p>
-    </section>
-
-    <div class="actions">
-      <button class="ghost" id="reconnect">↻ Reconnect</button>
-      <button class="ghost" id="restart">⟳ Restart</button>
-      <button class="danger full" id="emergencyStop" hidden>Clear Emergency Stop</button>
-      <button class="danger full" id="cancelSubagents" hidden>Cancel Subagents (0)</button>
-      <button class="ghost" id="pairToggle">🔑 Pair</button>
-      <button class="ghost" id="settings">⚙ Settings</button>
-      <button class="ghost full" id="copy-gateway-key-btn" type="button" title="Copy Bearer API key (~/.snapgent/auth-token) for Craft Anything and OpenAI clients">🗝 Copy Gateway API Key (:17614)</button>
-      <button class="ghost full" id="resume" title="Run the command still pending in the active chat">▶ Resume</button>
-      <button class="ghost full" id="handoffNow" title="Move the active task to the next AI in your handoff order">⇄ Move task to next AI</button>
+  <header class="top">
+    <div class="brand">
+      <img class="logo" src="icon48.png" alt="" width="22" height="22">
+      <h1>Sub-In Connect</h1>
+      <span class="spacer"></span>
+      <button class="icon-btn" id="themeBtn" type="button" aria-label="Theme: follow system" title="Theme: follow system">
+        <svg class="ic" aria-hidden="true"><use href="#i-auto"/></svg>
+      </button>
     </div>
+    <div class="status">
+      <span id="dot" class="dot" aria-hidden="true"></span>
+      <div class="status-text" role="status" aria-live="polite">
+        <div id="state">Checking the bridge…</div>
+        <div id="tools"></div>
+      </div>
+    </div>
+    <nav class="tabs-nav" aria-label="Sections">
+      <div class="tabs" role="tablist" aria-label="Sections" id="tablist">
+        <button class="tab" role="tab" type="button" id="tab-home" aria-controls="panel-home" aria-selected="true">Home<span class="count" id="homeCount" aria-hidden="true" hidden></span></button>
+        <button class="tab" role="tab" type="button" id="tab-workers" aria-controls="panel-workers" aria-selected="false" tabindex="-1">Workers</button>
+        <button class="tab" role="tab" type="button" id="tab-bridge" aria-controls="panel-bridge" aria-selected="false" tabindex="-1">Bridge</button>
+      </div>
+    </nav>
+  </header>
 
-    <p class="hint">
-      Start with <code>start.bat</code>.
-    </p>
-    <p class="fork-note">Fork of <a href="https://github.com/herdodp/snapgent-connector" target="_blank" rel="noopener">snapgent-connector</a> by herdodp &middot; GPL-3.0</p>
+  <div class="review" id="reviewStrip" hidden>
+    <span id="reviewText">1 approval waiting</span>
+    <button class="btn btn-sm btn-primary" id="reviewBtn" type="button">Review</button>
   </div>
+
+  <main id="main">
+    <!-- ── Home: what needs you, the approval mode, chat actions, activity ── -->
+    <section class="tabpanel" role="tabpanel" id="panel-home" aria-labelledby="tab-home" tabindex="0">
+      <section class="card attention" id="authCard" hidden>
+        <div class="card-head">
+          <h2 class="card-title">Pair with the bridge</h2>
+          <button class="btn btn-sm btn-primary" id="pairNativeBtn" type="button" title="Ask the bridge for its token through Native Messaging">Auto pair</button>
+        </div>
+        <div class="stack">
+          <p class="note" id="authHint">Run <code class="inline">start.bat</code> (it registers Native Messaging), then press Auto pair. Or paste the token from <code class="inline">~/.snapgent/approver-token</code> or <code class="inline">auth-token</code>.</p>
+          <div class="auth-row">
+            <label class="sr-only" for="tokenInput">Bridge token</label>
+            <input id="tokenInput" type="password" placeholder="Paste the bridge token" autocomplete="off" spellcheck="false" />
+            <button class="btn btn-sm" id="saveTokenBtn" type="button">Pair</button>
+          </div>
+          <p class="auth-msg" id="authMsg" role="alert"></p>
+        </div>
+      </section>
+
+      <section class="card attention" id="approvalsCard" hidden aria-labelledby="approvalsTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="approvalsTitle">Waiting for your approval</h2>
+          <span class="tag warn" id="approvalsCount">0</span>
+        </div>
+        <div class="list" id="approvalsList"></div>
+      </section>
+
+      <section class="card" id="approvalModePanel">
+        <div class="card-head">
+          <h2 class="card-title" id="approvalModeTitle">Approval mode</h2>
+        </div>
+        <fieldset class="seg" id="approvalMode" aria-labelledby="approvalModeTitle" aria-describedby="approvalModeHint">
+          <label class="seg-opt"><input type="radio" name="approvalMode" value="ask" checked><span>Ask</span></label>
+          <label class="seg-opt"><input type="radio" name="approvalMode" value="auto_edit"><span>Auto-accept edits</span></label>
+          <label class="seg-opt turbo"><input type="radio" name="approvalMode" value="turbo"><span>Turbo</span></label>
+        </fieldset>
+        <div class="confirm" id="turboConfirm" role="group" aria-labelledby="turboConfirmText" hidden>
+          <p id="turboConfirmText">Turbo approves everything without asking: commands, deletes and sensitive files (.env, SSH keys, workflows). It goes back to Ask when the bridge restarts or on an emergency stop.</p>
+          <div class="grid-2">
+            <button class="btn btn-sm btn-danger" id="turboYes" type="button">Turn on Turbo</button>
+            <button class="btn btn-sm" id="turboNo" type="button">Keep current mode</button>
+          </div>
+        </div>
+        <p class="hint" id="approvalModeHint">Ask: every gated action needs your approval.</p>
+      </section>
+
+      <section class="card" aria-labelledby="chatActionsTitle">
+        <div class="card-head"><h2 class="card-title" id="chatActionsTitle">Chat actions</h2></div>
+        <div class="list">
+          <button class="action" id="resume" type="button">
+            <span class="ic-box"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></span>
+            <span class="action-text"><span class="label">Resume command</span><span class="action-sub">Runs the waiting command in this chat.</span></span>
+          </button>
+          <button class="action" id="handoffNow" type="button">
+            <span class="ic-box"><svg class="ic" aria-hidden="true"><use href="#i-swap"/></svg></span>
+            <span class="action-text"><span class="label">Move task to next AI</span><span class="action-sub">Follows the order in Workers.</span></span>
+          </button>
+          <button class="action" id="settings" type="button">
+            <span class="ic-box"><svg class="ic" aria-hidden="true"><use href="#i-window"/></svg></span>
+            <span class="action-text"><span class="label">Open chat menu</span><span class="action-sub">Opens the AI tab's panel, or a new chat.</span></span>
+          </button>
+        </div>
+      </section>
+
+      <section class="card" id="subagentsCard" hidden aria-labelledby="subagentsTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="subagentsTitle">Subagents <span class="card-meta" id="subagentsCount">0</span></h2>
+          <button class="btn btn-sm btn-danger" id="cancelSubagents" type="button"><span class="label">Cancel all</span></button>
+        </div>
+        <ul class="rows" id="subagentsList"></ul>
+      </section>
+
+      <section class="card" id="cooldownsCard" hidden aria-labelledby="cooldownsTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="cooldownsTitle">Browser cooldowns</h2>
+          <button class="btn btn-sm" id="clearCooldowns" type="button"><span class="label">Reset</span></button>
+        </div>
+        <ul class="rows" id="cooldownsList"></ul>
+      </section>
+
+      <section class="card" aria-labelledby="controlsTitle">
+        <div class="card-head"><h2 class="card-title" id="controlsTitle">Bridge controls</h2></div>
+        <div class="grid-2">
+          <button class="btn" id="reconnect" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg><span class="label">Reconnect</span></button>
+          <button class="btn" id="restart" type="button"><svg class="ic" aria-hidden="true"><use href="#i-restart"/></svg><span class="label">Restart MCP</span></button>
+          <button class="btn" id="pairToggle" type="button" aria-controls="authCard"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg><span class="label">Pair</span></button>
+          <button class="btn btn-danger" id="emergencyStop" type="button" hidden><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg><span class="label">Emergency stop</span></button>
+        </div>
+      </section>
+    </section>
+
+    <!-- ── Workers: which AI the background workers use, and the handoff order ── -->
+    <section class="tabpanel" role="tabpanel" id="panel-workers" aria-labelledby="tab-workers" tabindex="0" hidden>
+      <section class="card" id="workerModelCard" aria-labelledby="workerTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="workerTitle">Worker and model</h2>
+          <span class="saved" id="pickerSaveStatus" aria-live="polite"></span>
+        </div>
+        <div class="stack">
+          <label class="switch-row" for="tempPoolToggle">
+            <span class="row-text"><span class="row-title">Temporary worker pool</span><span class="row-sub">Subagents run in one background tab.</span></span>
+            <input class="switch" type="checkbox" role="switch" id="tempPoolToggle" checked />
+          </label>
+          <div class="grid-2">
+            <label class="field">
+              <span class="field-label">Provider</span>
+              <select id="pickerProvider">
+                <option value="aimode">Google AI Mode</option>
+                <option value="gemini">Gemini</option>
+                <option value="claude">Claude</option>
+                <option value="chatgpt">ChatGPT</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="qwen">Qwen</option>
+                <option value="grok">Grok</option>
+                <option value="kimi">Kimi</option>
+                <option value="glm">GLM</option>
+                <option value="mistral">Mistral</option>
+                <option value="meta">Meta AI</option>
+                <option value="arena">Arena</option>
+                <option value="ptero">Ptero</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Thinking</span>
+              <select id="pickerThinking">
+                <option value="">Web default</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Model preset</span>
+            <input id="pickerModel" type="text" placeholder="Model name as the site shows it" list="pickerModelSuggestions" autocomplete="off" spellcheck="false" />
+            <datalist id="pickerModelSuggestions">
+              <option value="4 Carbon"></option>
+              <option value="4 Argon"></option>
+              <option value="4 Hydrogen"></option>
+              <option value="3.1 Pro"></option>
+              <option value="Auto"></option>
+            </datalist>
+            <span class="field-help">Saved per provider. The choices depend on the provider's web UI.</span>
+          </label>
+          <button class="btn btn-primary btn-block" id="pickerSaveBtn" type="button"><span class="label">Save preset</span></button>
+        </div>
+      </section>
+
+      <section class="card" id="handoffPanel" aria-labelledby="handoffTitle">
+        <div class="card-head"><h2 class="card-title" id="handoffTitle">Auto-handoff</h2></div>
+        <div class="stack">
+          <label class="switch-row" for="handoffEnabled">
+            <span class="row-text"><span class="row-title">Move the task when an AI hits a limit</span><span class="row-sub">Usage limit, rate limit, full context or a dead chat.</span></span>
+            <input class="switch" type="checkbox" role="switch" id="handoffEnabled" checked />
+          </label>
+          <div class="field">
+            <span class="field-label" id="handoffListLabel">Handoff order, first choice on top</span>
+            <ol class="order" id="handoffList" aria-labelledby="handoffListLabel"></ol>
+          </div>
+          <div class="add-row">
+            <label class="sr-only" for="handoffAdd">AI to add to the order</label>
+            <select id="handoffAdd"></select>
+            <button class="btn btn-sm" id="handoffAddBtn" type="button">Add</button>
+          </div>
+          <label class="field">
+            <span class="field-label">Max handoffs in a row</span>
+            <select id="handoffMaxHops">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3" selected>3</option>
+              <option value="5">5</option>
+            </select>
+          </label>
+          <p class="note" id="handoffHint">On a limit, the task and a compact transcript move to the next AI in this order.</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- ── Bridge: what the bridge reports, the gateway, a report to copy ── -->
+    <section class="tabpanel" role="tabpanel" id="panel-bridge" aria-labelledby="tab-bridge" tabindex="0" hidden>
+      <section class="card" aria-labelledby="serversTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="serversTitle">MCP servers</h2>
+          <span class="card-meta" id="serversMeta"></span>
+        </div>
+        <ul class="rows" id="servers"></ul>
+        <p class="empty" id="serversEmpty">Connect the bridge to see its MCP servers.</p>
+      </section>
+
+      <section class="card" aria-labelledby="gatewayTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="gatewayTitle">AI gateway</h2>
+          <span class="card-meta" id="gatewayMeta"></span>
+        </div>
+        <div class="stack">
+          <div class="endpoint" id="gatewayEndpoint" hidden>
+            <code id="gatewayUrl"></code>
+            <button class="icon-btn" id="copyGatewayUrlBtn" type="button" aria-label="Copy the gateway URL" title="Copy the gateway URL">
+              <svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg>
+            </button>
+          </div>
+          <ul class="rows" id="gateway"></ul>
+          <p class="empty" id="gatewayEmpty">Connect the bridge to see the gateway.</p>
+          <button class="btn btn-block" id="copy-gateway-key-btn" type="button" title="Copy the Bearer API key (~/.snapgent/auth-token) for OpenAI-compatible clients"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg><span class="label">Copy gateway API key</span></button>
+          <p class="note">Providers come from the bridge config file and are read-only here.</p>
+        </div>
+      </section>
+
+      <section class="card" id="metricsCard" hidden aria-labelledby="metricsTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="metricsTitle">Gateway traffic</h2>
+          <span class="card-meta" id="metricsUptime"></span>
+        </div>
+        <div class="stats" id="metricsGrid"></div>
+        <div id="metricsDetail"></div>
+      </section>
+
+      <section class="card" aria-labelledby="reportTitle">
+        <div class="card-head"><h2 class="card-title" id="reportTitle">Status report</h2></div>
+        <div class="stack">
+          <p class="note">Copies versions, connection state, servers, providers and counts as plain text for a bug report. It holds no tokens and no tool arguments.</p>
+          <button class="btn btn-block" id="copyReportBtn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-report"/></svg><span class="label">Copy status report</span></button>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="aboutTitle">
+        <div class="card-head"><h2 class="card-title" id="aboutTitle">About</h2></div>
+        <p class="note">Start the bridge with <code class="inline">start.bat</code>.</p>
+        <p class="note">Fork of <a href="https://github.com/herdodp/snapgent-connector" target="_blank" rel="noopener">snapgent-connector</a> by herdodp, GPL-3.0.</p>
+      </section>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span id="ver"></span>
+    <span id="footNote"></span>
+  </footer>
   <script src="popup.js"></script>
 </body>
 </html>

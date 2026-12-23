@@ -131,7 +131,7 @@ Free accounts run out, long chats fill their context, sites go quiet. Upstream s
 4. The failing provider cools down, and the next AI in your order opens in a tab beside the current one.
 5. The new tab starts a session with the same MCP target and picks up where the last AI stopped.
 
-Set it up in the popup: **Auto-handoff**, **Handoff order** (default `claude, chatgpt, gemini, deepseek, qwen, kimi, glm, grok, mistral, meta, arena, aimode`) and **Max handoffs in a row** (default 3). **⇄ Move task to next AI** hands off at any time. Details: [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md).
+Set it up on the popup's **Workers** tab: **Auto-handoff**, **Handoff order** (default `claude, chatgpt, gemini, deepseek, qwen, kimi, glm, grok, mistral, meta, arena, aimode`) and **Max handoffs in a row** (default 3). **Move task to next AI** on the **Home** tab hands off at any time. Details: [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md).
 
 ### Android phone control (USB / Wi-Fi)
 
@@ -162,7 +162,7 @@ Sessions use P-256 ECDH and AES-256-GCM end to end; the relay only forwards ciph
 ### Subagents, gateway and companion
 
 - **Subagents.** The AI can delegate with `spawn_subagent` (one task) or `spawn_subagents` (up to 6 in parallel) to any provider in a new tab and get a summary back. Aliases such as `gpt`, `anthropic`, `google` and `zai` work. Failing providers cool down and the task fails over.
-- **AI gateway.** `http://127.0.0.1:17614/v1` speaks the OpenAI chat API. It routes to API providers you configure and can fall back to a browser provider. Callers need the bearer token in `~/.snapgent/auth-token` (the popup's **Copy Gateway API Key** copies it). A chat that fails within 50 s is answered with 413, 429 or 502, also with `stream: true`.
+- **AI gateway.** `http://127.0.0.1:17614/v1` speaks the OpenAI chat API. It routes to API providers you configure and can fall back to a browser provider. Callers need the bearer token in `~/.snapgent/auth-token` (**Copy gateway API key** on the popup's **Bridge** tab copies it). A chat that fails within 50 s is answered with 413, 429 or 502, also with `stream: true`.
 - **`snapgent_mcp.py`.** A stdio MCP server that exposes the gateway and subagents to other MCP clients.
 - **VS Code companion (`snapgent-vscode/`).** Approvals inside the editor, commands in the integrated terminal, git diff preview and revert, active-editor and diagnostics sync, and an emergency stop for subagents.
 
