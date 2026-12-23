@@ -22,7 +22,7 @@ For the next maintainer or coding agent. Updated 1 Dec 2026, version 3.12.0, bra
 
 1. **Context Relay on a live site.** Start a session on a free ChatGPT or Claude account until it hits its cap, or use **Move task to next AI** in the popup. Check: the banner appears, the next tab opens beside the old one, the session starts there with the `[SNAPGENT HANDOFF #1]` task, and the MCP target carries over.
 2. **Android with a real phone.** Enable USB debugging, run `python android_mcp.py --check`, run the launcher, choose the `android` target, ask for a screenshot and a `tap_element`.
-3. **Firefox.** Load the extension as a temporary add-on; the `key` field produces a harmless warning there.
+3. **Firefox.** Load the extension as a temporary add-on; the `key` field, the `sidePanel` permission and the `side_panel` key are Chrome-only and produce harmless warnings there. Check that the popup's panel button opens the sidebar (`sidebar_action`).
 4. **Live view** at `http://127.0.0.1:17615/` while a tool runs.
 5. **Sub-In Remote on a real phone.** Install `app-debug.apk`, run `snapgent_relay.py` locally plus `cloudflared tunnel --url http://127.0.0.1:21118`, start the app, pair with `snapgent_remote.py pair`, then try `view` and an AI `remote_connect`. Watch: accessibility screenshot permission on the vendor ROM, gesture dispatch, `ACTION_SET_TEXT` in apps with custom editors, and the foreground service surviving battery savers.
 
