@@ -17,6 +17,9 @@ const DEFAULT_AI_URL = "https://chatgpt.com/";
 const AI_NAMES = { claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", deepseek: "DeepSeek", qwen: "Qwen", kimi: "Kimi", glm: "GLM", grok: "Grok", mistral: "Mistral", meta: "Meta AI", arena: "Arena", aimode: "Google AI Mode", ptero: "Ptero" };
 // The handoff targets core/handoff.js knows, in its default order.
 const KNOWN_AIS = ["claude", "chatgpt", "gemini", "deepseek", "qwen", "kimi", "glm", "grok", "mistral", "meta", "arena", "aimode"];
+// Every AI background.js can hand a task to (SUBAGENT_PROVIDER_URLS). The
+// default order is KNOWN_AIS, as in core/handoff.js; the rest can be added.
+const HANDOFF_TARGETS = [...KNOWN_AIS, "ptero"];
 const THEMES = ["auto", "light", "dark"];
 
 function aiName(id) {
@@ -199,12 +202,16 @@ function tabIndexFromKey(key, current, count) {
 // old popup rebuilt every list on each 2 s refresh, which dropped focus, scroll
 // position and a click that landed mid-rebuild.
 function syncList(listEl, items, keyOf, build, update) {
+  const keep = new Set(items.map((item) => String(keyOf(item))));
   const existing = new Map();
-  for (const child of Array.from(listEl.children)) existing.set(child.dataset.key, child);
-  const keep = new Set();
+  // Gone rows leave first, so a row that stays is only moved when the order
+  // really changed: moving a node drops the focus of a button inside it.
+  for (const child of Array.from(listEl.children)) {
+    if (keep.has(child.dataset.key)) existing.set(child.dataset.key, child);
+    else child.remove();
+  }
   items.forEach((item, i) => {
     const key = String(keyOf(item));
-    keep.add(key);
     let node = existing.get(key);
     if (!node) {
       node = build(item);
@@ -214,7 +221,6 @@ function syncList(listEl, items, keyOf, build, update) {
     const at = listEl.children[i];
     if (at !== node) listEl.insertBefore(node, at || null);
   });
-  for (const [key, node] of existing) if (!keep.has(key)) node.remove();
 }
 
 // Asks the background and always calls back: with undefined when it did not
@@ -296,8 +302,10 @@ function sidePanelOpener(env) {
 // back to Ask without a word (report 2026-12-02).
 const STALE_BG_HINT = "This Chrome profile still runs an old Sub-In Connect background. Open chrome://extensions and click Reload on Sub-In Connect.";
 const APPROVAL_MODES = ["ask", "auto_edit", "turbo"];
-// Why the last mode change failed; shown until the next attempt.
+// Why the last mode change failed, and the mode in effect then. It is shown
+// until the next attempt, or until the mode changes from somewhere else.
 let approvalModeErr = "";
+let approvalModeErrMode = "";
 
 // What the approval-mode control shows for a status snapshot.
 function approvalModeView(s, err) {
@@ -550,13 +558,14 @@ function updateAttention() {
   setText($("reviewText"), words);
 }
 
+// Focus goes to the heading, never to Approve: one more Enter there would
+// approve a call the user has not read yet.
 $("reviewBtn").addEventListener("click", () => {
   showTab("home", false);
   const card = $("approvalsCard");
   if (!card || card.hidden) return;
   card.scrollIntoView({ block: "start" });
-  const first = card.querySelector("button:not(:disabled)");
-  if (first) first.focus();
+  $("approvalsTitle").focus({ preventScroll: true });
 });
 
 // ── approvals ──────────────────────────────────────────────────────────────
@@ -645,25 +654,59 @@ function setModeChoice(mode) {
   for (const input of group.querySelectorAll('input[name="approvalMode"]')) input.checked = input.value === mode;
 }
 
-function closeTurboConfirm(restore) {
+const TURBO_CONFIRM_TEXT = $("turboConfirmText").textContent;
+let turboCloseTimer = 0;
+
+function resetTurboConfirm() {
+  clearTimeout(turboCloseTimer);
+  $("turboYes").disabled = false;
+  $("turboNo").disabled = false;
+  setText($("turboConfirmText"), TURBO_CONFIRM_TEXT);
+}
+
+// With an outcome, the box stays where it is for a moment, its buttons off and
+// the outcome in place of the warning. Hiding it at once moved Chat actions up
+// under the pointer, so the second click of a double-click ran Resume command.
+function closeTurboConfirm(restore, outcome) {
   turboAsk = false;
-  const box = $("turboConfirm");
-  if (box) box.hidden = true;
   if (restore) setModeChoice(restore);
+  const box = $("turboConfirm");
+  if (!box || box.hidden) return;
+  if (!outcome) {
+    resetTurboConfirm();
+    box.hidden = true;
+    return;
+  }
+  clearTimeout(turboCloseTimer);
+  $("turboYes").disabled = true;
+  $("turboNo").disabled = true;
+  setText($("turboConfirmText"), outcome);
+  turboCloseTimer = setTimeout(() => {
+    box.hidden = true;
+    resetTurboConfirm();
+  }, 700);
 }
 
 // The one sender for approval-mode changes: the radio group and the Turbo
-// confirmation both end here.
+// confirmation both end here. Only the reply to the latest request counts, so
+// a click back to the old mode while a change is on its way is not lost.
+let modeSeq = 0;
+let requestedMode = "";
 function requestApprovalMode(next) {
-  const group = document.getElementById("approvalMode");
-  const prev = (group && group.dataset.mode) || "ask";
+  const seq = ++modeSeq;
   approvalModeErr = "";
   modeBusy = true;
+  requestedMode = next;
   const done = (r) => {
+    if (seq !== modeSeq) return;
     modeBusy = false;
+    requestedMode = "";
     if (!r || !r.ok) {
-      setModeChoice(prev);
       approvalModeErr = approvalModeError(r);
+      approvalModeErrMode = ($("approvalMode") && $("approvalMode").dataset.mode) || "ask";
+      // Put the bridge's mode back now: before the first status there is no
+      // render to do it. An open Turbo confirmation keeps its choice, as in render().
+      if (!turboAsk) setModeChoice(approvalModeErrMode);
     }
     if (lastStatus) render(lastStatus);
     setTimeout(refresh, 250);
@@ -680,13 +723,14 @@ function requestApprovalMode(next) {
 $("approvalMode").addEventListener("change", (e) => {
   const group = $("approvalMode");
   const next = e.target && e.target.value;
-  const prev = group.dataset.mode || "ask";
+  const prev = (modeBusy && requestedMode) || group.dataset.mode || "ask";
   if (!APPROVAL_MODES.includes(next) || next === prev) {
     closeTurboConfirm(null);
     return;
   }
   if (next === "turbo") {
     // Turbo waits for the inline confirmation; render() leaves the choice alone meanwhile.
+    resetTurboConfirm();
     turboAsk = true;
     $("turboConfirm").hidden = false;
     $("turboYes").focus();
@@ -696,16 +740,22 @@ $("approvalMode").addEventListener("change", (e) => {
   requestApprovalMode(next);
 });
 $("turboYes").addEventListener("click", () => {
-  closeTurboConfirm(null);
+  closeTurboConfirm(null, "Turning on Turbo.");
   requestApprovalMode("turbo");
-});
-$("turboNo").addEventListener("click", () => {
-  closeTurboConfirm($("approvalMode").dataset.mode || "ask");
   const checked = $("approvalMode").querySelector("input:checked");
   if (checked) checked.focus();
 });
+$("turboNo").addEventListener("click", () => {
+  closeTurboConfirm((modeBusy && requestedMode) || $("approvalMode").dataset.mode || "ask", "Kept the current mode.");
+  const checked = $("approvalMode").querySelector("input:checked");
+  if (checked) checked.focus();
+});
+// Cancelled, so Chrome does not take the key to close the whole popup.
 $("turboConfirm").addEventListener("keydown", (e) => {
-  if (e.key === "Escape") $("turboNo").click();
+  if (e.key !== "Escape") return;
+  e.preventDefault();
+  e.stopPropagation();
+  $("turboNo").click();
 });
 
 // ── subagents and cooldowns ────────────────────────────────────────────────
@@ -863,8 +913,10 @@ function renderGateway(s) {
     setText(li.querySelector(".row-meta"), bits.join(" \u00b7 "));
   });
   const empty = $("gatewayEmpty");
-  empty.hidden = !!url || providers.length > 0;
-  setText(empty, s.connected ? "This bridge reports no AI gateway." : "Connect the bridge to see the gateway.");
+  empty.hidden = providers.length > 0;
+  setText(empty, !s.connected ? "Connect the bridge to see the gateway."
+    : url ? "No AI providers set up. Add them under aiProviders in config.json."
+    : "This bridge reports no AI gateway.");
   const on = providers.filter((p) => p.enabled).length;
   setText($("gatewayMeta"), providers.length ? `${on} of ${providers.length} on` : "");
 }
@@ -1191,6 +1243,7 @@ function render(s) {
   const modeSel = document.getElementById("approvalMode");
   const modeHint = document.getElementById("approvalModeHint");
   if (modeSel) {
+    if (approvalModeErr && !modeBusy && s.approvalMode !== approvalModeErrMode) approvalModeErr = "";
     const mode = approvalModeView(s, approvalModeErr);
     if (mode.disabled && turboAsk) closeTurboConfirm(mode.mode);
     if (!turboAsk && !modeBusy) setModeChoice(mode.mode);
@@ -1219,6 +1272,7 @@ function renderNoBackground() {
   $("dot").className = "dot bad";
   setText($("state"), "No answer from the extension");
   setText($("tools"), "Open chrome://extensions and click Reload on Sub-In Connect.");
+  for (const id of ["serversEmpty", "gatewayEmpty"]) setText($(id), "No answer from the extension.");
 }
 
 function refresh() {
@@ -1298,15 +1352,24 @@ pickerModelEl.addEventListener("keydown", (e) => {
 sendBg({ type: "get_browser_prefs" }, (res) => {
   if (res && res.ok && res.prefs) applyPrefsToPicker(res.prefs, false);
 });
-// The background writes zs_browser_prefs on every save, from any page. A field
-// being edited here keeps its text; the cache still moves on.
+// The background writes zs_browser_prefs on every save, from any page. While
+// the provider, model or thinking field is being edited (focused, in a window
+// that has focus) those three keep what the user chose; the pool switch and the
+// cache still follow. A docked panel keeps its focused element after the user
+// clicks into the page, so focus alone does not count as editing.
 try {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes.zs_browser_prefs) return;
     const next = changes.zs_browser_prefs.newValue;
     if (!next || typeof next !== "object") return;
-    if ([pickerProviderEl, pickerModelEl, pickerThinkingEl].includes(document.activeElement)) cachedBrowserPrefs = next;
-    else applyPrefsToPicker(next, false);
+    const editing = document.hasFocus() &&
+      [pickerProviderEl, pickerModelEl, pickerThinkingEl].includes(document.activeElement);
+    if (!editing) {
+      applyPrefsToPicker(next, false);
+      return;
+    }
+    cachedBrowserPrefs = next;
+    tempPoolToggle.checked = next.temporaryPool !== false;
   });
 } catch (_) {}
 
@@ -1326,7 +1389,7 @@ function refreshHandoffStatus() {
   const addSel = $("handoffAdd");
   const addBtn = $("handoffAddBtn");
   const hopsEl = $("handoffMaxHops");
-  let rows = handoffRows(KNOWN_AIS, KNOWN_AIS);
+  let rows = handoffRows(KNOWN_AIS, HANDOFF_TARGETS);
 
   function save() {
     const order = handoffOrderOf(rows);
@@ -1420,7 +1483,7 @@ function refreshHandoffStatus() {
   function applyPrefs(stored) {
     const p = stored && typeof stored === "object" ? stored : {};
     enabledEl.checked = p.enabled !== false;
-    rows = handoffRows(Array.isArray(p.order) && p.order.length ? p.order : KNOWN_AIS, KNOWN_AIS);
+    rows = handoffRows(Array.isArray(p.order) && p.order.length ? p.order : KNOWN_AIS, HANDOFF_TARGETS);
     const hops = String(p.maxHops || 3);
     if (!Array.from(hopsEl.options).some((o) => o.value === hops)) hopsEl.appendChild(el("option", "", hops));
     hopsEl.value = hops;

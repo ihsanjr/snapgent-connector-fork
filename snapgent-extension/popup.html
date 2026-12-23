@@ -17,6 +17,7 @@
       --surface-3: #1b3229;
       --line: #213a31;
       --line-strong: #2f4d42;
+      --control: #5d7d70;
       --text: #e4f1eb;
       --text-2: #a9bfb6;
       --muted: #8aa197;
@@ -41,6 +42,7 @@
       --surface-3: #e9e2d1;
       --line: #e3dccb;
       --line-strong: #cfc6b0;
+      --control: #8a8170;
       --text: #16302a;
       --text-2: #3b5a50;
       --muted: #566d63;
@@ -219,11 +221,14 @@
       font-size: 12.5px; font-weight: 600; line-height: 1.2; text-align: center; color: var(--text-2);
     }
     .seg-opt:hover span { color: var(--text); background: var(--surface-3); }
-    .seg-opt input:checked + span { color: var(--text); background: var(--surface); box-shadow: 0 0 0 1px var(--line-strong); }
+    .seg-opt input:checked + span { color: var(--text); background: var(--surface); box-shadow: 0 0 0 1px var(--control); }
     .seg-opt input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
-    .seg-opt.turbo input:checked + span { color: var(--warn); background: var(--warn-soft); box-shadow: 0 0 0 1px var(--warn-line); }
+    .seg-opt.turbo input:checked + span { color: var(--warn); background: var(--warn-soft); box-shadow: 0 0 0 1px var(--warn); }
+    /* The other options fade; the chosen one stays readable, because without
+       approver access it is the only place the current mode shows. */
     fieldset.seg:disabled .seg-opt span { opacity: 0.55; }
-    fieldset.seg:disabled .seg-opt:hover span { background: transparent; color: var(--text-2); }
+    fieldset.seg:disabled .seg-opt input:checked + span { opacity: 1; }
+    fieldset.seg:disabled .seg-opt:hover input:not(:checked) + span { background: transparent; color: var(--text-2); }
     .hint { margin: 8px 0 0; font-size: 12px; color: var(--text-2); }
     .hint.is-alert { color: var(--warn); font-weight: 600; }
     .confirm {
@@ -239,7 +244,7 @@
     .field-help { font-size: 12px; color: var(--muted); }
     select, input[type="text"], input[type="password"] {
       width: 100%; min-height: 34px; padding: 0 10px;
-      border: 1px solid var(--line-strong); border-radius: 8px;
+      border: 1px solid var(--control); border-radius: 8px;
       background: var(--surface-2); color: var(--text);
       font: inherit; font-size: 13px;
     }
@@ -252,7 +257,7 @@
     input.switch {
       appearance: none; -webkit-appearance: none; flex: none; position: relative;
       width: 36px; height: 22px; margin: 0; border-radius: 11px;
-      background: var(--line-strong); transition: background-color 0.15s;
+      background: var(--control); transition: background-color 0.15s;
     }
     input.switch::after {
       content: ""; position: absolute; top: 3px; left: 3px;
@@ -260,7 +265,7 @@
       transition: transform 0.15s;
     }
     input.switch:checked { background: var(--accent); }
-    input.switch:checked::after { transform: translateX(14px); }
+    input.switch:checked::after { transform: translateX(14px); background: var(--accent-ink); }
     .saved { font-size: 12px; font-weight: 600; color: var(--ok); }
 
     /* ── handoff order ───────────────────────────────────────────────────── */
@@ -291,6 +296,8 @@
       color: var(--text-2); background: var(--surface-2); border: 1px solid var(--line);
     }
     .tag.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-soft); }
+    /* A second amber layer on the amber card would drop the text below 4.5:1. */
+    .card.attention .tag { background: var(--surface); }
 
     /* ── approvals ───────────────────────────────────────────────────────── */
     .approval {
@@ -431,7 +438,7 @@
 
       <section class="card attention" id="approvalsCard" hidden aria-labelledby="approvalsTitle">
         <div class="card-head">
-          <h2 class="card-title" id="approvalsTitle">Waiting for your approval</h2>
+          <h2 class="card-title" id="approvalsTitle" tabindex="-1">Waiting for your approval</h2>
           <span class="tag warn" id="approvalsCount">0</span>
         </div>
         <div class="list" id="approvalsList"></div>
@@ -596,7 +603,7 @@
           <span class="card-meta" id="serversMeta"></span>
         </div>
         <ul class="rows" id="servers"></ul>
-        <p class="empty" id="serversEmpty">Connect the bridge to see its MCP servers.</p>
+        <p class="empty" id="serversEmpty">Checking the bridge…</p>
       </section>
 
       <section class="card" aria-labelledby="gatewayTitle">
@@ -612,7 +619,7 @@
             </button>
           </div>
           <ul class="rows" id="gateway"></ul>
-          <p class="empty" id="gatewayEmpty">Connect the bridge to see the gateway.</p>
+          <p class="empty" id="gatewayEmpty">Checking the bridge…</p>
           <button class="btn btn-block" id="copy-gateway-key-btn" type="button" title="Copy the Bearer API key (~/.snapgent/auth-token) for OpenAI-compatible clients"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg><span class="label">Copy gateway API key</span></button>
           <p class="note">Providers come from the bridge config file and are read-only here.</p>
         </div>

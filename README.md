@@ -254,7 +254,7 @@ Open `http://127.0.0.1:17615/` to watch tool calls as they run. The live view ne
 1. `git pull` (or download the new release).
 2. Close the bridge window and start the launcher again.
 3. Reload the extension in `chrome://extensions` and refresh open chat tabs.
-4. Open the popup: the header shows `ext vX · bridge vY`. Both should read `3.12.0`.
+4. Open the popup: the footer shows `ext vX · bridge vY`. Both should read `3.12.0`.
 
 To pull new upstream releases into this fork, see [docs/UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md).
 

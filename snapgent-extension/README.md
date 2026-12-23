@@ -63,6 +63,6 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-chatgpt.js`, `test-gemini.js`, `test-gemini-reminder.js`, `test-meta.js`, `test-aimode.js` | provider reply reading against stub DOMs |
 | `test-gemini-idle.js` | idle callbacks of a hidden Gemini page |
 | `test-chip.js`, `test-hud.js` | chip and bar styling contracts in `overlay.css` / `core/main.js` |
-| `test-popup.js` | popup: approval-mode control (stale-background hint, refused changes), status wording, handoff order list, status report, theme and tab keys, keyed lists, page structure and accessibility |
+| `test-popup.js` | popup: approval-mode control (stale-background hint, refused changes), status wording, handoff order list, status report, theme and tab keys, keyed lists, page structure and accessibility, colour contrast |
 
 Each suite prints one line per case and exits non-zero on failure.

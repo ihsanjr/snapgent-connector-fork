@@ -480,5 +480,130 @@ ok("renderAuth drops the manual flag when the auth state changes",
 ok("the page follows storage changes to the handoff order and the browser prefs",
   /chrome\.storage\.onChanged\.addListener/.test(src) && /zsHandoffPrefs/.test(src) && /zs_browser_prefs/.test(src));
 
+// ── 11. Review of 2026-12-24: safety, focus and contrast ──────────────────
+// Review jumps to the approvals; it must not put focus on Approve, where one
+// more Enter would approve a call the user has not read.
+{
+  const at = src.indexOf('$("reviewBtn").addEventListener');
+  const handler = at < 0 ? "" : src.slice(at, src.indexOf("\n});", at));
+  ok("Review puts focus on the approvals heading, never on a decision button",
+    /\$\("approvalsTitle"\)\.focus\(/.test(handler) && !/querySelector\("button/.test(handler) &&
+    /id="approvalsTitle" tabindex="-1"/.test(html));
+}
+
+// A row that stays must not be detached: moving a node drops its focus.
+{
+  const H2 = {};
+  vm.runInNewContext(liftFunction("syncList") + "\nthis.syncList = syncList;", H2);
+  const list = { children: [] };
+  let moves = 0;
+  list.insertBefore = (node, ref) => {
+    if (list.children.includes(node)) moves++;
+    const at = list.children.indexOf(node);
+    if (at >= 0) list.children.splice(at, 1);
+    const idx = ref ? list.children.indexOf(ref) : -1;
+    if (idx < 0) list.children.push(node); else list.children.splice(idx, 0, node);
+    node.parent = list;
+  };
+  const mk = (item) => {
+    const node = { dataset: {} };
+    node.remove = () => { const i = node.parent.children.indexOf(node); if (i >= 0) node.parent.children.splice(i, 1); };
+    return node;
+  };
+  H2.syncList(list, [{ id: "a" }, { id: "b" }, { id: "c" }], (x) => x.id, mk, () => {});
+  moves = 0;
+  H2.syncList(list, [{ id: "b" }, { id: "c" }], (x) => x.id, mk, () => {});
+  ok("dropping the first row leaves the other rows where they are (no move, so focus stays)",
+    moves === 0 && list.children.map((n) => n.dataset.key).join() === "b,c");
+}
+
+ok("Escape on the Turbo confirmation is cancelled, so it does not close the whole popup",
+  /\$\("turboConfirm"\)\.addEventListener\("keydown", \(e\) => \{[\s\S]{0,200}?e\.preventDefault\(\)/.test(src));
+
+// The Add list offers every AI the background can hand a task to.
+{
+  const bg = fs.readFileSync(__dirname + "/background.js", "utf8");
+  const block = (bg.match(/const SUBAGENT_PROVIDER_URLS = \{([\s\S]*?)\};/) || ["", ""])[1];
+  const bgIds = [...block.matchAll(/^\s*([a-z0-9_-]+):/gm)].map((m) => m[1]).sort();
+  const T = {};
+  vm.runInNewContext(`${liftConst("KNOWN_AIS")}\n${liftConst("HANDOFF_TARGETS")}\n` +
+    `this.t = typeof HANDOFF_TARGETS === "undefined" ? null : HANDOFF_TARGETS;`, T);
+  const offered = Array.isArray(T.t) ? T.t.slice().sort() : [];
+  ok("the handoff list offers exactly the AIs background.js can hand off to (Ptero included)",
+    bgIds.length > 10 && JSON.stringify(offered) === JSON.stringify(bgIds));
+  ok("the handoff rows are built from that list everywhere",
+    (src.match(/handoffRows\([^;]*?, HANDOFF_TARGETS\)/g) || []).length === 2 && !/handoffRows\([^;]*?, KNOWN_AIS\)/.test(src));
+}
+
+// Colour: the tokens themselves are checked, so a later tweak cannot slip.
+function tokensOf(block) {
+  const out = {};
+  for (const m of block.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)) out[m[1]] = m[2].trim();
+  return out;
+}
+function rgbOf(c) {
+  const h = c.match(/^#([0-9a-f]{6})$/i);
+  if (h) return [0, 2, 4].map((i) => parseInt(h[1].slice(i, i + 2), 16));
+  const r = c.match(/^rgba?\(([^)]+)\)$/);
+  if (r) return r[1].split(",").map((x) => parseFloat(x));
+  return null;
+}
+function overColor(fg, bg) {
+  const a = fg.length > 3 ? fg[3] : 1;
+  return [0, 1, 2].map((i) => Math.round(fg[i] * a + bg[i] * (1 - a)));
+}
+function lumOf(rgb) {
+  const ch = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+}
+function ratio(a, b) {
+  const x = lumOf(a), y = lumOf(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+{
+  const dark = tokensOf((html.match(/:root \{([\s\S]*?)\n    \}/) || ["", ""])[1]);
+  const light = tokensOf((html.match(/:root\[data-theme="light"\] \{([\s\S]*?)\n    \}/) || ["", ""])[1]);
+  const bad = [];
+  for (const [name, t] of [["dark", dark], ["light", light]]) {
+    const c = (k) => rgbOf(t[k] || "");
+    if (!c("control")) { bad.push(`${name}: no --control`); continue; }
+    const attention = overColor(c("warn-soft"), c("bg"));
+    for (const [k, min] of [["text", 4.5], ["text-2", 4.5], ["muted", 4.5]]) {
+      for (const surf of ["surface", "surface-2"]) if (ratio(c(k), c(surf)) < min) bad.push(`${name} ${k} on ${surf}`);
+    }
+    for (const [label, surf] of [["surface", c("surface")], ["surface-2", c("surface-2")], ["attention card", attention]]) {
+      if (ratio(c("control"), surf) < 3) bad.push(`${name} control on ${label} ${ratio(c("control"), surf).toFixed(2)}`);
+    }
+    if (ratio([255, 255, 255], c("control")) < 3) bad.push(`${name} switch knob on control`);
+    if (ratio(c("accent-ink"), c("accent")) < 3) bad.push(`${name} switch knob on accent`);
+    if (ratio(c("warn"), c("surface")) < 4.5) bad.push(`${name} warn tag on surface`);
+    if (ratio(c("warn"), c("surface-2")) < 3) bad.push(`${name} Turbo ring on surface-2`);
+  }
+  ok("control borders reach 3:1 and text 4.5:1 on every surface, both themes" + (bad.length ? ` (${bad.join("; ")})` : ""), bad.length === 0);
+}
+ok("fields, switches and the chosen mode are outlined with the 3:1 control colour",
+  /select, input\[type="text"\], input\[type="password"\] \{[^}]*border: 1px solid var\(--control\)/.test(html) &&
+  /input\.switch \{[^}]*background: var\(--control\)/.test(html) &&
+  /\.seg-opt input:checked \+ span \{[^}]*box-shadow: 0 0 0 1px var\(--control\)/.test(html) &&
+  /\.seg-opt\.turbo input:checked \+ span \{[^}]*box-shadow: 0 0 0 1px var\(--warn\)/.test(html));
+ok("the switch knob takes the accent's ink colour when on, so it stands out from the track",
+  /input\.switch:checked::after \{[^}]*background: var\(--accent-ink\)/.test(html));
+// WCAG exempts inactive controls, so the other options may fade. The chosen
+// one may not: a caller without approver access sees the mode only there.
+ok("the chosen mode stays readable while the mode control is disabled",
+  /fieldset\.seg:disabled \.seg-opt input:checked \+ span \{[^}]*opacity: 1/.test(html) &&
+  /fieldset\.seg:disabled \.seg-opt:hover input:not\(:checked\) \+ span \{/.test(html) &&
+  !/fieldset\.seg:disabled \.seg-opt:hover span \{/.test(html));
+ok("tags on the amber approvals card sit on an opaque surface", /\.card\.attention \.tag \{[^}]*background: var\(--surface\)/.test(html));
+{
+  const css = fs.readFileSync(__dirname + "/overlay.css", "utf8");
+  const m = css.match(/html\.zs-light \.zs-mcp-row-meta, html\.zs-light \.zs-site-host \{ color: (#[0-9a-f]{6}); \}/i);
+  const host = m && rgbOf(m[1]);
+  const cream = rgbOf("#fffaf0");
+  const hover = overColor([52, 211, 153, 0.16], cream);
+  ok("the in-page menu's light site hosts keep 4.5:1, on hover too",
+    !!host && ratio(host, cream) >= 4.5 && ratio(host, hover) >= 4.5);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -8,16 +8,24 @@ All notable changes to snapgentV3 Free are documented here.
 - **Popup redesign.** The popup is split into three tabs. **Home** holds pending approvals, the
   approval mode, chat actions, subagents, browser cooldowns and bridge controls. **Workers** holds
   the worker model preset and Auto-handoff, whose Handoff order is now a list with up, down,
-  remove and add controls instead of a comma-separated text field. **Bridge** holds the MCP
-  servers, the AI gateway endpoint and providers, gateway traffic and a status report. A badge on
-  Home and a strip under the tabs show waiting approvals from any tab. The popup follows the
-  system light or dark theme, or the theme picked with the header button. Turbo asks for
-  confirmation inside the popup instead of a browser dialog. Lists update in place, so focus,
-  hover and scroll stay put during the 2 s status refresh. The page has landmarks, one heading
-  per card, ARIA tabs with arrow-key navigation, labelled icon buttons and reduced motion.
+  remove and add controls instead of a comma-separated text field; the add list offers every AI
+  the extension can hand off to, Ptero included. **Bridge** holds the MCP servers, the AI gateway
+  endpoint and providers, gateway traffic and a status report, and says when it is still waiting
+  for the bridge, when no AI providers are set up and when the extension does not answer. A badge
+  on Home and a strip under the tabs show waiting approvals from any tab; the strip's Review
+  button moves focus to the approvals heading, never onto Approve. The popup follows the system
+  light or dark theme, or the theme picked with the header button. Field borders, switches and
+  the chosen approval mode have at least 3:1 contrast in both themes, and the chosen mode stays
+  readable while you cannot change it. Turbo asks for confirmation inside the popup instead of a
+  browser dialog. After you answer, the box shows the outcome for a moment before it closes, so a
+  double-click cannot land on the button below it, and Escape cancels without closing the popup.
+  Lists update in place, so focus, hover and scroll stay put during the 2 s status refresh. The
+  page has landmarks, one heading per card, ARIA tabs with arrow-key navigation, labelled icon
+  buttons and reduced motion.
 - **In-page menu colours.** The Switch AI menu and the MCP servers popup lose the leftover amber
   text, and an older gray-and-indigo light theme that overrode their mint one is gone. Their
-  small text now has at least 4.5:1 contrast in both themes (site hosts in light mode had 2.4:1).
+  small text now has at least 4.5:1 contrast in both themes, on hover too (site hosts in light
+  mode had 2.4:1).
 
 ### Added
 - **Copy status report** (Bridge tab) copies versions, connection state, servers, providers and
@@ -35,10 +43,14 @@ All notable changes to snapgentV3 Free are documented here.
   paused after a 401" although no request had been made. It now shows that line only when the
   bridge refused a token.
 - **A docked panel follows changes made elsewhere.** A side panel left open for hours now picks
-  up a Handoff order or worker preset saved from the popup, instead of saving its older copy over
-  it later. Saving a worker preset sends only the AI being edited, so it can no longer put back an
-  older preset of another AI. A pairing card closed by hand comes back when pairing is needed again.
+  up a Handoff order, worker preset or pool setting saved from the popup, instead of saving its
+  older copy over it later. Saving a worker preset sends only the AI being edited, so it can no
+  longer put back an older preset of another AI. A pairing card closed by hand comes back when
+  pairing is needed again.
 - **File names in the pairing card** no longer break across two lines at a hyphen.
+- **A failed approval mode change** no longer hides the mode's own hint until the next attempt.
+  The error clears when the mode changes from somewhere else, so Turbo turned on from another
+  window shows its warning.
 
 ## [3.12.0] - 2026-11-30
 
