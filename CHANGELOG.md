@@ -15,6 +15,9 @@ All notable changes to snapgentV3 Free are documented here.
   confirmation inside the popup instead of a browser dialog. Lists update in place, so focus,
   hover and scroll stay put during the 2 s status refresh. The page has landmarks, one heading
   per card, ARIA tabs with arrow-key navigation, labelled icon buttons and reduced motion.
+- **In-page menu colours.** The Switch AI menu and the MCP servers popup lose the leftover amber
+  text, and an older gray-and-indigo light theme that overrode their mint one is gone. Their
+  small text now has at least 4.5:1 contrast in both themes (site hosts in light mode had 2.4:1).
 
 ### Added
 - **Copy status report** (Bridge tab) copies versions, connection state, servers, providers and
