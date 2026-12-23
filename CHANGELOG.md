@@ -49,9 +49,11 @@ All notable changes to snapgentV3 Free are documented here.
   pairing is needed again.
 - **File names in the pairing card** no longer break across two lines at a hyphen.
 - **A double-click can no longer answer an approval nobody read.** When the approvals card opens
-  or closes, or a request in it comes or goes, everything under it moves. For 0.7 s after that,
-  mouse clicks in the page are ignored, so the second click of a double-click cannot approve the
-  next request or run Resume command once the card closes. Keyboard presses still count.
+  or closes, or a request in it comes or goes, everything below it on Home moves. For 0.7 s after
+  that, mouse clicks on the Home tab are ignored, so the second click of a double-click cannot
+  approve the next request or run Resume command once the card closes. Emergency stop still
+  works at once, keyboard presses still count, and the other tabs are not affected. Someone
+  working quickly through several requests may need to click again.
 - **A failed approval mode change** no longer hides the mode's own hint until the next attempt.
   The error clears when the mode changes from somewhere else, so Turbo turned on from another
   window shows its warning.

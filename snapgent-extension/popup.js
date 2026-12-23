@@ -610,18 +610,21 @@ function updateApprovalRow(box, item) {
 }
 
 // When the approvals card opens or closes, or a row in it comes or goes, what
-// lies under the pointer changes. A pointer click right then was aimed at what
-// was there before: the second click of a double-click on Resume command or
-// Approve would approve a call nobody read, and once the last card closes it
-// would run Resume command. Such clicks are dropped for a moment. Keyboard
-// clicks (detail 0) still count: focus does not move with the list.
+// lies under the pointer on Home changes. A pointer click right then was aimed
+// at what was there before: the second click of a double-click on Resume
+// command or Approve would approve a call nobody read, and once the last card
+// closes it would run Resume command. Such clicks on Home are dropped for a
+// moment. Keyboard clicks (detail 0) still count, as focus does not move with
+// the list, and so does Emergency stop while it would stop: stopping must
+// always work at once. Clearing the stop is held back like the rest.
 const LIST_SETTLE_MS = 700;
 let approvalsMovedAt = -Infinity;
-$("main").addEventListener("click", (e) => {
-  if (e.detail > 0 && performance.now() - approvalsMovedAt < LIST_SETTLE_MS) {
-    e.preventDefault();
-    e.stopPropagation();
-  }
+$("panel-home").addEventListener("click", (e) => {
+  if (e.detail === 0 || performance.now() - approvalsMovedAt >= LIST_SETTLE_MS) return;
+  const stop = $("emergencyStop");
+  if (stop && stop.contains(e.target) && stop.dataset.active !== "1") return;
+  e.preventDefault();
+  e.stopPropagation();
 }, true);
 
 function renderPendingApprovals(approvals) {
