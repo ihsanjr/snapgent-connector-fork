@@ -491,6 +491,19 @@ ok("the page follows storage changes to the handoff order and the browser prefs"
     /id="approvalsTitle" tabindex="-1"/.test(html));
 }
 
+// A double-click must not turn into a decision, or into Resume command, when
+// the approvals list moves under the pointer between its two clicks.
+{
+  const at = src.indexOf('$("main").addEventListener("click"');
+  const guard = at < 0 ? "" : src.slice(at, src.indexOf("\n}, true);", at) + 10);
+  ok("pointer clicks are dropped for a moment after the approvals list moved; keyboard clicks are not",
+    /e\.detail > 0 && performance\.now\(\) - approvalsMovedAt < LIST_SETTLE_MS/.test(guard) &&
+    /e\.preventDefault\(\);\s*e\.stopPropagation\(\);/.test(guard) && guard.endsWith("}, true);"));
+  const fn = src.slice(src.indexOf("function renderPendingApprovals"), src.indexOf("\n}\n", src.indexOf("function renderPendingApprovals")));
+  ok("the list counts as moved when the card opens or closes or a row comes or goes, never on the first status",
+    /if \(!firstStatus && \(shownBefore !== !card\.hidden \|\| keysAfter !== keysBefore\)\) approvalsMovedAt = performance\.now\(\);/.test(fn));
+}
+
 // A row that stays must not be detached: moving a node drops its focus.
 {
   const H2 = {};

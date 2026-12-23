@@ -609,15 +609,35 @@ function updateApprovalRow(box, item) {
   deny.disabled = busy || !item.approval_id;
 }
 
+// When the approvals card opens or closes, or a row in it comes or goes, what
+// lies under the pointer changes. A pointer click right then was aimed at what
+// was there before: the second click of a double-click on Resume command or
+// Approve would approve a call nobody read, and once the last card closes it
+// would run Resume command. Such clicks are dropped for a moment. Keyboard
+// clicks (detail 0) still count: focus does not move with the list.
+const LIST_SETTLE_MS = 700;
+let approvalsMovedAt = -Infinity;
+$("main").addEventListener("click", (e) => {
+  if (e.detail > 0 && performance.now() - approvalsMovedAt < LIST_SETTLE_MS) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+
 function renderPendingApprovals(approvals) {
   const card = $("approvalsCard");
   const listEl = $("approvalsList");
   if (!card || !listEl) return;
   const items = Array.isArray(approvals) ? approvals.filter((a) => a && typeof a === "object") : [];
+  const shownBefore = !card.hidden;
+  const keysBefore = Array.from(listEl.children, (n) => n.dataset.key).join("\n");
   pendingCount = items.length;
   card.hidden = items.length === 0;
   setText($("approvalsCount"), String(items.length));
   syncList(listEl, items, (a) => a.approval_id || `noid:${a.server || ""}/${a.tool || ""}`, buildApprovalRow, updateApprovalRow);
+  const keysAfter = Array.from(listEl.children, (n) => n.dataset.key).join("\n");
+  // The first status lays the page out before anyone can aim at it.
+  if (!firstStatus && (shownBefore !== !card.hidden || keysAfter !== keysBefore)) approvalsMovedAt = performance.now();
 }
 
 $("approvalsList").addEventListener("click", (e) => {
