@@ -34,6 +34,7 @@ For the next maintainer or coding agent. Updated 1 Dec 2026, version 3.12.0, bra
 - **Handoff triggers only after the loop ends**, never mid-turn, and never for subagents or after a user Stop. Text answers are treated as limit notices only when they are short (< 1,500 chars) and match `USAGE_LIMIT_RES`.
 - **Handoff packets** are plain text. The goal is pinned in `A.handoffGoal` and passed along every hop.
 - **Android approvals.** `android` is in `IRREVERSIBLE_SERVERS`, so anything not prefixed `get_` / `list_` / `find_` / `read_` (or `screen_capture`) asks for approval in Ask mode.
+- **Two manifest errors in Chrome are expected.** With Developer mode on, `chrome://extensions` lists `'background.scripts' requires manifest version of 2 or lower.` (Firefox MV3 needs `background.scripts`, `5efa26f`) and `Unrecognized manifest key 'sidebar_action'.` (Firefox's sidebar). Chrome ignores both keys and the extension runs. Keep them: removing either breaks Firefox.
 
 ## Known gaps
 
