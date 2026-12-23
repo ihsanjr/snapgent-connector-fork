@@ -380,5 +380,37 @@ ok("the poll is rescheduled from pollDelay and resumes when the page shows again
   /pollDelay\(IS_PANEL, document\.hidden\)/.test(src) && /visibilitychange/.test(src) &&
   !/setInterval\(refresh/.test(src));
 
+// ── 9. The pairing card names the real failure ─────────────────────────────
+// Measured 2026-12-23 in a fresh profile: with no token stored, the background
+// never opens a socket and reports authErrorCode "missing_token" with
+// authHalted, and the old wording claimed "paused after a 401" for it.
+const abox = {};
+let aloaded = false;
+try {
+  vm.runInNewContext(liftFunction("authMessage") + "\nthis.out = { authMessage };", abox);
+  aloaded = true;
+} catch (e) {
+  console.error(e.message);
+}
+ok("popup.js defines authMessage", aloaded && abox.out);
+if (aloaded && abox.out) {
+  const { authMessage } = abox.out;
+  ok("no message once connected or with no error code",
+    authMessage({ connected: true, authErrorCode: "invalid_token", authHalted: true }) === "" &&
+    authMessage({ connected: false }) === "" && authMessage(null) === "");
+  ok("a missing token adds nothing to the card's own pairing steps",
+    authMessage({ connected: false, authErrorCode: "missing_token", authHalted: true }) === "");
+  ok("a refused token says the bridge answered 401",
+    /401/.test(authMessage({ connected: false, authErrorCode: "invalid_token", authHalted: true })));
+  ok("an origin rejection says the extension ID does not match",
+    /Extension ID mismatch/.test(authMessage({ connected: false, authErrorCode: "forbidden_origin", authHalted: true })));
+  ok("the deprecated query token asks for a reload",
+    /Reload the extension/.test(authMessage({ connected: false, authErrorCode: "query_token_deprecated" })));
+  ok("a first 401 that is still being retried shows nothing yet",
+    authMessage({ connected: false, authErrorCode: "invalid_token", authHalted: false }) === "");
+}
+ok("renderAuth takes its wording from authMessage",
+  /setText\(authMsg, authMessage\(s\)\)/.test(liftFunction("renderAuth")));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

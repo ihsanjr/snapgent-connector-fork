@@ -230,6 +230,21 @@ function sendBg(payload, cb) {
   }
 }
 
+// The pairing card's line about the last auth failure; "" when there is none.
+// With no token stored the background never opens a socket and reports
+// "missing_token": the card's own pairing steps already cover that case.
+function authMessage(s) {
+  const st = s && typeof s === "object" ? s : {};
+  if (st.connected || !st.authErrorCode) return "";
+  if (st.authErrorCode === "forbidden_origin") {
+    return "Extension ID mismatch. Reload Sub-In Connect in chrome://extensions to apply the pinned key.";
+  }
+  if (st.authErrorCode === "query_token_deprecated") return "Reload the extension to use subprotocol auth.";
+  if (st.authErrorCode === "missing_token") return "";
+  if (st.authHalted) return "Auto-reconnect paused after a 401. Press Auto pair or paste the token.";
+  return "";
+}
+
 // The same page runs as the toolbar popup and docked beside the tab (Chrome's
 // side panel, Firefox's sidebar). Only the popup is among the popup views;
 // without getViews the page counts as the popup.
@@ -969,14 +984,8 @@ function renderAuth(s) {
     if (s.connected) {
       setText(authMsg, "");
       delete authMsg.dataset.userAction;
-    } else if (s.authErrorCode && !authMsg.dataset.userAction) {
-      if (s.authErrorCode === "forbidden_origin") {
-        setText(authMsg, "Extension ID mismatch. Reload Sub-In Connect in chrome://extensions to apply the pinned key.");
-      } else if (s.authErrorCode === "query_token_deprecated") {
-        setText(authMsg, "Reload the extension to use subprotocol auth.");
-      } else if (s.authHalted) {
-        setText(authMsg, "Auto-reconnect paused after a 401. Press Auto pair or paste the token.");
-      }
+    } else if (!authMsg.dataset.userAction) {
+      setText(authMsg, authMessage(s));
     }
   }
   if (authCard) $("pairToggle").setAttribute("aria-expanded", authCard.hidden ? "false" : "true");

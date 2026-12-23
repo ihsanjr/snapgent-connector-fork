@@ -29,6 +29,11 @@ All notable changes to snapgentV3 Free are documented here.
   10 s instead of 2 s; the background still pushes changes at once. Polling pauses while the page
   is hidden.
 
+### Fixed
+- **Pairing card on a fresh install.** With no token stored, the popup said "Auto-reconnect
+  paused after a 401" although no request had been made. It now shows that line only when the
+  bridge refused a token.
+
 ## [3.12.0] - 2026-11-30
 
 First release under the name **Sub-In Connect** (fork of herdodp/snapgent-connector). Merges upstream V3.9.12 to V3.9.15 and adds Context Relay, Android control and Sub-In Remote.
