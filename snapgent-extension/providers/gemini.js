@@ -802,8 +802,8 @@ const ZSProvider = (() => {
   // shape, plus any bare top-level paragraph that holds an inline command (the
   // model is told to use code blocks, but this catches a stray inline one).
   // The host-walk the DeepSeek provider uses is WRONG here - it descends inside
-  // a code-block, so hiding the wrapper then fails. The core anchors the chip at
-  // the turn level (chipAtItemLevel), so the returned position is unused; this
+  // a code-block, so hiding the wrapper then fails. The core works out the place
+  // of the chip itself (chipAtItemLevel), so the returned position is unused; this
   // function's real job is applying the .zs-tool-hide classes correctly.
   const CMD_SHAPE = /"(?:command|tool)"\s*:\s*"|###\s*lua|###mcp_tool###/i;
   function findToolBlockSpot(item /*, chip */) {
@@ -837,6 +837,15 @@ const ZSProvider = (() => {
       });
     }
     return hidAny;
+  }
+
+  // The card stands beside <message-content>, which keeps its identity through
+  // Angular's re-renders. At the turn itself it would sit below the row of
+  // buttons and be moved up once that row appears.
+  function chipAnchor(item) {
+    const replies = [...item.querySelectorAll(S.reply)].filter((m) => !m.closest(S.thinking));
+    const last = replies[replies.length - 1];
+    return (last && last.parentElement) || item;
   }
 
   // ── Generated-image readback ──────────────────────────────────────────────
@@ -915,9 +924,10 @@ const ZSProvider = (() => {
     // forever - the chip then FLAPS done→run→done and rebuilds on every sweep.
     thinkingSel: S.thinking,
     // Gemini (Angular) re-renders a turn's content subtree on every update,
-    // wiping any chip placed inside it. Tell the core to anchor chips at the
-    // turn-element level instead, where they survive those re-renders.
+    // wiping any chip placed inside it. Tell the core to place chips beside that
+    // subtree instead (chipAnchor), where they survive those re-renders.
     chipAtItemLevel: true,
+    chipAnchor,
     // The "Working…" input cover overshoots the editor box by this many px on
     // each side. Gemini's Quill keeps typed text near the rounded corners, so a
     // few px of bleed hides the slivers that would otherwise peek (see placeBar /

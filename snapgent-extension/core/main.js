@@ -3360,6 +3360,87 @@
     return !!item.querySelector(".zs-hidden-part");
   }
 
+  // ── Where the card of a command goes ─────────────────────────────────────
+  // Below the words it came with and above the site's own row of buttons. How a
+  // reply is built differs per site and changes without notice, so the place is
+  // read from the page: the widest block that holds the hidden command, has no
+  // button after it, and stands in a column. The widest one, because sites draw
+  // the inside of a reply again while it is written, and with it goes the card.
+  const SITE_BUTTONS = "button, [role='button'], [role='toolbar'], time";
+  const CODE_BOX = "pre, code-block, [class*='code-block' i], [class*='codeblock' i]";
+  const isHiddenPart = (el) => el.classList.contains("zs-tool-hide");
+  function buttonsAfter(el, cmd) {
+    return [...el.querySelectorAll(SITE_BUTTONS)].some((b) => (cmd.compareDocumentPosition(b) & 4) &&
+      !cmd.contains(b) && !b.closest(".zs-chip") && !b.closest(CODE_BOX));
+  }
+  function inColumn(el) {
+    let up = el.parentElement, cs = null;
+    while (up && (cs = getComputedStyle(up)).display === "contents") up = up.parentElement;
+    if (!up) return true;
+    if (/flex/.test(cs.display)) return cs.flexDirection === "column";
+    if (/grid/.test(cs.display)) return !/\s/.test(String(cs.gridTemplateColumns || "").trim());
+    return true;
+  }
+  // The element the card stands below, or null while no command is hidden.
+  // An adapter may name the box to stand in at most (chipAnchor).
+  function cardSpot(item, items, sel) {
+    const mine = [...item.querySelectorAll(sel)].filter((e) => !e.closest(".zs-chip") &&
+      !(P.thinkingSel && e.closest(P.thinkingSel)) && !isInsideOtherItem(e, item, items));
+    let cmd = mine[mine.length - 1];
+    if (!cmd) return null;
+    for (let up = cmd.parentElement; up && up !== item; up = up.parentElement) if (isHiddenPart(up)) cmd = up;
+    const box = (P.chipAnchor && P.chipAnchor(item)) || item;
+    let spot = cmd;
+    for (let el = cmd; el && el !== item && !buttonsAfter(el, cmd); el = el.parentElement) {
+      if (!inColumn(el)) continue;
+      spot = el;
+      if (el.parentElement === box) break;
+    }
+    return spot;
+  }
+  // Below `spot`, with nothing the user can see in between.
+  function standsBelow(chip, spot) {
+    if (chip.parentElement !== spot.parentElement) return false;
+    for (const next of ["previousElementSibling", "nextElementSibling"]) {
+      let e = chip[next];
+      while (e && e !== spot && isHiddenPart(e)) e = e[next];
+      if (e === spot && (next === "previousElementSibling" || isHiddenPart(spot))) return true;
+    }
+    return false;
+  }
+  // `chipAppend` sites: last in the box, above the row the adapter names.
+  const lastPlace = (item) => ({
+    box: (P.chipAnchor && P.chipAnchor(item)) || item,
+    ref: (P.chipTrailRef && P.chipTrailRef(item)) || null,
+  });
+  // Whether the site has put something between the card and its place. A card is
+  // moved only then: a moved card starts its spinner again, which reads as a blink.
+  function cardMoved(item, chip, items) {
+    if (!P.chipAtItemLevel) return false;
+    if (P.chipAppend) {
+      const { box, ref } = lastPlace(item);
+      return chip.parentElement === box && chip.nextElementSibling !== ref;
+    }
+    const spot = cardSpot(item, items, ".zs-tool-hide");
+    return !!spot && !standsBelow(chip, spot);
+  }
+  function seatCard(item, chip, items) {
+    if (P.chipAppend) {
+      const { box, ref } = lastPlace(item);
+      if (chip.parentElement !== box || chip.nextElementSibling !== ref) box.insertBefore(chip, ref);
+      return;
+    }
+    let spot = cardSpot(item, items, ".zs-tool-hide");
+    if (!spot) {
+      // Nothing is hidden yet: a new card goes below the text so far.
+      if (chip.parentElement) return;
+      spot = cardSpot(item, items, "p, li, pre");
+      if (!spot) { item.insertBefore(chip, item.firstChild); return; }
+    }
+    if (!standsBelow(chip, spot)) spot.parentElement.insertBefore(chip, spot.nextSibling);
+  }
+  // ── end: where the card goes ─────────────────────────────────────────────
+
   // The outermost element that holds this turn and nothing else of the chat, so
   // that a hidden result leaves no empty bubble or buttons behind.
   function turnRow(item, items) {
@@ -3646,7 +3727,8 @@
         // Fully injected turn (result / sys) → hide what carries the injected
         // text. On a dual-side turn that is only the user bubble, so the
         // model's answer in the same container survives (see injectedHidePart).
-        if (chip.parentElement !== item) item.insertBefore(chip, item.firstChild);
+        // A recycled turn may bring a card that stood below a command.
+        if (chip.parentElement !== item || item.firstElementChild !== chip) item.insertBefore(chip, item.firstChild);
         hideInjectedWhole(item);
         if (typeof P.onCamouflage === "function") {
           try { P.onCamouflage(item, { whole: true, cls: cls || "", phase: phase || "" }); } catch { }
@@ -3657,32 +3739,7 @@
         // we call it for that even when we don't use its returned position.
         const spot = P.findToolBlockSpot(item, chip);
         if (P.chipAtItemLevel) {
-          // Site re-renders the turn's content subtree (Angular/Gemini), which
-          // wipes any chip placed INSIDE it. Anchor the chip at the turn-element
-          // level instead, where it survives those re-renders; the hide classes
-          // (re-applied by the sweep) handle masking the raw block.
-          // A provider may supply chipAnchor(item) to redirect the chip into a
-          // descendant (e.g. Kimi's turn is a flex ROW [avatar | content];
-          // inserting at item.firstChild would make the chip the avatar's flex
-          // sibling and shove the layout sideways, so it anchors in the content
-          // column instead). Default: the turn root.
-          const anchor = (P.chipAnchor && P.chipAnchor(item)) || item;
-          // Default: pin the chip as the FIRST child - simple and immune to the
-          // site re-appending fresh content later. A provider may opt into
-          // `chipAppend` to place it LAST instead (reads in the model's actual
-          // order: narration, then the tool call it wrote at the end of the
-          // turn). `chipTrailRef(item)` lets it name a fixed trailing sibling
-          // (e.g. Qwen's action-buttons row) the chip must stay BEFORE even
-          // when "last" - see ensureOwnedChip's drift check for why this needs
-          // upkeep that firstChild pinning never did.
-          const wantLast = !!P.chipAppend;
-          const trailRef = wantLast && P.chipTrailRef ? P.chipTrailRef(item) : null;
-          const inPlace = chip.parentElement === anchor &&
-            (wantLast ? chip.nextElementSibling === trailRef : anchor.firstElementChild === chip);
-          if (!inPlace) {
-            if (wantLast) anchor.insertBefore(chip, trailRef); // trailRef=null -> append
-            else anchor.insertBefore(chip, anchor.firstChild);
-          }
+          seatCard(item, chip, getItemSet());
         } else if (spot) {
           spot.parent.insertBefore(chip, spot.ref);
         } else if (!chip.parentElement) {
@@ -3725,18 +3782,9 @@
             !e.querySelector(".zs-tool-hide") &&
             ZSParse.hasCommandShape(e.textContent || ""));
       }
-      // A provider opted into `chipAppend` (chip trails the reply text instead
-      // of pinning first) has no equivalent of firstChild's immunity to churn:
-      // a site re-render can re-append fresh reply content AFTER our chip,
-      // silently shoving it back above the text it was meant to trail. Catch
-      // that drift too, not just an outright wipe - it's cheap (one property
-      // read) and only applies to opted-in providers (Qwen).
-      let drifted = false;
-      if (!opts.whole && !chipGone && P.chipAtItemLevel && P.chipAppend) {
-        const anchor = (P.chipAnchor && P.chipAnchor(item)) || item;
-        const trailRef = P.chipTrailRef ? P.chipTrailRef(item) : null;
-        drifted = chipEl.parentElement === anchor && chipEl.nextElementSibling !== trailRef;
-      }
+      // The site can also put new text or its row of buttons between the card and
+      // its place, without touching the card itself.
+      const drifted = !opts.whole && !chipGone && cardMoved(item, chipEl, items);
       if (chipGone || rawVisible || drifted) {
         // Tracker: the site wiped a loop-owned chip (re-render/node churn).
         diag("chip.rebuild", { name: opts.label, phase: opts.phase, chipGone, rawVisible, drifted });
@@ -4105,7 +4153,7 @@
         const catStale = cat === "screen" && chipNow && !chipNow.classList.contains("cat-screen");
         // The result below a reloaded card can be rendered after the card itself.
         const backMissing = !!cameBack && item.dataset.zback !== "1";
-        // Chip drift for chipAppend providers (Kimi): the RUN chip is painted by
+        // Chip drift (seen on Kimi): the RUN chip is painted by
         // the SWEEP (owned=false, no zloop) until the loop takes over at
         // tool.start ~2s later, so ensureOwnedChip's drift fix (zloop-only) does
         // NOT run during that window. Meanwhile Vue mounts the copy/regenerate
@@ -4113,12 +4161,7 @@
         // action buttons over the chip until something repaints it. Detect that
         // drift here too so the sweep re-seats the chip (chip() re-anchors before
         // trailRef) without waiting for the loop. Mirrors ensureOwnedChip.
-        let drifted = false;
-        if (P.chipAtItemLevel && P.chipAppend && chipNow) {
-          const anchor = (P.chipAnchor && P.chipAnchor(item)) || item;
-          const trailRef = P.chipTrailRef ? P.chipTrailRef(item) : null;
-          drifted = chipNow.parentElement === anchor && chipNow.nextElementSibling !== trailRef;
-        }
+        const drifted = !!chipNow && cardMoved(item, chipNow, items);
         if (item.dataset.zphase !== phase || chipGone || rawVisible || catStale || drifted || backMissing) {
           // Tracker: WHY the sweep chose this phase (only when it changes -
           // chipGone/rawVisible repaints of the same phase stay silent).

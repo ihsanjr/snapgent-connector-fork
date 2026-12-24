@@ -63,6 +63,7 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-steps.js` | step list, summaries, card contents and file diff (`core/steps.js`) |
 | `test-inpage.js` | in-page UI: site colours and contrast, bar states, menus, queue panel, saved messages, display settings |
 | `test-ownchip.js` | our own card is never read back as the model's reply |
+| `test-cardspot.js` | the card stands below its sentence, above the site's buttons, and stays there |
 | `test-config-session.js` | system prompt and session detection |
 | `test-chatgpt.js`, `test-gemini.js`, `test-gemini-reminder.js`, `test-meta.js`, `test-aimode.js` | provider reply reading against stub DOMs |
 | `test-gemini-idle.js` | idle callbacks of a hidden Gemini page |

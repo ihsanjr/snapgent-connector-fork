@@ -1715,8 +1715,8 @@ const ZSProvider = (() => {
     // it to the EDITOR needed a -paddingBottom/2 nudge, because that node carries
     // bottom padding as growth headroom - covering the band removes the need.)
     // React re-renders a turn's content subtree on every token, wiping any chip
-    // placed inside it. Anchor chips at the turn-element level (the stable
-    // data-message-author-role div), where they survive those re-renders.
+    // placed inside it. The core places the chip below that subtree, as far out in
+    // the turn as the site's buttons allow, where it survives those re-renders.
     chipAtItemLevel: true,
     // ChatGPT's turn elements are semantic (data-message-author-role) and carry
     // a stable id, so the core's "has THIS send produced its reply turn yet?"
