@@ -520,7 +520,8 @@ const ZSProvider = (() => {
   // [data-content-search-unit-key] blocks inside one turn wrapper: drop that
   // wrapper when inner units exist so hiding a user prompt with .zs-hidden never
   // hides the assistant reply.
-  const allItems = () => {
+  // Asked many times a second, and each time a search of the whole page.
+  const allItems = ZSLook.same(() => {
     const list = [...document.querySelectorAll(S.msg)];
     return list.filter((el) => {
       if (!isTurnKeyItem(el)) return true;
@@ -528,7 +529,7 @@ const ZSProvider = (() => {
       const up = el.parentElement && el.parentElement.closest(TURN_SEL);
       return !up;
     });
-  };
+  });
   const assistantItems = () => allItems().filter(isAssistantItem);
   const assistantCount = () => assistantItems().length;
   const userCount = () => allItems().filter(isUserItem).length;
@@ -552,11 +553,11 @@ const ZSProvider = (() => {
     // grabbing an in-thread editor or the search box above it.
     return pool[pool.length - 1];
   };
-  const getEditor = () => {
+  const getEditor = ZSLook.same(() => {
     const editors = [...document.querySelectorAll(S.editor)];
     const laidOut = editors.filter((ed) => (ed.getClientRects ? ed.getClientRects().length > 0 : true));
     return laidOut[0] || editors[0] || fallbackEditor();
-  };
+  });
   const editorText = () => {
     const e = getEditor();
     return e ? (e instanceof HTMLTextAreaElement ? e.value : e.textContent || "") : "";
@@ -788,8 +789,8 @@ const ZSProvider = (() => {
     const stop = laid.find((b) => isStopBtn(b));
     return stop || null;
   }
-  const submitButton = () => pickSubmit(document.querySelectorAll(S.submitBtn), getEditor())
-    || labeledSubmit(getEditor());
+  const submitButton = ZSLook.same(() => pickSubmit(document.querySelectorAll(S.submitBtn), getEditor())
+    || labeledSubmit(getEditor()));
   const sendButton = () => {
     const b = submitButton();
     return b && !isStopBtn(b) ? b : null;

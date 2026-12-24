@@ -45,7 +45,7 @@ ok("sweep classifies run/idle with a parsed argument summary",
   /if \(!detail && \(phase === "run" \|\| phase === "idle" \|\| phase === "done" \|\| phase === "err"\)\)/.test(src) &&
   /ZSParse\.parseToolCalls\(txt\)/.test(src));
 ok("a settled card keeps its argument summary after a reload/repaint",
-  /if \(detail && \(phase === "done" \|\| phase === "err"\)\) item\.dataset\.zargs = detail/.test(src));
+  /if \(detail && \(phase === "done" \|\| phase === "err"\) && item\.dataset\.zargs !== detail\) item\.dataset\.zargs = detail/.test(src));
 
 // ── 4. The ticker never fights the richer meter ────────────────────────────
 ok("ticker stands down right after setChipDetail writes",

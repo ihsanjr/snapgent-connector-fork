@@ -45,10 +45,12 @@ const FLEX_ROW = { display: "flex", flexDirection: "row" }, FLEX_COL = { display
 
 const from = src.indexOf("  // ── Where the card of a command goes"), to = src.indexOf("  // ── end: where the card goes");
 ok("the place of a card is worked out in one spot of the core", from > 0 && to > from);
-const load = (P, items = new Set()) => new Function("P", "getComputedStyle", "isInsideOtherItem",
+// What is known about a turn is read again every time here: this page has nothing that watches it.
+const look = { fact: (turn, key, make) => make() };
+const load = (P, items = new Set()) => new Function("P", "getComputedStyle", "isInsideOtherItem", "look",
   src.slice(Math.max(0, from), Math.max(0, to)) + "\n; return { seatCard, cardMoved };")(
   { chipAtItemLevel: true, ...P }, (e) => ({ display: "block", flexDirection: "row", gridTemplateColumns: "none", ...e.style }),
-  (e, item) => { for (let x = e; x && x !== item; x = x.up) if (items.has(x)) return true; return false; });
+  (e, item) => { for (let x = e; x && x !== item; x = x.up) if (items.has(x)) return true; return false; }, look);
 // Seats a new card and says where it stands: the nodes before and after it.
 function seat(item, P = {}, items) {
   const core = load(P, items), chip = chipEl();

@@ -18,6 +18,10 @@
   const T = P.timings;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const log = (...a) => console.log("[snapgentV3]", ...a);
+  // Reads the chat without searching the page again for every turn (core/look.js).
+  const look = ZSLook.create(P);
+  // What a turn says, without our card.
+  const turnText = (item) => look.fact(item, "text", () => P.classifyText(item, ".zs-chip"));
 
   // ── Anti-bot mitigation (EXPERIMENTAL) ──────────────────────────────────
   // Suspected contributor to Arena's captcha: the agentic loop sends turns
@@ -1858,6 +1862,13 @@
     return about ? [about, changed || outSummary(feedback, true)].filter(Boolean).join(" · ") : outSummary(feedback);
   }
 
+  // The same line, kept while neither the turn nor its result changes.
+  function settledLine(item, call, feedback) {
+    const kept = look.fact(item, "line", () => ({}));
+    if (kept.from !== feedback) { kept.from = feedback; kept.text = settledDetail(call, feedback); }
+    return kept.text;
+  }
+
   // Full args / code, shown in a tool chip's expandable body.
 
   // ════════════════════════════════════════════════════════════════════════
@@ -2324,7 +2335,10 @@
   // position among assistant turns + a text prefix), and the sweep re-stamps
   // the marker whenever the node was swapped.
   const halted = new Map(); // "conv|turnKey" → text prefix at halt time
-  const assistantIdx = (item) => P.allItems().filter(P.isAssistantItem).indexOf(item);
+  const assistantIdx = (item) => {
+    const at = look.once("places", () => new Map(P.allItems().filter(P.isAssistantItem).map((it, i) => [it, i]))).get(item);
+    return at === undefined ? -1 : at;
+  };
   // Virtualization-stable map key for the off-DOM executed/halted memories.
   // assistantIdx is POSITIONAL within the currently-rendered window, so on a
   // virtualized list (DeepSeek/Qwen/GLM/Arena) scrolling up renders a different
@@ -2836,12 +2850,13 @@
   }
 
   // Lower bound read straight from what is on screen (see above).
-  function sinceLastSysInDom() {
+  function sinceLastSysInDom() { return look.pass(tallySinceSys); }
+  function tallySinceSys() {
     const items = P.allItems();
     let users = 0, results = 0;
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i];
-      const txt = P.classifyText(it, ".zs-chip");
+      const txt = turnText(it);
       // The bootstrap turn carries SYS_MARKER and every rider carries
       // RESEND_MARKER / the System-note sentence (even if a site strips markers
       // on render) - either one means the rules were stated here, so stop.
@@ -3244,7 +3259,7 @@
   }
   function getItemSet() {
     try {
-      return new Set(P.allItems());
+      return look.once("set", () => new Set(P.allItems()));
     } catch {
       return null;
     }
@@ -3268,6 +3283,29 @@
     if (chipOwners.has(fallback)) return chipOwners.get(fallback) === item ? fallback : null;
     const items = itemSet !== undefined ? itemSet : getItemSet();
     return isInsideOtherItem(fallback.parentElement, item, items) ? null : fallback;
+  }
+
+  // Whether the user can see the command itself in this turn: the site drew it
+  // again, or it landed after the card was placed.
+  // NOTE the thinking exclusion: reasoning models QUOTE the command
+  // JSON/###LUA### in their think area, which the camouflage never hides
+  // (by design) - counting those as "raw block visible" made the card of a
+  // loop-owned turn rebuild on EVERY sweep forever (60Hz spam, seen live), and a
+  // settled card FLAP done→run→done with the generation flicker.
+  function rawShown(item, items) {
+    return look.fact(item, "raw", () => [...item.querySelectorAll("pre, p, [class*='code'], .cm-line")].some(
+      (e) => !isInsideOtherItem(e, item, items) &&
+        !e.closest(".zs-tool-hide") && !e.closest(".zs-chip") &&
+        !(P.thinkingSel && e.closest(P.thinkingSel)) &&
+        // Some sites (Arena) wrap a code block in a bare outer <pre>
+        // that has no hide class of its own - the real content (and
+        // the .zs-tool-hide class) live on a child wrapper instead.
+        // closest() only checks ancestors, so without this the outer
+        // <pre> reads as "raw command visible" FOREVER (its own
+        // textContent includes the hidden child's text), causing an
+        // infinite rebuild loop (~60/s, seen live on Arena).
+        !e.querySelector(".zs-tool-hide") &&
+        ZSParse.hasCommandShape(e.textContent || "")));
   }
 
   // Strip every trace of our decoration from a node. Needed because sites
@@ -3422,12 +3460,14 @@
   // moved only then: a moved card starts its spinner again, which reads as a blink.
   function cardMoved(item, chip, items) {
     if (!P.chipAtItemLevel) return false;
-    if (P.chipAppend) {
-      const { box, ref } = lastPlace(item);
-      return chip.parentElement === box && chip.nextElementSibling !== ref;
-    }
-    const cmd = lastPart(item, items, ".zs-tool-hide");
-    return !!cmd && !standsRight(item, chip, cmd);
+    return look.fact(item, "moved", () => {
+      if (P.chipAppend) {
+        const { box, ref } = lastPlace(item);
+        return chip.parentElement === box && chip.nextElementSibling !== ref;
+      }
+      const cmd = lastPart(item, items, ".zs-tool-hide");
+      return !!cmd && !standsRight(item, chip, cmd);
+    });
   }
   function seatCard(item, chip, items) {
     if (P.chipAppend) {
@@ -3469,7 +3509,8 @@
   const quietRows = new WeakMap();
   function markQuiet(item, next, items, quiet) {
     const chip = ownChip(item, items);
-    if (chip && quiet) chip.dataset.zquiet = "1";
+    // Written only when it changes: every write makes the turn be read again.
+    if (chip && quiet) { if (!chip.dataset.zquiet) chip.dataset.zquiet = "1"; }
     else if (chip) delete chip.dataset.zquiet;
     const had = quietRows.get(item);
     const whole = !!chip && quiet && item.classList.contains("zs-hidden") && !injectedHidePart(item);
@@ -3769,26 +3810,7 @@
       const items = itemSet !== undefined ? itemSet : getItemSet();
       const chipEl = ownChip(item, items);
       const chipGone = !chipEl;
-      let rawVisible = false;
-      if (!opts.whole) {
-        // NOTE the thinking exclusion: reasoning models QUOTE the command
-        // JSON/###LUA### in their think area, which the camouflage never hides
-        // (by design) - counting those as "raw block visible" made this
-        // rebuild fire on EVERY sweep forever (60Hz spam, seen live).
-        rawVisible = [...item.querySelectorAll("pre, p, [class*='code'], .cm-line")].some(
-          (e) => !isInsideOtherItem(e, item, items) &&
-            !e.closest(".zs-tool-hide") && !e.closest(".zs-chip") &&
-            !(P.thinkingSel && e.closest(P.thinkingSel)) &&
-            // Some sites (Arena) wrap a code block in a bare outer <pre>
-            // that has no hide class of its own - the real content (and
-            // the .zs-tool-hide class) live on a child wrapper instead.
-            // closest() only checks ancestors, so without this the outer
-            // <pre> reads as "raw command visible" FOREVER (its own
-            // textContent includes the hidden child's text), causing an
-            // infinite rebuild loop (~60/s, seen live on Arena).
-            !e.querySelector(".zs-tool-hide") &&
-            ZSParse.hasCommandShape(e.textContent || ""));
-      }
+      const rawVisible = !opts.whole && rawShown(item, items);
       // The site can also put new text or its row of buttons between the card and
       // its place, without touching the card itself.
       const drifted = !opts.whole && !chipGone && cardMoved(item, chipEl, items);
@@ -3822,7 +3844,7 @@
     classify(item, next, itemSet) {
       const items = itemSet !== undefined ? itemSet : getItemSet();
       if (item.dataset.zloop) { this.ensureOwnedChip(item, items); return; } // loop owns it
-      const txt = P.classifyText(item, ".zs-chip"); // excludes thinking AND our chip
+      const txt = turnText(item); // excludes thinking AND our chip
 
       // NOTE on the "needs re-apply" guards below: some sites (Gemini/Angular)
       // re-render a turn's CHILDREN on every update - our chip and the
@@ -3900,7 +3922,7 @@
       // one - settle it from that evidence instead of leaving the chip gone.
       if (P.isAssistantItem(item) && !ZSParse.hasCommandShape(txt) &&
         next && P.isUserItem(next)) {
-        const nt = P.classifyText(next, ".zs-chip");
+        const nt = turnText(next);
         const m = nt.match(/^\s*Output of '([^']+)'/);
         if (m) {
           const isErr = /^\s*ERROR\b/.test(nt);
@@ -4012,7 +4034,7 @@
         //    below it, so it settles to "done" instead of every old chip re-loading
         //    to a blue spinner (the Arena "all chips restarted loading" report).
         const resultAfter = next && P.isUserItem(next) &&
-          ZSParse.isInjectedFeedback(P.classifyText(next, ".zs-chip"));
+          ZSParse.isInjectedFeedback(turnText(next));
         const inFlight = (A.running || A.starting) && !resultAfter;
         // Regenerate grace: keep the freshly-regenerated command turn "run" in the
         // gap between regenResume clearing the stop latch and the watchdog starting
@@ -4100,7 +4122,7 @@
         // itself, so it stays correct without any loop state.
         let cameBack = "";
         if (phase === "done" && next && P.isUserItem(next)) {
-          const nt = P.classifyText(next, ".zs-chip");
+          const nt = turnText(next);
           if (ZSParse.isInjectedFeedback(nt)) cameBack = nt;
           // feedbackIsError also catches an MCP tool's in-body error (the result
           // reads "Output of '…': Error executing code…", which our ERROR prefix
@@ -4120,34 +4142,21 @@
         // repainted it. Static part only; the ticker appends the elapsed time.
         if (!detail && (phase === "run" || phase === "idle" || phase === "done" || phase === "err")) {
           try {
-            const calls = ZSParse.parseToolCalls(txt);
+            const calls = look.fact(item, "calls", () => ZSParse.parseToolCalls(txt));
             if (calls && calls.length) {
               const last = calls[calls.length - 1];
-              detail = phase === "done" && cameBack ? settledDetail(last, cameBack) : argSummary(last);
+              detail = phase === "done" && cameBack ? settledLine(item, last, cameBack) : argSummary(last);
               // Keep the settled summary on the turn: a later repaint (rawVisible
               // flip, site re-render) passes detail="" and would otherwise blank
               // the argument line of an already-settled card.
-              if (detail && (phase === "done" || phase === "err")) item.dataset.zargs = detail;
+              if (detail && (phase === "done" || phase === "err") && item.dataset.zargs !== detail) item.dataset.zargs = detail;
             }
           } catch { /* parser is advisory here; never break classification */ }
         }
-        // A command block that is VISIBLE right now (its hide classes live on
+        // A command block that is VISIBLE right now: its hide classes live on
         // child nodes that sites like Gemini re-create on every update, and the
-        // block may render only AFTER the chip was first placed mid-stream).
-        // Excludes the reasoning area (P.thinkingSel) like ensureOwnedChip:
-        // thinking-quoted commands otherwise keep this true forever, and the
-        // forced repaint recomputes `live` each sweep - the chip then FLAPS
-        // done→run→done with the generation flicker (seen live as a settled
-        // green chip blinking back to a blue spinner).
-        const rawVisible = [...item.querySelectorAll("pre, p, [class*='code'], .cm-line")].some(
-          (e) => !isInsideOtherItem(e, item, items) &&
-            !e.classList.contains("zs-tool-hide") && !e.closest(".zs-tool-hide") &&
-            !e.closest(".zs-chip") && !(P.thinkingSel && e.closest(P.thinkingSel)) &&
-            // see ensureOwnedChip's matching guard: a bare outer <pre>
-            // wrapping a hidden child wrapper otherwise reads as visible
-            // forever (Arena code-block markup).
-            !e.querySelector(".zs-tool-hide") &&
-            ZSParse.hasCommandShape(e.textContent || ""));
+        // block may render only AFTER the chip was first placed mid-stream.
+        const rawVisible = rawShown(item, items);
         // A tool learned to return images gets the "screen" chip even though its
         // name alone wouldn't reveal it (parity with Roblox screen_capture). The
         // fact can land AFTER this turn first settled (imageTools loads from
@@ -4233,7 +4242,8 @@
       }
     },
 
-    sweep() {
+    sweep() { look.pass(() => this.sweepTurns()); },
+    sweepTurns() {
       // Strip chips that escaped their turn (detached/recycled nodes). They are
       // what parked a spinning card on top of the site's own header.
       for (const stray of document.querySelectorAll(".zs-chip")) {
@@ -4735,7 +4745,7 @@
         const known = new Set(own.map((s) => s.turn));
         const older = [];
         const items = P.allItems();
-        const set = new Set(items);
+        const set = getItemSet();
         for (const item of items) {
           const phase = item.dataset && item.dataset.zphase;
           if ((phase !== "done" && phase !== "err") || !P.isAssistantItem(item)) continue;
@@ -4764,7 +4774,7 @@
       clearTimeout(stepsCountDue);
       stepsCountDue = 0;
       stepsCountAt = Date.now();
-      const sum = ZSSteps.summary(chatSteps());
+      const sum = ZSSteps.summary(look.pass(chatSteps));
       if (stepsBtn.hidden !== !sum.total) stepsBtn.hidden = !sum.total;
       if (!sum.total) { setMenu(stepsMenuEl, false); return; }
       const words = `${sum.total} step${sum.total === 1 ? "" : "s"}${sum.failed ? `, ${sum.failed} failed` : ""}`;
@@ -4787,7 +4797,7 @@
 
     function renderSteps() {
       if (!stepsMenuEl || stepsMenuEl.hidden) return;
-      const all = chatSteps();
+      const all = look.pass(chatSteps);
       const sum = ZSSteps.summary(all);
       if (!sum.failed) stepsFailedOnly = false;
       const list = stepsFailedOnly ? all.filter((s) => s.phase === "err") : all;
@@ -5867,9 +5877,26 @@
     // we fall back to the floating bar rather than risk overlapping its layout.
     function computeBarMount() {
       if (!P.barMount) return null;
-      const m = P.barMount();
+      const m = lately("mount", P.barMount, (m) => m.parent && m.parent.isConnected && (!m.before || m.before.parentElement === m.parent));
       return (m && m.parent && m.parent.isConnected) ? m : null;
     }
+
+    // The loops that place the bar and the cover run every frame, and finding the
+    // message box means a search of the whole page. It is looked for again eight
+    // times a second, and at once when what was found has left the page.
+    const found = new Map();
+    function lately(key, find, holds = (el) => el.isConnected) {
+      const now = performance.now(), was = found.get(key);
+      if (was && now < was.until && (!was.it || holds(was.it))) return was.it;
+      const it = find();
+      found.set(key, { it, until: now + 120 });
+      return it;
+    }
+    const editorNow = () => lately("editor", () => (P.getEditor && P.getEditor()) || null);
+    const frameNow = () => lately("frame", () => (P.composerFrame && P.composerFrame()) || null);
+    // A login window or a bot check is in front of the message box.
+    const coveredNow = () => lately("covered", () =>
+      !!((P.captchaPresent && P.captchaPresent()) || (P.overlayBlocking && P.overlayBlocking())), () => true);
 
     // Floating fallback geometry (used only when no inline mount is available).
     const BAR_MAX_W = 560, BAR_GAP = 8;
@@ -5922,7 +5949,7 @@
     // it never covers the editor, the send/stop control or the voice button.
     function placeDot() {
       if (!dotBtn || dotBtn.hidden) return;
-      const e = (P.getEditor && P.getEditor()) || (P.composerFrame && P.composerFrame());
+      const e = editorNow() || frameNow();
       if (!e) { dotBtn.style.display = "none"; return; }
       const r = e.getBoundingClientRect();
       if (!r.width) { dotBtn.style.display = "none"; return; }
@@ -5994,10 +6021,7 @@
       // intercept clicks on the challenge's / modal's buttons (e.g. "Continue with
       // Google" at sign-in). Hide the bar and drop the reserved padding strip; it
       // reappears on the next frame once the overlay clears.
-      if (
-        (P.captchaPresent && P.captchaPresent()) ||
-        (P.overlayBlocking && P.overlayBlocking())
-      ) {
+      if (coveredNow()) {
         bar.style.display = "none";
         clearAnchorPad();
         setRoom(null);
@@ -6037,7 +6061,7 @@
       // hug the composer's top edge at full width, and RESERVE that strip with
       // padding-top on the composer so it reads as in-flow without ever becoming
       // a child of the framework's DOM. barAnchor() returns the element to hug.
-      const anchorEl = (P.barAnchor && P.barAnchor()) || null;
+      const anchorEl = lately("anchor", () => (P.barAnchor && P.barAnchor()) || null);
       if (anchorEl && anchorEl.isConnected) {
         bar.classList.remove("zs-bar-inline", "zs-bar-inside");
         bar.classList.add("zs-bar-anchored");
@@ -6086,7 +6110,7 @@
         bar.classList.remove("zs-bar-inline");
         if (root && bar.parentElement !== root) root.appendChild(bar);
       }
-      const f = (P.getEditor && P.getEditor()) || (P.composerFrame && P.composerFrame());
+      const f = editorNow() || frameNow();
       if (!f) { bar.style.display = "none"; closeMenus(); return; }
       bar.style.display = "flex";
       const r = f.getBoundingClientRect();
@@ -6218,7 +6242,7 @@
         // visible - so we can hide it for an overlay and still restore it after.
         if (!cover || cover.dataset.on !== "1") return;
         say();
-        const e = P.getEditor();
+        const e = editorNow();
         if (!e) { coverRaf = requestAnimationFrame(place); return; }
         // Re-assert the typing mask on the CURRENT editor node: sites that
         // recreate the editor on each inject/clear (Kimi's Vue) drop the class,
@@ -6233,14 +6257,11 @@
         // whole composer card so the cover blankets the entire input band and its
         // pointer-events:auto blocks every click. The typing mask above still lives
         // on the real editor node `e`.
-        const covNode = (P.coverTarget && P.coverTarget()) || e;
+        const covNode = lately("cover", () => (P.coverTarget && P.coverTarget()) || null) || e;
         // While a blocking modal (login / consent) or bot-check is up, hide the
         // cover so it doesn't sit on top of the modal; it reappears once the
         // overlay clears (the loop keeps running).
-        if (
-          (P.overlayBlocking && P.overlayBlocking()) ||
-          (P.captchaPresent && P.captchaPresent())
-        ) {
+        if (coveredNow()) {
           cover.style.display = "none";
           coverRaf = requestAnimationFrame(place);
           return;
@@ -6294,7 +6315,7 @@
         // docked at the bottom and stops moving. Clamping to the composer frame
         // makes a stale rect impossible to see: worst case the cover is briefly a
         // few px small, which reads as nothing.
-        const frame = P.composerFrame && P.composerFrame();
+        const frame = frameNow();
         if (frame) {
           const fr = frame.getBoundingClientRect();
           // Only clamp to a frame that really wraps the cover target, so a provider
@@ -7035,7 +7056,7 @@
   }, true);
 
   let _prevHardGen = null, _prevSoftGen = null;
-  setInterval(() => {
+  setInterval(() => look.pass(() => {
     const gen = P.isGenerating(); // growth-tolerant: used for the live token meter
     // Watchdog freshness clock. Growth-tolerant (not just the hard stop-button
     // signal): a SHORT command after a long reasoning phase shows its stop
@@ -7239,7 +7260,7 @@
         return;
       }
     }
-  }, 200);
+  }), 200);
 
   // ════════════════════════════════════════════════════════════════════════
   //  WIRING
@@ -7582,12 +7603,13 @@
       return false;
     }
     for (const it of items) {
-      const txt = it.textContent || "";
-      if (isSysTurn(it, txt)) return true;
       // Deliberately NO bare command-shape test (upstream V3.9.14): a model that
       // merely EXPLAINS {"command":...} in a never-started chat must not arm the
       // auto-resume watchdog. Only our own injected artefacts count.
-      if (isZsSignalText(it.textContent || "")) return true;
+      if (look.fact(it, "signal", () => {
+        const txt = it.textContent || "";
+        return isSysTurn(it, txt) || isZsSignalText(txt);
+      })) return true;
     }
     return false;
   }
@@ -7667,10 +7689,12 @@
     sweepScheduled = true;
     const run = () => {
       sweepScheduled = false;
-      syncSessionState();
+      look.pass(syncSessionState);
       P.enforceComposer();  // keep the composer in the provider's required modes
-      ui.updateStartGate(); // block the input until a session is started
-      decorate.sweep();
+      look.pass(() => {
+        ui.updateStartGate(); // block the input until a session is started
+        decorate.sweep();
+      });
     };
     if (document.hidden) setTimeout(run, 100);
     else requestAnimationFrame(run);
@@ -7683,7 +7707,8 @@
   // for an instant). Do the cheap whole-item hide test right here, synchronously,
   // so the class lands before that first paint; the full sweep still runs after
   // to build the actual chip.
-  function preHideWholeItems() {
+  function preHideWholeItems() { look.pass(preHideTurns); }
+  function preHideTurns() {
     const items = P.allItems();
     // Optimistic pre-hide of a freshly injected result turn (armed in
     // submitAndGetBase). The text-based match below can only fire once the
@@ -7713,7 +7738,7 @@
         }
         continue;
       }
-      const txt = P.classifyText(item, ".zs-chip");
+      const txt = turnText(item);
       if (isSysTurn(item, txt) ||
         (P.isUserItem(item) && ZSParse.isInjectedFeedback(txt))) {
         hideInjectedWhole(item);
@@ -7729,12 +7754,15 @@
   const isInternalMutation = (m) => {
     const t = m && m.target;
     const el = t && t.nodeType === 1 ? t : (t && t.parentElement);
-    return !!(el && el.closest && el.closest("#zs-root, #zs-diag-log, .zs-chip"));
+    return !!(el && el.closest && el.closest("#zs-root, #zs-bar, #zs-diag-log, .zs-chip"));
   };
   const mo = new MutationObserver((mutations) => {
+    // The clock of a running card writes five times a second. Our own writing tells
+    // nothing new about the chat.
+    if (mutations && mutations.length && mutations.every(isInternalMutation)) return;
     preHideWholeItems();
     scheduleSweep();
-    if (_waitWakers.size && (!mutations || !mutations.length || !mutations.every(isInternalMutation))) {
+    if (_waitWakers.size) {
       for (const fn of _waitWakers) {
         try { fn(); } catch { }
       }
@@ -7743,7 +7771,7 @@
   mo.observe(document.documentElement, { childList: true, subtree: true });
   // Belt-and-braces: a low-frequency sweep regardless of tab visibility or
   // mutation timing, so camouflage always converges.
-  setInterval(scheduleSweep, 1500);
+  setInterval(() => { look.refresh(12); scheduleSweep(); }, 1500);
   // Chip elapsed-time ticker (see decorate.chip's data-zstart stamp). Deliberately
   // a plain text update, NOT a chip() repaint: repainting would restart the
   // spinner animation (the "frozen spinner" bug) and reset expand/collapse. It

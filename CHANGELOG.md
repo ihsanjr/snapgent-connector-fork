@@ -69,6 +69,11 @@ All notable changes to snapgentV3 Free are documented here.
   page fits a panel down to 280 px.
 
 ### Fixed
+- **Long chats are smooth again.** Every pass over the chat searched the whole page once for each
+  turn, so the cost grew with the square of the chat. With 60 commands in it a page fell to 4 to 10
+  frames per second while an answer was written, and ChatGPT took 8 seconds of script to open. The
+  page is now asked once per pass and a turn is read again only when it changed: 60 frames per
+  second at 60 and at 120 commands on test pages of Claude, ChatGPT and Gemini.
 - **The in-page UI no longer covers the site.** On Grok the bar was painted over the message box;
   on Kimi and Qwen it floated loose above it; on Ptero it covered the consent dialog; on several
   sites the queue panel covered the heading. The Switch AI menu was painted under the queue panel,

@@ -52,7 +52,8 @@ const mainSrc = fs.readFileSync(__dirname + "/core/main.js", "utf8");
 const parserSrc = fs.readFileSync(__dirname + "/core/parser.js", "utf8");
 const guardSrc = fs.readFileSync(__dirname + "/core/guard.js", "utf8");
 const queueSrc = fs.readFileSync(__dirname + "/core/queue.js", "utf8") + "\n" + // manifest loads both before main.js
-  fs.readFileSync(__dirname + "/core/steps.js", "utf8");
+  fs.readFileSync(__dirname + "/core/steps.js", "utf8") + "\n" +
+  fs.readFileSync(__dirname + "/core/look.js", "utf8");
 ok("core/main.js uses ZS.isSystemPrompt helper", mainSrc.includes("ZS.isSystemPrompt"));
 ok("core/main.js supports allowExisting session bootstrap", mainSrc.includes("allowExisting"));
 ok("core/main.js renders start-existing action instead of dead-end", mainSrc.includes("start-existing"));
@@ -333,6 +334,7 @@ function createMainSandbox(opts = {}) {
     clearInterval: fakeClearInterval,
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
+    performance: { now: () => Date.now() },
     requestAnimationFrame: () => 1,
     cancelAnimationFrame: () => { },
     getComputedStyle: () => ({ colorScheme: "dark", backgroundColor: "rgb(0,0,0)" }),

@@ -162,6 +162,7 @@ global.CustomEvent = class { constructor(t) { this.type = t; } };
 global.MutationObserver = class { observe() {} disconnect() {} };
 global.getComputedStyle = () => ({});
 const P = new Function(
+  fs.readFileSync(__dirname + "/core/look.js", "utf8") +
   fs.readFileSync(__dirname + "/providers/chatgpt.js", "utf8") + "; return ZSProvider;"
 )();
 
@@ -886,7 +887,7 @@ ok("mobile textarea text can be read", P.editorText() === "");
     /function pickSubmit\(list, ed\)/.test(prov) &&
     // The lookup must still go through pickSubmit (visibility + own-form rules);
     // the locale fallback is allowed to ride behind it.
-    /const submitButton = \(\) => pickSubmit\(document\.querySelectorAll\(S\.submitBtn\), getEditor\(\)\)/.test(prov) &&
+    /const submitButton = ZSLook\.same\(\(\) => pickSubmit\(document\.querySelectorAll\(S\.submitBtn\), getEditor\(\)\)/.test(prov) &&
     !/const b = document\.querySelector\(S\.submitBtn\);/.test(prov));
 
   const pickSrc = (prov.match(/function pickSubmit\(list, ed\) \{[\s\S]*?\n  \}/) || [""])[0];
@@ -928,7 +929,7 @@ ok("mobile textarea text can be read", P.editorText() === "");
   const core = readSource("/core/main.js");
   ok("session-signal matching is a testable pure function",
     /function isZsSignalText\(txt\) \{/.test(core) &&
-    /if \(isZsSignalText\(it\.textContent \|\| ""\)\) return true;/.test(core));
+    /look\.fact\(it, "signal", \(\) => \{\s*const txt = it\.textContent \|\| "";\s*return isSysTurn\(it, txt\) \|\| isZsSignalText\(txt\);\s*\}\)\) return true;/.test(core));
   const fnSrc = (core.match(/function isZsSignalText\(txt\) \{[\s\S]*?\n  \}/) || [""])[0];
   const ZS = { SYS_MARKER: "⟦ZS-SYS⟧" };
   let sig = null;

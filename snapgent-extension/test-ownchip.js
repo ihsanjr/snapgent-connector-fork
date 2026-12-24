@@ -49,7 +49,7 @@ function load(file, turns) {
   const root = E("main", "", turns);
   global.document = { documentElement: E("html", "", []), body: root, addEventListener() { }, dispatchEvent() { },
     querySelector: (s) => root.querySelector(s), querySelectorAll: (s) => root.querySelectorAll(s) };
-  return new Function(read("/providers/" + file) + "; return ZSProvider;")();
+  return new Function(read("/core/look.js") + read("/providers/" + file) + "; return ZSProvider;")();
 }
 const runs = (text) => { const c = ZSParse.parseToolCalls(text)[0]; return !!c && c.tool === "run_command" && c.arguments.command === "npm test"; };
 

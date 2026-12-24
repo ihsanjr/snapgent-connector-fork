@@ -67,8 +67,9 @@ function buildSinceLastSysInDom(coreZS, items) {
   // The fork routes the bootstrap check through isSysTurn (provider-aware
   // AI Mode marker normalisation); the default path is the SYS_MARKER test.
   const isSysTurn = (it, t) => String(t || "").includes(coreZS.SYS_MARKER);
-  return new Function("ZS", "P", "ZSParse", "isSysTurn", fnSrc + "\n;return sinceLastSysInDom();")(
-    coreZS, P, ZSParse, isSysTurn
+  const look = { pass: (run) => run() }, turnText = (it) => P.classifyText(it);
+  return new Function("ZS", "P", "ZSParse", "isSysTurn", "look", "turnText", fnSrc + "\n;return sinceLastSysInDom();")(
+    coreZS, P, ZSParse, isSysTurn, look, turnText
   );
 }
 

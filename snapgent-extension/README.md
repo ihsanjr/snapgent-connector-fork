@@ -31,6 +31,7 @@ core/guard.js          retry, heartbeat and scroll policy shared with background
 core/handoff.js        Context Relay: reason detection, handoff packet, next provider (ZSHandoff)
 core/queue.js          message queue state: edit, reorder, Send now injection; saved messages (ZSQueue)
 core/steps.js          what the agent did: step list, summaries, card contents, file diff (ZSSteps)
+core/look.js           reads the chat once per pass, and a turn again only when it changed (ZSLook)
 core/antislop-data.js  bundled writing-style skills offered to the VS Code workspace
 core/main.js           agent loop, bar UI, session state, chips, message queue
 
@@ -61,6 +62,7 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-handoff.js` | Context Relay reasons, packet budget, provider order |
 | `test-queue.js` | message queue state (`core/queue.js`), its loop wiring and panel |
 | `test-steps.js` | step list, summaries, card contents and file diff (`core/steps.js`) |
+| `test-look.js` | a long chat: one search of the page per pass, nothing old used after a change (`core/look.js`) |
 | `test-inpage.js` | in-page UI: site colours and contrast, bar states, menus, queue panel, saved messages, display settings |
 | `test-ownchip.js` | our own card is never read back as the model's reply |
 | `test-cardspot.js` | the card stands below its sentence, above the site's buttons, and stays there |
