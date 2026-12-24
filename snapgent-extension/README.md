@@ -29,7 +29,8 @@ core/config.js         system prompt, feedback strings, tool categories       (g
 core/parser.js         command parsing, pure string logic                     (global ZSParse)
 core/guard.js          retry, heartbeat and scroll policy shared with background.js
 core/handoff.js        Context Relay: reason detection, handoff packet, next provider (ZSHandoff)
-core/queue.js          message queue state: edit, reorder, Send now injection     (ZSQueue)
+core/queue.js          message queue state: edit, reorder, Send now injection; saved messages (ZSQueue)
+core/steps.js          what the agent did: step list, summaries, card contents, file diff (ZSSteps)
 core/antislop-data.js  bundled writing-style skills offered to the VS Code workspace
 core/main.js           agent loop, bar UI, session state, chips, message queue
 
@@ -59,6 +60,9 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-background.js` | service worker socket, heartbeat and request policy |
 | `test-handoff.js` | Context Relay reasons, packet budget, provider order |
 | `test-queue.js` | message queue state (`core/queue.js`), its loop wiring and panel |
+| `test-steps.js` | step list, summaries, card contents and file diff (`core/steps.js`) |
+| `test-inpage.js` | in-page UI: site colours and contrast, bar states, menus, queue panel, saved messages, display settings |
+| `test-ownchip.js` | our own card is never read back as the model's reply |
 | `test-config-session.js` | system prompt and session detection |
 | `test-chatgpt.js`, `test-gemini.js`, `test-gemini-reminder.js`, `test-meta.js`, `test-aimode.js` | provider reply reading against stub DOMs |
 | `test-gemini-idle.js` | idle callbacks of a hidden Gemini page |

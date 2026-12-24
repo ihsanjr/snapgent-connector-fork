@@ -33,8 +33,12 @@ All notable changes to snapgentV3 Free are documented here.
   split view it shortens its labels.
 - **The message queue** is one row, 44 px instead of 81, until it holds a message.
 - **Tool cards** are one quiet card on every site. The time and token counts stay on the right and
-  the summary gives way. An opened card has a Copy button, cards open with Enter or Space, and a
-  failed result names the tool.
+  the summary gives way. A card says what was done ("6 lines", "+5 −1") and why it failed. Opened,
+  it shows what was sent, what changes in a file line by line, and what came back, each with its
+  own Copy button. Cards open with Enter or Space.
+- **The bar says what happens**: "Working" with the command it is on, "Done" with the number of
+  steps and the time, and "Needs your OK" when a command waits for your approval. Its Review
+  button opens the side panel. The page itself can still not approve anything.
 - **Menus and panels.** The target menu shows how many tools each server brings, or that it is
   offline. Skills and Settings are named buttons in the Switch AI menu. Escape, arrow keys, Home
   and End work in both menus, a panel keeps Tab inside, and a menu opens on the side where it
@@ -44,6 +48,16 @@ All notable changes to snapgentV3 Free are documented here.
   card opens the project page.
 
 ### Added
+- **List of steps.** A button in the bar opens every command the agent ran in this chat, with its
+  state and time. Choose a step to jump to its card, show only the failed ones, or copy the log.
+  The list is kept in memory only.
+- **Saved messages.** The bookmark button in the message queue keeps up to 30 messages you send
+  often. Choosing one puts it in the field and never sends it. Stored in this browser.
+- **Display settings** in the Settings panel, both off at first. "Compact cards" makes cards and
+  lists smaller. "Hide results" removes the row with the result of a command, since its card holds
+  the same text; failures, pictures and results that carry a message of yours stay.
+- **Sound when done** (Settings, off at first): two soft notes when the agent finishes or needs you.
+- **Alt+.** shows or hides the bar. Change the key at `chrome://extensions/shortcuts`.
 - **Copy status report** (Bridge tab) copies versions, connection state, servers, providers and
   counts as plain text for a bug report. It holds no tokens and no tool arguments.
 - **Copy button for the gateway URL** (Bridge tab), next to the endpoint it copies.
@@ -59,6 +73,10 @@ All notable changes to snapgentV3 Free are documented here.
   on Kimi and Qwen it floated loose above it; on Ptero it covered the consent dialog; on several
   sites the queue panel covered the heading. The Switch AI menu was painted under the queue panel,
   and a second message at the top of the page hid the first.
+- **`run_command` on DeepSeek ended as an unknown command.** The reader of the reply took our own
+  card for a part of it. The same is closed on Gemini, ChatGPT and Qwen Coder.
+- **A chat moved by the browser** no longer counts as the user scrolling up, which hid the Stop
+  button and the cover for four seconds.
 - **Roblox's tool count** in the settings was the total of all servers.
 - **Lost clicks on a running subagent.** Its buttons were rebuilt on every progress event.
 - **Import a skill** no longer closes, and loses the text, when a text selection ends outside it.
