@@ -57,8 +57,15 @@ const ZSProvider = (() => {
     const items = assistantItems();
     return items.length ? items[items.length - 1] : null;
   };
+  // Once our card is in the turn, its label, clock and arguments must stay out:
+  // the arguments of run_command hold a key named "command" and would read as a call.
+  const withoutCard = (n) => n.nodeType === 3 ? n.nodeValue || ""
+    : n.nodeType !== 1 || n.classList.contains("zs-chip") ? ""
+      : n.tagName === "BR" ? "\n"
+        : [...n.childNodes].map(withoutCard).join("") + (/^(DIV|LI|P|PRE)$/.test(n.tagName) ? "\n" : "");
   const itemText = (item) => item
-    ? (item.innerText || item.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
+    ? (item.querySelector(".zs-chip") ? withoutCard(item) : item.innerText || item.textContent || "")
+      .replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
     : "";
   const classifyText = (item, excludeSel) => {
     if (!item) return "";

@@ -103,13 +103,20 @@ const ZSProvider = (() => {
   }
   const isAssistantItem = (item) => !!item && !isUserItem(item);
 
+  // The text of a markdown block without the core's own card, which sits inside
+  // it. The card shows the arguments of its call as JSON, and those of run_command
+  // hold a key named "command": read as a reply, they are a call to a tool named
+  // after the command line.
+  const mdText = (n) => n.nodeType === 3 ? n.nodeValue || ""
+    : n.nodeType !== 1 || n.classList.contains("zs-chip") ? "" : [...n.childNodes].map(mdText).join("");
+
   // Text of an item for signature detection. For assistant turns we use ONLY
   // the non-thinking markdown, so tool blocks the model merely drafts inside
   // its reasoning are never detected, shown, or executed.
   function itemText(item) {
     if (isAssistantItem(item)) {
       const mds = [...item.querySelectorAll(S.markdown)].filter((m) => !m.closest(S.thinking));
-      return mds.map((m) => m.textContent).join("\n");
+      return mds.map(mdText).join("\n");
     }
     return item.textContent || "";
   }
@@ -121,7 +128,7 @@ const ZSProvider = (() => {
     if (isAssistantItem(item)) {
       return [...item.querySelectorAll(S.markdown)]
         .filter((m) => !m.closest(S.thinking) && !(excludeSel && m.closest(excludeSel)))
-        .map((m) => m.textContent).join("\n");
+        .map(mdText).join("\n");
     }
     let t = "";
     for (const n of item.childNodes) {
@@ -462,7 +469,7 @@ const ZSProvider = (() => {
     const thinkTxt = think ? think.textContent || "" : "";
     const replyTxt = [...item.querySelectorAll(S.markdown)]
       .filter((m) => !m.closest(S.thinking) && !m.closest(".zs-chip"))
-      .map((m) => m.textContent)
+      .map(mdText)
       .join("");
     return thinkTxt + "\n" + replyTxt;
   }
@@ -497,7 +504,7 @@ const ZSProvider = (() => {
     if (!thinkTxt.trim().length) return false; // not reasoning
     const replyLen = [...item.querySelectorAll(S.markdown)]
       .filter((m) => !m.closest(S.thinking) && !m.closest(".zs-chip"))
-      .reduce((n, m) => n + (m.textContent || "").length, 0);
+      .reduce((n, m) => n + mdText(m).length, 0);
     if (replyLen !== 0) return false; // already answering
     if (turnHalted(item)) return false; // halted (manual / forced stop)
     return true;
@@ -582,7 +589,7 @@ const ZSProvider = (() => {
       const th = it.querySelector(S.thinking);
       const rp = [...it.querySelectorAll(S.markdown)]
         .filter((m) => !m.closest(S.thinking) && !m.closest(".zs-chip"))
-        .reduce((n, m) => n + (m.textContent || "").length, 0);
+        .reduce((n, m) => n + mdText(m).length, 0);
       return { th: th ? (th.textContent || "").trim().length : 0, rp };
     } catch { return {}; }
   }
@@ -609,7 +616,7 @@ const ZSProvider = (() => {
     const mds = [...item.querySelectorAll(S.markdown)].filter((m) => !m.closest(S.thinking));
     return {
       present: true,
-      reply: mds.map((m) => m.textContent).join("\n").trim(),
+      reply: mds.map(mdText).join("\n").trim(),
       thinking: th ? th.textContent.trim() : "",
       item,
     };

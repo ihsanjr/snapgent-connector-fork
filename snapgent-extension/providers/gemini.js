@@ -104,7 +104,7 @@ const ZSProvider = (() => {
     if (!item) return "";
     if (isAssistantItem(item)) {
       const md = item.querySelector(S.reply);
-      return md && !md.closest(S.thinking) ? textWithout(md) : "";
+      return md && !md.closest(S.thinking) ? textWithout(md, ".zs-chip") : "";
     }
     return textWithout(item);
   }

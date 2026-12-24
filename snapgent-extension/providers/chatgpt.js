@@ -396,7 +396,7 @@ const ZSProvider = (() => {
     if (!item) return "";
     if (isAssistantItem(item)) {
       // textWithout, never textContent - see the CodeMirror note there.
-      return replyNodes(item).map((m) => textWithout(m)).join("\n");
+      return replyNodes(item).map((m) => textWithout(m, ".zs-chip")).join("\n");
     }
     return isUserItem(item) ? stripSrPrefix(textWithout(item)) : textWithout(item);
   }
