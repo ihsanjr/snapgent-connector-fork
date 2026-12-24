@@ -31,7 +31,9 @@ from snapgent_security import (
     DEFAULT_TOKEN_PATH,
     PINNED_EXTENSION_ID,
     WS_SUBPROTOCOL,
-    classify_tool_action,
+    FILES_SERVER,
+    call_meta,
+    gate_tool_call,
     compute_args_hash,
     ensure_approver_token,
     ensure_auth_token,
@@ -394,16 +396,28 @@ class MCPServer:
         )
 
     async def call_tool(
-        self, tool_name: str, arguments: Dict[str, Any], timeout: float
+        self, tool_name: str, arguments: Dict[str, Any], timeout: float, meta: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         if not self.alive:
             raise RuntimeError(self.error or f"{self.server_id} MCP server is offline.")
-        result = await self._request(
-            "tools/call",
-            {"name": tool_name, "arguments": arguments},
-            timeout=timeout,
-        )
+        params = {"name": tool_name, "arguments": arguments}
+        if meta:
+            params["_meta"] = meta
+        result = await self._request("tools/call", params, timeout=timeout)
         return result if isinstance(result, dict) else {"content": [{"text": str(result)}]}
+
+    async def judge(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """How a "files" server rates a call before it runs. None: it is another program and knows no such question.
+
+        An error is no reason to ask the user. The call goes on without an approval, and the server,
+        which judges again, answers with what is wrong.
+        """
+        try:
+            return await self._request("snapgent/judge", {"name": tool_name, "arguments": arguments}, timeout=60)
+        except RuntimeError as error:
+            return None if "Method not found" in str(error) else {"level": "error"}
+        except (asyncio.TimeoutError, OSError):
+            return {"level": "error"}
 
     async def _read_stdout(self) -> None:
         process = self.process
@@ -1363,6 +1377,9 @@ class Bridge:
             )
         elif kind == "approval_decision":
             await self.resolve_tool_approval(websocket, request)
+        elif kind in ("file_changes", "undo_file_change", "empty_file_history"):
+            answer = await self._file_history(websocket, kind, request.get("change"))
+            await self._send_client(websocket, {"type": "file_changes", "id": request_id, **answer})
         elif kind in ("set_approval_mode", "get_approval_mode"):
             meta = self._client_meta.get(websocket, {})
             if kind == "set_approval_mode":
@@ -2092,6 +2109,28 @@ class Bridge:
             "error": err_out,
         }
 
+    async def _file_history(self, websocket: Any, kind: str, change: Any) -> Dict[str, Any]:
+        """What "My files" changed, for the popup. The user acts here, so only an approver gets in."""
+        meta = self._client_meta.get(websocket, {})
+        if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+            log(f"[security] rejected {kind} from non-approver client {meta.get('client_id') or '?'}")
+            return {"ok": False, "error": "Client is not authorized to see or undo file changes (approver token required)."}
+        server = self.servers.get(FILES_SERVER)
+        if not server or not server.alive:
+            return {"ok": False, "error": "My files is not running."}
+        user = {"snapgent/user": True}
+        try:
+            if kind == "undo_file_change":
+                await server.call_tool("undo_change", {"id": str(change or "")}, 60, meta=user)
+            elif kind == "empty_file_history":
+                await server.call_tool("empty_history", {}, 120, meta=user)
+            result = await server.call_tool("file_changes", {}, 60, meta=user)
+            return {"ok": True, **json.loads(result["content"][0]["text"])}
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": "My files is busy. Try again in a moment."}
+        except (RuntimeError, OSError, ValueError, LookupError, TypeError) as error:
+            return {"ok": False, "error": str(error)}
+
     async def _call_tool(self, websocket: Any, request: Dict[str, Any]) -> None:
         request_id = request.get("id")
         name = request.get("name")
@@ -2206,13 +2245,7 @@ class Bridge:
             )
             return
         self.security = load_security_config(CONFIG_PATH)
-        decision = classify_tool_action(
-            server.server_id,
-            tool_name,
-            arguments,
-            extra_destructive=self.security.get("extraDestructiveTools"),
-            gate_sensitive_paths=bool(self.security.get("gateSensitivePaths", True)),
-        )
+        decision = await gate_tool_call(server, server.server_id, tool_name, arguments, self.security)
         # Never trust caller-supplied `"approved": true`. High-impact tools and
         # sensitive config/secret paths must be resolved out-of-DOM by an
         # authenticated approver UI via a server-issued approval_id.
@@ -2299,7 +2332,9 @@ class Bridge:
         end_ok = False
         end_extra: Dict[str, Any] = {}
         try:
-            result = await server.call_tool(tool_name, arguments, timeout_seconds)
+            result = await server.call_tool(
+                tool_name, arguments, timeout_seconds, **call_meta(server.server_id, decision, timeout_seconds)
+            )
             text_parts = []
             images = []
             for item in result.get("content", []):
@@ -2338,6 +2373,8 @@ class Bridge:
             end_ok = not is_err
             end_extra = {"chars": len(text)}
             duration_ms = int((asyncio.get_running_loop().time() - started_at) * 1000)
+            # "My files" may show any file of the user: the log gets its first line, never the content.
+            brief = text.split("\n", 1)[0] if server.server_id == FILES_SERVER else text
             await self.broadcast(
                 {
                     "type": "tool_progress",
@@ -2348,10 +2385,10 @@ class Bridge:
                     "name": name,
                     "ok": not is_err,
                     "duration_ms": duration_ms,
-                    "summary": text[:120].replace("\n", " "),
+                    "summary": brief[:120].replace("\n", " "),
                 }
             )
-            log(f"<- {name} ({text[:120].replace(chr(10), ' ')})")
+            log(f"<- {name} ({brief[:120].replace(chr(10), ' ')})")
         except (asyncio.TimeoutError, RuntimeError, OSError, ValueError) as error:
             message = str(error)
             end_extra = {"error": message[:200]}

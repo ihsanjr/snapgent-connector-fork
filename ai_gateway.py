@@ -23,7 +23,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus, urlparse
 
 from snapgent_security import (
-    classify_tool_action,
+    FILES_SERVER,
+    call_meta,
+    gate_tool_call,
     ensure_auth_token,
     extract_token_with_source,
     is_allowed_host,
@@ -2021,13 +2023,7 @@ class AIGateway:
                 else:
                     parsed_args = {}
 
-                decision = classify_tool_action(
-                    target_server,
-                    tool_name,
-                    parsed_args,
-                    extra_destructive=self.security.get("extraDestructiveTools"),
-                    gate_sensitive_paths=bool(self.security.get("gateSensitivePaths", True)),
-                )
+                decision = await gate_tool_call(server, target_server, tool_name, parsed_args, self.security)
                 live_mode = "ask"
                 if callable(self.approval_mode_getter):
                     try:
@@ -2087,7 +2083,8 @@ class AIGateway:
                         continue
 
                 cache_key = None
-                if self.tool_cache_ttl_s > 0 and tool_name in READONLY_TOOL_NAMES:
+                # Files change on their own, and an old answer would carry an old version: always read again.
+                if self.tool_cache_ttl_s > 0 and tool_name in READONLY_TOOL_NAMES and target_server != FILES_SERVER:
                     cache_key = f"{target_server}:{tool_name}:{json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)}"
                     cached = self._tool_cache.get(cache_key)
                     if cached and cached[0] > time.monotonic():
@@ -2101,7 +2098,8 @@ class AIGateway:
 
                 if cached is None:
                     try:
-                        tool_res = await server.call_tool(tool_name, parsed_args, min(max(5.0, deadline - time.monotonic()), 60.0))
+                        seconds = min(max(5.0, deadline - time.monotonic()), 60.0)
+                        tool_res = await server.call_tool(tool_name, parsed_args, seconds, **call_meta(target_server, decision, seconds))
                         text_parts = [
                             item.get("text", "")
                             for item in tool_res.get("content", [])

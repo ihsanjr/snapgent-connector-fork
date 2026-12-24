@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -192,6 +193,7 @@ class ToolGateDecision:
     requires_approval: bool
     category: str
     reason: str = ""
+    paths: Tuple[str, ...] = ()  # the real places an approval is for ("files" only)
 
 
 def _restrict_file_permissions(path: Path) -> None:
@@ -689,6 +691,39 @@ DEFAULT_APPROVAL_MODE = "ask"
 
 # File-mutation tools that `auto_edit` mode may approve without prompting, but only
 # when the gate flagged them for a non-sensitive reason (never sensitive paths).
+FILES_SERVER = "files"
+
+
+async def gate_tool_call(
+    server: Any, server_id: str, tool_name: str, arguments: Mapping[str, Any], config: Mapping[str, Any]
+) -> ToolGateDecision:
+    """The gate for one call. "My files" rates its own calls: only it knows where a path really leads."""
+    extra = config.get("extraDestructiveTools")
+    judge = getattr(server, "judge", None)
+    verdict = await judge(tool_name, arguments) if server_id == FILES_SERVER and callable(judge) else None
+    if verdict is None:
+        return classify_tool_action(
+            server_id,
+            tool_name,
+            arguments,
+            extra_destructive=extra,
+            gate_sensitive_paths=bool(config.get("gateSensitivePaths", True)),
+        )
+    if verdict.get("level") == "ask":
+        return ToolGateDecision(True, str(verdict.get("category")), str(verdict.get("reason")), tuple(verdict.get("paths") or ()))
+    if extra and not is_destructive_tool(server_id, tool_name) and is_destructive_tool(server_id, tool_name, extra):
+        return ToolGateDecision(True, "destructive_tool", f"'{server_id}/{tool_name}' is on the list of tools that always ask.")
+    return ToolGateDecision(False, "safe")
+
+
+def call_meta(server_id: str, decision: ToolGateDecision, seconds: float) -> Dict[str, Any]:
+    """What goes beside the arguments of a "files" call, where no caller can put anything:
+    the places that were approved, and when nobody waits for the answer any more."""
+    if server_id != FILES_SERVER:
+        return {}
+    return {"meta": {"snapgent/approved": list(decision.paths), "snapgent/until": time.time() + seconds}}
+
+
 AUTO_EDIT_TOOLS: Set[str] = {
     "write_file",
     "edit_file",
