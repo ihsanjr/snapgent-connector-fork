@@ -26,11 +26,19 @@ const ZSLook = (() => {
   function changed(records) {
     if (!records.length) return;
     changes++;
-    let last = null;
+    let last = null, inTurn = false;
     for (const r of records) {
-      if (r.target === last) continue;
-      last = r.target;
-      for (let el = r.target; el; el = el.parentNode) facts.delete(el);
+      if (r.target !== last) {
+        last = r.target;
+        inTurn = false;
+        for (let el = last; el; el = el.parentNode) if (facts.delete(el)) inTurn = true;
+      }
+      // A list that draws only what is in view takes a turn out, writes another one
+      // into it and puts it back. Nothing tells of the writing, only of the return.
+      if (!inTurn) for (const n of r.addedNodes || []) {
+        facts.delete(n);
+        if (n.querySelectorAll) for (const e of n.querySelectorAll("*")) facts.delete(e);
+      }
     }
   }
   // Takes in what the browser has not told us yet. False: there is nothing to watch with.

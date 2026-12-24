@@ -14,7 +14,7 @@ class Observer {
   observe() { }
   takeRecords() { const r = waiting; waiting = []; return r; }
 }
-const change = (target) => waiting.push({ target });
+const change = (target, addedNodes = []) => waiting.push({ target, addedNodes });
 const load = (globals) => new Function(...Object.keys(globals),
   fs.readFileSync(__dirname + "/core/look.js", "utf8").replace(/if \(typeof module[^\n]*/, "") + "; return ZSLook;")(...Object.values(globals));
 let clock = 0;
@@ -60,7 +60,7 @@ function chat(count) {
   ok("a pass inside a pass is part of it", asked.lastAssistant === at + 1);
 }
 {
-  const { P, turns } = chat(10), look = page().create(P);
+  const { P, turns, main } = chat(10), look = page().create(P);
   let reads = 0;
   const text = (t) => look.fact(t, "text", () => { reads++; return t.text; });
   const all = () => look.pass(() => turns.map(text));
@@ -75,6 +75,14 @@ function chat(count) {
   turns[4].text = "told";
   tell([{ target: turns[4] }]);
   ok("... and so does a change it has told of", all()[4] === "told");
+  // Lists that draw only what is in view take a turn out, write another one into it
+  // and put it back: the page tells of the coming back only.
+  turns[6].text = "used again";
+  change(main, [turns[6]]);
+  ok("a turn that was changed outside the page is read again when it comes back", all()[6] === "used again");
+  turns[6].text = "in a wrapper";
+  change(main, [{ parentNode: main, contains: (n) => n === turns[6], querySelectorAll: () => [turns[6]] }]);
+  ok("... also inside something else", all()[6] === "in a wrapper");
   turns[5].text = "unseen";
   ok("a change nobody can see is missed at first", all()[5] === "turn 5");
   look.refresh(5); look.refresh(5);
