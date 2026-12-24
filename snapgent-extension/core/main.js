@@ -2388,19 +2388,20 @@
       };
       const topOf = (t) => {
         if (t && typeof t.scrollTop === "number" && t !== document && t !== document.documentElement) {
-          return { key: t, top: t.scrollTop };
+          return { key: t, top: t.scrollTop, end: t.scrollHeight - t.clientHeight };
         }
-        return { key: document.documentElement, top: window.scrollY || document.documentElement.scrollTop || 0 };
+        const root = document.documentElement;
+        return { key: root, top: window.scrollY || root.scrollTop || 0, end: root.scrollHeight - window.innerHeight };
       };
       const onScroll = (ev) => {
         const target = ev && ev.target;
         // The same transcript-only rule as the wheel listener below.
         if (!inTranscript(target)) return;
-        const { key, top } = topOf(target);
+        const { key, top, end } = topOf(target);
         // Moving UP through a turn is the problematic gesture. The 24px
         // threshold ignores layout jitter and stream-driven auto-scroll (which
         // only ever moves DOWN as the reply grows).
-        if (tracker.observe(key, top)) noteScrollUp();
+        if (tracker.observe(key, top, end)) noteScrollUp();
       };
       // capture:true - ChatGPT scrolls inner containers, not just the window.
       document.addEventListener("scroll", onScroll, { capture: true, passive: true });

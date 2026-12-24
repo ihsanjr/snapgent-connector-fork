@@ -82,6 +82,15 @@ const G = new Function(
     ok("small jitter below the threshold is ignored", t.observe(transcript, 290) === false);
     ok("a downward move is never an upward scroll", t.observe(transcript, 900) === false);
     ok("each element is tracked separately", t.size() === 2);
+    // Hiding the raw JSON of a command makes the transcript shorter. A chat that
+    // sits at its end is then moved up BY THE BROWSER, to the new end. Nobody
+    // scrolled: it hid Stop for 4 s and held the next command (ChatGPT, every step).
+    t.observe("chat", 227, 227);
+    ok("a chat moved to its new end by a shorter transcript is not a scroll", t.observe("chat", 101, 101) === false);
+    ok("the same for a chat that no longer needs to scroll", t.observe("chat", 0, 0) === false);
+    t.observe("chat", 500, 500);
+    ok("a person who scrolls up leaves the end, and is still seen", t.observe("chat", 380, 500) === true);
+    ok("... and again, further up", t.observe("chat", 100, 500) === true);
   }
 
   // ── 3. Scroll HOLD, not cancel (review point 4) ───────────────────────────

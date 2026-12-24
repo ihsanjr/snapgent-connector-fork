@@ -100,12 +100,17 @@ const ZSGuard = (() => {
       store.delete = (k) => fallback.delete(k);
     }
     return {
-      // Returns true when this move counts as an upward scroll.
-      observe(key, top) {
+      // Returns true when this move counts as an upward scroll. `end` is the
+      // largest scroll position the element has now. A position that is still at
+      // the end was not reached by a person going up: the transcript became
+      // shorter (we hide the raw JSON of each command) and the browser moved the
+      // chat to its new end. A person who scrolls up always leaves the end.
+      observe(key, top, end) {
         const prev = store.get(key);
         store.set(key, top);
         liveKeys.add(key);
         if (prev == null) return false;
+        if (typeof end === "number" && top >= end - 2) return false;
         return top < prev - min;
       },
       forget(key) {
