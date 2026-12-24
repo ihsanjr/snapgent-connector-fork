@@ -3381,14 +3381,17 @@
     if (/grid/.test(cs.display)) return !/\s/.test(String(cs.gridTemplateColumns || "").trim());
     return true;
   }
-  // The element the card stands below, or null while no command is hidden.
-  // An adapter may name the box to stand in at most (chipAnchor).
-  function cardSpot(item, items, sel) {
-    const mine = [...item.querySelectorAll(sel)].filter((e) => !e.closest(".zs-chip") &&
+  // The last hidden command of this turn, or null while none is hidden.
+  function lastPart(item, items, sel) {
+    const mine = [...item.querySelectorAll(sel)].filter((e) => !e.closest(".zs-chip") && !e.closest("[data-zs-camouflage]") &&
       !(P.thinkingSel && e.closest(P.thinkingSel)) && !isInsideOtherItem(e, item, items));
-    let cmd = mine[mine.length - 1];
-    if (!cmd) return null;
-    for (let up = cmd.parentElement; up && up !== item; up = up.parentElement) if (isHiddenPart(up)) cmd = up;
+    let cmd = mine[mine.length - 1] || null;
+    for (let up = cmd && cmd.parentElement; up && up !== item; up = up.parentElement) if (isHiddenPart(up)) cmd = up;
+    return cmd;
+  }
+  // The element the card stands below. An adapter may name the box to stand in at
+  // most (chipAnchor).
+  function cardSpot(item, cmd) {
     const box = (P.chipAnchor && P.chipAnchor(item)) || item;
     let spot = cmd;
     for (let el = cmd; el && el !== item && !buttonsAfter(el, cmd); el = el.parentElement) {
@@ -3398,14 +3401,16 @@
     }
     return spot;
   }
-  // Below `spot`, with nothing the user can see in between.
-  function standsBelow(chip, spot) {
-    if (chip.parentElement !== spot.parentElement) return false;
-    for (const next of ["previousElementSibling", "nextElementSibling"]) {
-      let e = chip[next];
-      while (e && e !== spot && isHiddenPart(e)) e = e[next];
-      if (e === spot && (next === "previousElementSibling" || isHiddenPart(spot))) return true;
-    }
+  // Whether the card stands right: below its command, with nothing the user can see
+  // in between and no button above it. Not only in the widest place: a site that
+  // shows its buttons on hover would send the card back and forth.
+  function standsRight(item, chip, cmd) {
+    let e = chip.previousElementSibling;
+    while (e && isHiddenPart(e) && !e.contains(cmd)) e = e.previousElementSibling;
+    if (e && e.contains(cmd)) return !buttonsAfter(e, cmd);
+    // A command over several paragraphs: its later ones may land below the card.
+    if (chip.parentElement !== cmd.parentElement || !isHiddenPart(cmd) || cardSpot(item, cmd) !== cmd) return false;
+    for (e = chip.nextElementSibling; e && isHiddenPart(e); e = e.nextElementSibling) if (e === cmd) return true;
     return false;
   }
   // `chipAppend` sites: last in the box, above the row the adapter names.
@@ -3421,8 +3426,8 @@
       const { box, ref } = lastPlace(item);
       return chip.parentElement === box && chip.nextElementSibling !== ref;
     }
-    const spot = cardSpot(item, items, ".zs-tool-hide");
-    return !!spot && !standsBelow(chip, spot);
+    const cmd = lastPart(item, items, ".zs-tool-hide");
+    return !!cmd && !standsRight(item, chip, cmd);
   }
   function seatCard(item, chip, items) {
     if (P.chipAppend) {
@@ -3430,14 +3435,16 @@
       if (chip.parentElement !== box || chip.nextElementSibling !== ref) box.insertBefore(chip, ref);
       return;
     }
-    let spot = cardSpot(item, items, ".zs-tool-hide");
-    if (!spot) {
+    let cmd = lastPart(item, items, ".zs-tool-hide");
+    if (!cmd) {
       // Nothing is hidden yet: a new card goes below the text so far.
       if (chip.parentElement) return;
-      spot = cardSpot(item, items, "p, li, pre");
-      if (!spot) { item.insertBefore(chip, item.firstChild); return; }
+      cmd = lastPart(item, items, "p, li, pre");
+      if (!cmd) { item.insertBefore(chip, item.firstChild); return; }
     }
-    if (!standsBelow(chip, spot)) spot.parentElement.insertBefore(chip, spot.nextSibling);
+    if (standsRight(item, chip, cmd)) return;
+    const spot = cardSpot(item, cmd);
+    spot.parentElement.insertBefore(chip, spot.nextSibling);
   }
   // ── end: where the card goes ─────────────────────────────────────────────
 

@@ -17,6 +17,7 @@ function el(tag, cls, kids = [], style = {}) {
   const one = (s) => {
     const role = /^\[role='(\w+)'\]$/.exec(s), part = /^\[class\*='([\w-]+)' i\]$/.exec(s);
     if (role) return style.role === role[1];
+    if (s === "[data-zs-camouflage]") return !!style.camouflage;
     if (part) return [...n.names].some((c) => c.toLowerCase().includes(part[1]));
     return s[0] === "." ? n.names.has(s.slice(1)) : s.toUpperCase() === n.tagName;
   };
@@ -81,6 +82,11 @@ if (to > from && from > 0) {
     s.core.seatCard(item, s.chip);
     ok("... to between the text and the buttons", s.chip.parentElement === inner && s.chip.previousElementSibling === body && s.chip.nextElementSibling.matches(".actions"));
     ok("... once", !s.core.cardMoved(item, s.chip));
+    const row = inner.kids[2], moves = () => (item.moves || 0) + (inner.moves || 0);
+    row.remove(); let n = moves(); const still = !s.core.cardMoved(item, s.chip); s.core.seatCard(item, s.chip);
+    ok("... buttons that go away again, as on hover, do not send it back", still && moves() === n && s.chip.parentElement === inner);
+    inner.insertBefore(row, null); n = moves(); s.core.seatCard(item, s.chip);
+    ok("... and it does not care when they return", !s.core.cardMoved(item, s.chip) && moves() === n);
   }
   {
     const body = el("div", "text", [p(), hid()]), item = el("div", "turn", [el("img", "avatar"), body], FLEX_ROW);
@@ -102,6 +108,8 @@ if (to > from && from > 0) {
   {
     const card = hid("div", [hid("pre")]), body = el("div", "markdown", [p(), card, bar()]), item = el("div", "turn", [body]);
     ok("a hidden box in a hidden box counts as one", seat(item).before === card);
+    const cmd = hid(), echo = el("div", "zs-tool-hide", [], { camouflage: true });
+    ok("the copy of a question that AI Mode shows on hover, hidden too, is not a command", seat(el("div", "turn", [p(), cmd, p(), echo])).before === cmd);
   }
   {
     const a = hid("p"), item = el("div", "turn", [p(), a]);
