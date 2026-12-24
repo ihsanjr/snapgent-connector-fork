@@ -578,6 +578,7 @@ let emergencyStopped = false;
 let nativePairAttempted = false;
 let authBootPromise = null;
 const pendingApprovals = new Map(); // approval_id -> request payload
+let fileTick = 0; // finished commands on "My files": the popup asks for its list again when this moves
 let approvalMode = "ask"; // runtime approval mode mirrored from the bridge ("ask" | "auto_edit" | "turbo")
 let reconnectDelay = RECONNECT_MIN;
 let reconnectTimer = null;
@@ -1238,6 +1239,14 @@ function handleBridgeMessage(msg) {
   }
   if (msg.type === "tool_progress") {
     markWaiting(msg.id, false);
+    if (msg.phase === "end" && msg.server === "files") {
+      fileTick++;
+      broadcastStatus();
+    }
+    return;
+  }
+  if (msg.type === "file_changes") {
+    resolvePending(msg.id, { ok: !!msg.ok, changes: msg.changes || [], bytes: msg.bytes || 0, days: msg.days || 0, error: msg.error });
     return;
   }
   if (msg.type === "tool_result") {
@@ -1540,6 +1549,7 @@ function statusObj(forContentTab = false) {
     approvalMode,
     pendingApprovalCount: pendingApprovals.size,
     pendingApprovals: forContentTab ? [] : [...pendingApprovals.values()],
+    ...(forContentTab ? {} : { fileTick }),
   };
 }
 
@@ -3129,6 +3139,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           broadcastStatus();
         }
         sendResponse(r);
+        break;
+      }
+      case "file_changes":
+      case "undo_file_change":
+      case "empty_file_history": {
+        // What the agent did to the user's files, and taking it back: never for web page tabs.
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "File changes can only be seen and undone in the privileged extension popup." });
+          break;
+        }
+        const request = { type: msg.type };
+        if (msg.type === "undo_file_change") request.change = String(msg.change || "");
+        sendResponse(await send(request, 130000));
         break;
       }
       case "set_approval_mode":

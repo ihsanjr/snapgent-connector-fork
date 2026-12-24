@@ -76,6 +76,7 @@ def test_the_list_says_what_happened_newest_first(pc):
     assert all(item["undo"] for item in listed)
     journal.undo(second)
     assert [item["undo"] for item in journal.listed()] == [True, False, True]
+    assert [item["back"] for item in journal.listed()] == [True, False, False]
     assert len(journal.listed(limit=1)) == 1
 
 

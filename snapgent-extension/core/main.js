@@ -1449,8 +1449,9 @@
         .filter((sv) => sv.id === selectedTargetId && isMcpEnabled(sv.id));
       const lines = servers.length
         ? servers.map((sv) => {
-          const label = sv.id === "vscode"
-            ? "VS Code (default target)"
+          const label = sv.id === "files"
+            ? "My files (the user's files on this computer, no editor needed)"
+            : sv.id === "vscode" ? "VS Code (default target)"
             : sv.id === "roblox" ? "Roblox Studio" : `${sv.id} (addon)`;
           return `- ${sv.id}: ${label} - ${sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)"}`;
         })
@@ -1687,7 +1688,7 @@
       const targetLabel = `${r.server || selectedTargetId}/${r.tool || bareName}`;
       const [title, detail] =
         r.kind === "no_approver_ui"
-          ? ["Nothing can approve this command", `${targetLabel} did not run. Open the companion in VS Code or Antigravity, or pair the popup, and ask again.`]
+          ? ["Nothing can approve this command", `${targetLabel} did not run. Press Auto pair in the Sub-In Connect popup, or open the companion in VS Code or Antigravity, and ask again.`]
           : r.kind === "approval_timeout"
             ? ["Nobody answered in time", `${targetLabel} did not run, because it was not approved.`]
             : r.kind === "approval_denied"
@@ -4595,7 +4596,7 @@
         bg({ type: "zs-open-approvals" }).then((r) => {
           if (r && r.ok) return;
           toast(r && r.kind === "not_approver"
-            ? "Approve it in the Sub-In companion in VS Code or Antigravity."
+            ? "Press Auto pair in the Sub-In Connect popup and approve it there, or approve it in the companion in VS Code or Antigravity."
             : "Click the Sub-In Connect icon in the browser's toolbar to approve it.");
         });
         return;
@@ -4660,12 +4661,18 @@
       return merged;
     }
 
+    // The targets with a name of their own. "My files" needs no program open, so it stands first.
+    const BUILT_IN_TARGETS = [
+      { id: "files", name: "My files" },
+      { id: "vscode", name: "VS Code" },
+      { id: "antigravity", name: "Antigravity IDE" },
+      { id: "roblox", name: "Roblox Studio" },
+      { id: "effectcraft", name: "EffectCraft" },
+    ];
     function getTargetName(id = selectedTargetId) {
       if (id === "none") return "None";
-      if (id === "roblox") return "Roblox Studio";
-      if (id === "vscode") return "VS Code";
-      if (id === "antigravity") return "Antigravity IDE";
-      if (id === "effectcraft") return "EffectCraft";
+      const builtIn = BUILT_IN_TARGETS.find((item) => item.id === id);
+      if (builtIn) return builtIn.name;
       const server = mergedMcpServers().find((item) => item.id === id);
       return server ? server.name : id;
     }
@@ -4676,13 +4683,7 @@
       if (!targetSelect) return;
       const options = [
         { id: "none", name: "None" },
-        { id: "vscode", name: "VS Code" },
-        { id: "antigravity", name: "Antigravity IDE" },
-        { id: "roblox", name: "Roblox Studio" },
-        { id: "effectcraft", name: "EffectCraft" },
-        ...mergedMcpServers()
-          .filter((server) => !["vscode", "antigravity", "roblox", "effectcraft"].includes(server.id))
-          .map((server) => ({ id: server.id, name: getTargetName(server.id) })),
+        ...allMcpOptions(),
       ].filter((option) => option.id === "none" || isMcpEnabled(option.id));
       if (!options.some((option) => option.id === id)) {
         options.push({ id, name: getTargetName(id) });
@@ -4895,13 +4896,10 @@
     // One popover holding every secondary control. Opens above the bar.
     // ── MCP settings popup (toggle which servers are enabled) ───────────────
     function allMcpOptions() {
-      const base = [
-        { id: "vscode", name: "VS Code" },
-        { id: "antigravity", name: "Antigravity IDE" },
-        { id: "roblox", name: "Roblox Studio" },
-        { id: "effectcraft", name: "EffectCraft" },
-      ];
-      const extra = mergedMcpServers()
+      const servers = mergedMcpServers();
+      // A bridge set up before "My files" existed does not have it: start.bat adds it.
+      const base = BUILT_IN_TARGETS.filter((t) => t.id !== "files" || servers.some((s) => s.id === "files"));
+      const extra = servers
         .filter((s) => !base.some((b) => b.id === s.id))
         .map((s) => ({ id: s.id, name: getTargetName(s.id) }));
       return [...base, ...extra];

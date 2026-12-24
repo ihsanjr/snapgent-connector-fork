@@ -617,6 +617,27 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
         blocked && blocked.ok === false && /Restricted/i.test(blocked.error || "")
       );
     }
+    // What "My files" changed: for the popup, never for a page.
+    {
+      const frames = [];
+      internals.setConnected(true);
+      internals.setWs({ readyState: 1, send: (raw) => frames.push(JSON.parse(raw)), close: () => { } });
+      for (const type of ["file_changes", "undo_file_change", "empty_file_history"]) {
+        const blocked = await new Promise((resolve) => handler({ type, change: "x" }, { tab: { id: 99 } }, resolve));
+        ok(`a web page cannot send '${type}'`, blocked && blocked.ok === false && frames.length === 0);
+      }
+      const answer = new Promise((resolve) => handler({ type: "undo_file_change", change: "c1" }, {}, resolve));
+      await new Promise((r) => setTimeout(r, 10));
+      ok("the popup's Undo reaches the bridge", frames.length === 1 && frames[0].type === "undo_file_change" && frames[0].change === "c1");
+      handleBridgeMessage({ type: "file_changes", id: frames[0].id, ok: true, changes: [{ id: "c2" }], bytes: 5, days: 30 });
+      const got = await answer;
+      ok("... and the list comes back", got.ok === true && got.changes[0].id === "c2" && got.bytes === 5 && got.days === 30);
+      const before = statusObj(false).fileTick;
+      handleBridgeMessage({ type: "tool_progress", id: 1, phase: "end", server: "vscode" });
+      ok("work on another target is no news for the card", statusObj(false).fileTick === before);
+      handleBridgeMessage({ type: "tool_progress", id: 1, phase: "end", server: "files" });
+      ok("a finished command on My files is", statusObj(false).fileTick === before + 1 && !("fileTick" in statusObj(true)));
+    }
     const gwKeyResp = await new Promise((resolve) => {
       handler({ type: "get_gateway_api_key" }, {}, resolve);
     });

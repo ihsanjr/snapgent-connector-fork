@@ -558,6 +558,7 @@ class Journal:
                 "id": record["id"], "at": record["at"], "when": f"{datetime.fromtimestamp(record['at']):%Y-%m-%d %H:%M}",
                 "kind": record["kind"], "path": path, **({"to": to} if to else {}),
                 "what": ("Undo: " if record.get("undo_of") else "") + self._said(record), "undo": not record.get("undone_by"),
+                "back": bool(record.get("undo_of")),
             })
         return found
 

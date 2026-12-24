@@ -467,6 +467,26 @@
         <p class="hint" id="approvalModeHint">Ask: every gated action needs your approval.</p>
       </section>
 
+      <section class="card" id="filesCard" hidden aria-labelledby="filesTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="filesTitle">File changes <span class="card-meta" id="filesCount">0</span></h2>
+          <button class="btn btn-sm" id="filesAll" type="button" aria-controls="filesList" aria-expanded="false"><span class="label">Show all</span></button>
+        </div>
+        <ul class="rows" id="filesList"></ul>
+        <p class="row-msg" id="filesMsg" role="alert" hidden></p>
+        <div class="row">
+          <span class="row-main row-meta" id="filesKept"></span>
+          <button class="btn btn-sm" id="filesEmpty" type="button" aria-controls="filesConfirm"><span class="label">Empty</span></button>
+        </div>
+        <div class="confirm" id="filesConfirm" role="group" aria-labelledby="filesConfirmText" hidden>
+          <p id="filesConfirmText">This removes the undo copies. Deleted files and old versions are then gone for good, and nothing in this list can be undone.</p>
+          <div class="grid-2">
+            <button class="btn btn-sm btn-danger" id="filesYes" type="button"><span class="label">Remove copies</span></button>
+            <button class="btn btn-sm" id="filesNo" type="button">Keep them</button>
+          </div>
+        </div>
+      </section>
+
       <section class="card" aria-labelledby="chatActionsTitle">
         <div class="card-head"><h2 class="card-title" id="chatActionsTitle">Chat actions</h2></div>
         <div class="list">

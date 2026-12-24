@@ -223,6 +223,38 @@ function syncList(listEl, items, keyOf, build, update) {
   });
 }
 
+const FILE_VERBS = { create: "Created", replace: "Changed", folder: "New folder", copy: "Copied", delete: "Deleted", restore: "Brought back", unmake: "Removed folder" };
+
+function fileSize(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${n} byte${n === 1 ? "" : "s"}`;
+  const power = Math.min(4, Math.floor(Math.log(n) / Math.log(1024)));
+  const value = n / 1024 ** power;
+  return `${value < 10 ? Number(value.toFixed(1)) : Math.round(value)} ${["KB", "MB", "GB", "TB"][power - 1]}`;
+}
+
+// One change of "My files" in a few words. `today` is the local date, YYYY-MM-DD.
+function fileChangeView(c, today) {
+  const split = (path) => {
+    const at = String(path || "").lastIndexOf("/");
+    return { name: String(path || "").slice(at + 1), folder: String(path || "").slice(0, at).replace(/^([A-Za-z]:|)$/, "$1/") };
+  };
+  const from = split(c.path);
+  const to = split(c.to || c.path);
+  let title = FILE_VERBS[c.kind] ? `${FILE_VERBS[c.kind]} ${from.name}` : String(c.what || "Changed something");
+  let place = from.folder;
+  if (c.kind === "move") {
+    title = from.folder === to.folder ? `Renamed ${from.name} to ${to.name}` : `Moved ${from.name}`;
+    if (from.folder !== to.folder) place = `to ${to.folder}`;
+  } else if (c.kind === "copy") place = `to ${to.folder}`;
+  const when = String(c.when || "");
+  return {
+    title,
+    meta: [when.startsWith(`${today} `) ? when.slice(11) : when, place].filter(Boolean).join(" \u00b7 "),
+    tag: !c.undo ? "undone" : c.back ? "undo" : "",
+  };
+}
+
 // Asks the background and always calls back: with undefined when it did not
 // answer, so no caller is left with a button that stays disabled.
 function sendBg(payload, cb) {
@@ -781,6 +813,134 @@ $("turboConfirm").addEventListener("keydown", (e) => {
   $("turboNo").click();
 });
 
+// ── file changes ───────────────────────────────────────────────────────────
+// What the agent did through "My files", newest first, and the way back.
+const FILE_ROWS = 5;
+let fileTick = "";
+let fileData = null;
+let fileAll = false;
+let fileBusy = false;
+
+function buildFileRow() {
+  const li = el("li", "row");
+  const main = el("div", "row-main");
+  const head = el("div", "row-head");
+  head.append(el("span", "row-name"), el("span", "tag"));
+  main.append(head, el("span", "row-meta"));
+  const undo = el("button", "btn btn-sm", "Undo");
+  undo.type = "button";
+  li.append(main, undo);
+  return li;
+}
+
+function updateFileRow(li, change) {
+  const now = new Date();
+  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+  const view = fileChangeView(change, today);
+  setText(li.querySelector(".row-name"), view.title);
+  setText(li.querySelector(".row-meta"), view.meta);
+  li.title = change.what || "";
+  const tag = li.querySelector(".tag");
+  setText(tag, view.tag);
+  tag.hidden = !view.tag;
+  const undo = li.querySelector("button");
+  undo.hidden = !change.undo;
+  undo.disabled = fileBusy;
+  undo.dataset.change = change.id;
+  undo.setAttribute("aria-label", `Undo: ${view.title}`);
+}
+
+function renderFiles() {
+  const card = $("filesCard");
+  const listEl = $("filesList");
+  const changes = (fileData && fileData.changes) || [];
+  const before = card.hidden ? "" : Array.from(listEl.children, (n) => n.dataset.key).join();
+  card.hidden = changes.length === 0;
+  setText($("filesCount"), changes.length >= 100 ? "newest 100" : String(changes.length));
+  const all = $("filesAll");
+  all.hidden = changes.length <= FILE_ROWS;
+  all.setAttribute("aria-expanded", fileAll ? "true" : "false");
+  setLabel(all, fileAll ? "Show fewer" : "Show all");
+  syncList(listEl, fileAll ? changes : changes.slice(0, FILE_ROWS), (c) => c.id, buildFileRow, updateFileRow);
+  setText($("filesKept"), `Undo copies: ${fileSize(fileData && fileData.bytes)}, kept for ${(fileData && fileData.days) || 30} days.`);
+  $("filesEmpty").disabled = $("filesYes").disabled = $("filesNo").disabled = fileBusy;
+  // A row that comes pushes the others down: the second click of a double-click
+  // on Undo would undo another change.
+  if (!firstStatus && before !== (card.hidden ? "" : Array.from(listEl.children, (n) => n.dataset.key).join())) approvalsMovedAt = performance.now();
+}
+
+// Asks for the list when a command on "My files" has finished since the last time.
+function syncFiles(s) {
+  const running = !!s.connected && !!s.canApprove && (s.servers || []).some((sv) => sv && sv.id === "files" && sv.alive !== false);
+  const tick = running ? `at ${s.fileTick}` : "";
+  if (tick === fileTick) return;
+  fileTick = tick;
+  if (!running) {
+    fileData = null;
+    renderFiles();
+    return;
+  }
+  sendBg({ type: "file_changes" }, (r) => {
+    if (r && r.ok) fileData = r;
+    else fileTick = "failed"; // the next status tries again
+    renderFiles();
+  });
+}
+
+function fileAction(request, done) {
+  if (fileBusy) return;
+  const msg = $("filesMsg");
+  fileBusy = true;
+  msg.hidden = true;
+  renderFiles();
+  sendBg(request, (r) => {
+    fileBusy = false;
+    if (r && r.ok) fileData = r;
+    else {
+      setText(msg, (r && r.error) || "The bridge did not answer. Try again.");
+      msg.hidden = false;
+    }
+    renderFiles();
+    done(!!(r && r.ok));
+  });
+}
+
+$("filesList").addEventListener("click", (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest("button[data-change]") : null;
+  if (!btn) return;
+  const row = btn.closest(".row");
+  fileAction({ type: "undo_file_change", change: btn.dataset.change }, () => {
+    // The button is gone when it worked, so the row keeps the focus.
+    if (!row.isConnected || !btn.hidden) return;
+    row.tabIndex = -1;
+    row.focus();
+  });
+});
+
+$("filesAll").addEventListener("click", () => {
+  fileAll = !fileAll;
+  renderFiles();
+});
+
+function closeFilesConfirm() {
+  $("filesConfirm").hidden = true;
+  if (!$("filesCard").hidden) $("filesEmpty").focus();
+  else $("tab-home").focus();
+}
+
+$("filesEmpty").addEventListener("click", () => {
+  $("filesConfirm").hidden = false;
+  $("filesNo").focus();
+});
+$("filesNo").addEventListener("click", closeFilesConfirm);
+$("filesYes").addEventListener("click", () => fileAction({ type: "empty_file_history" }, closeFilesConfirm));
+$("filesConfirm").addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!fileBusy) closeFilesConfirm();
+});
+
 // ── subagents and cooldowns ────────────────────────────────────────────────
 function buildSubagentRow() {
   const li = el("li", "row");
@@ -1277,6 +1437,7 @@ function render(s) {
       modeHint.classList.toggle("is-alert", mode.alert);
     }
   }
+  syncFiles(s);
   renderSubagents(s.subagents || [], Number(s.activeSubagents || 0));
   renderBrowserCooldowns(s.browserCooldowns || []);
   renderServers(s);
