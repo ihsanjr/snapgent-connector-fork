@@ -155,8 +155,10 @@ function createMainSandbox(opts = {}) {
         return child;
       },
       insertBefore: (child) => el.appendChild(child),
+      insertAdjacentHTML: () => { }, // querySelector below makes a ".zs-..." child when asked for one
       remove: () => { },
       setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; },
       getAttribute: (k) => (k in attrs ? attrs[k] : null),
       contains: () => false,
       closest: () => null,
@@ -557,12 +559,15 @@ function createMainSandbox(opts = {}) {
   const sendsWhileParked = h.getSendCount();
   h.doc.dispatchVisibility("visible");
   const unparked = await waitDone(() => h.getSendCount() >= 1, 1500);
+  // Stop only once the session is up: it draws its first cards at that moment. A Stop
+  // right after the send came before that on a slow computer and after it on a fast one.
+  const sessionUp = await waitDone(() => readDiag().some((e) => e.event === "session.ready"), 1500);
   // Stop the interactive session cleanly so no loops linger.
   h.doc.getElementById("zs-stop").dispatchEvent({ type: "click" });
   h.setAutoAdvanceOnTimeout(false);
   ok(
     "F4-main regression: interactive session still parks in waitVisible when hidden and resumes on visibilitychange",
-    parkedSeen && sendsWhileParked === 0 && unparked
+    parkedSeen && sendsWhileParked === 0 && unparked && sessionUp
   );
 
   // 5. M2 12-provider non-regression: default provider sends literal SYS_MARKER and rejects plain prose at startSession.
