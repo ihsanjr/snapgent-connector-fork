@@ -1716,20 +1716,8 @@
     return `ERROR calling '${name}': ${r.error}\nRead the error carefully, fix the call or try a different approach.`;
   }
 
-  function argSummary(call) {
-    if (!call) return "";
-    if (call.tool === "execute_luau") {
-      const code = (call.arguments && call.arguments.code) || "";
-      const first = code.split("\n").map((s) => s.trim()).filter(Boolean)[0] || "";
-      return first.slice(0, 46);
-    }
-    const a = call.arguments || {};
-    const k = Object.keys(a)[0];
-    if (!k) return "";
-    let v = String(a[k]);
-    if (v.length > 34) v = v.slice(0, 31) + "…";
-    return `${k}: ${v}`;
-  }
+  // What a call is about ("src/core/parser.ts"), for its card.
+  const argSummary = (call) => ZSSteps.target(call);
 
   // An MCP tool can report its OWN failure as a NORMAL result ("Output of '…':
   // Error executing code: …") instead of our ERROR wrapper - so a
@@ -1778,7 +1766,9 @@
     return `${keys.length} field${keys.length === 1 ? "" : "s"}`;
   }
 
-  function outSummary(feedback) {
+  // `brief`: the card already names what the call worked on, so of several lines
+  // only the number is news.
+  function outSummary(feedback, brief) {
     if (!feedback) return "";
     const isErr = feedbackIsError(feedback);
     const body = stripOutputPrefix(feedback).trim();
@@ -1795,7 +1785,16 @@
     }
     first = first.slice(0, 44);
     if (isErr) return first;
-    return lines > 1 ? `${first} · ${lines} lines` : first;
+    if (lines < 2) return first;
+    return brief ? `${lines} lines` : `${first} · ${lines} lines`;
+  }
+
+  // The line of a settled card: what it worked on and what came of it, or, when
+  // it failed, why. The loop and a reloaded chat both use this one.
+  function settledDetail(call, feedback) {
+    if (feedbackIsError(feedback)) return ZSSteps.reason(feedback) || "failed";
+    const about = argSummary(call);
+    return about ? [about, outSummary(feedback, true)].filter(Boolean).join(" · ") : outSummary(feedback);
   }
 
   // Full args / code, shown in a tool chip's expandable body.
@@ -2146,7 +2145,7 @@
           // it took. Kept in ONE string so the re-own path (A.toolSettle.detail)
           // restores the exact same chip after a DOM swap.
           const runStats = ZSGuard.formatRunStats({ chars: A.toolChars, ms: A.toolMs, tokIn: A.toolTokIn });
-          const doneSummary = outSummary(feedback);
+          const doneSummary = settledDetail(call, feedback);
           const doneDetail = runStats ? (doneSummary ? `${doneSummary} · ${runStats}` : runStats) : doneSummary;
           decorate.toolBox(res.item, call.tool, isErr ? "err" : "done", doneDetail,
             true, outBody, resultCat);
@@ -3134,27 +3133,24 @@
   // ════════════════════════════════════════════════════════════════════════
 
   // The detail line of a tool card is "<what it did> · in ~N tok · out ~N tok ·
-  // 1.4s". The end of it is cut off first when the summary is long, and that end
-  // is the number people look for. Split it: the summary may be shortened, the
-  // tokens and the time keep their place at the right.
-  function splitDetail(text) {
-    const parts = String(text || "").split(" · ");
-    const isMeta = (p) => /^(?:in |out )?~[\d.,]+\s?[kM]? tok(?:ens?)?$/.test(p) || /^\d+(?:\.\d+)?m?s$/.test(p);
-    let cut = parts.length;
-    while (cut > 0 && isMeta(parts[cut - 1])) cut--;
-    return { main: parts.slice(0, cut).join(" · "), meta: parts.slice(cut).join(" · ") };
-  }
+  // 1.4s". The head of the card shows the words, which may be shortened, and the
+  // time, which keeps its place at the right. The token counts stand at the foot
+  // of the opened card.
   function paintDetail(dt, text) {
-    if (!dt || dt.dataset.full === text) return;
+    if (!dt) return;
+    const { main, tokens, time } = ZSSteps.splitDetail(text);
+    const foot = dt.closest && dt.closest(".zs-chip") && dt.closest(".zs-chip").querySelector(".zs-chip-foot");
+    const said = foot ? ZSSteps.numbers(tokens, time) : "";
+    if (foot && foot.textContent !== said) foot.textContent = said;
+    if (dt.dataset.full === text) return;
     dt.dataset.full = text;
-    const { main, meta } = splitDetail(text);
     if (!dt.querySelector(".zs-chip-main")) {
       dt.innerHTML = `<span class="zs-chip-main"></span><span class="zs-chip-meta"></span>`;
     }
     const a = dt.querySelector(".zs-chip-main"), b = dt.querySelector(".zs-chip-meta");
     if (!a || !b) { dt.textContent = text; return; }
     if (a.textContent !== main) { a.textContent = main; a.title = main; }
-    if (b.textContent !== meta) b.textContent = meta;
+    if (b.textContent !== time) b.textContent = time;
   }
 
   const chipOwners = new WeakMap();
@@ -3360,7 +3356,7 @@
       const bodyNow = chip.querySelector(".zs-chip-body");
       if (hasBody && !bodyNow) {
         chip.insertAdjacentHTML("beforeend", `<div class="zs-chip-body">` +
-          `<button type="button" class="zs-chip-copy" aria-label="Copy" title="Copy">${COPY_ICON}</button><pre></pre></div>`);
+          `<button type="button" class="zs-chip-copy" aria-label="Copy" title="Copy">${COPY_ICON}</button><pre></pre><div class="zs-chip-foot"></div></div>`);
         const copy = chip.querySelector(".zs-chip-copy");
         if (copy) {
           copy.addEventListener("click", (ev) => {
@@ -3616,7 +3612,7 @@
       if (isSysTurn(item, txt)) {
         const phase = A.starting ? "run" : "sys";
         if (item.dataset.zs !== "sys" || item.dataset.zphase !== phase || chipGone) {
-          this.chip(item, { label: "Starting Up", category: "tool", phase, cls: "sys", whole: true });
+          this.chip(item, { label: A.starting ? "Starting up" : "Session started", category: "tool", phase, cls: "sys", whole: true });
           item.dataset.zphase = phase;
         }
         return;
@@ -3854,14 +3850,16 @@
         // it owns the turn, but a revisited conversation (or a node swap that
         // dropped ownership) re-derives the phase here - from the conversation
         // itself, so it stays correct without any loop state.
+        let cameBack = "";
         if (phase === "done" && next && P.isUserItem(next)) {
           const nt = P.classifyText(next, ".zs-chip");
+          if (ZSParse.isInjectedFeedback(nt)) cameBack = nt;
           // feedbackIsError also catches an MCP tool's in-body error (the result
           // reads "Output of '…': Error executing code…", which our ERROR prefix
           // test would miss - the Blender case), so a revisited conversation
           // re-settles it red, matching what the loop painted live.
           if (ZSParse.isInjectedFeedback(nt) && feedbackIsError(nt)) {
-            phase = "err"; detail = "error";
+            phase = "err"; detail = ZSSteps.reason(nt) || "error";
             if (item.dataset.zphase !== "err") diag("chip.errSettle", { name: ZSParse.toolNameFromText(txt) });
           }
         }
@@ -3876,7 +3874,8 @@
           try {
             const calls = ZSParse.parseToolCalls(txt);
             if (calls && calls.length) {
-              detail = argSummary(calls[calls.length - 1]);
+              const last = calls[calls.length - 1];
+              detail = phase === "done" && cameBack ? settledDetail(last, cameBack) : argSummary(last);
               // Keep the settled summary on the turn: a later repaint (rawVisible
               // flip, site re-render) passes detail="" and would otherwise blank
               // the argument line of an already-settled card.

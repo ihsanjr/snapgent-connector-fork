@@ -51,7 +51,8 @@ const vm = require("vm");
 const mainSrc = fs.readFileSync(__dirname + "/core/main.js", "utf8");
 const parserSrc = fs.readFileSync(__dirname + "/core/parser.js", "utf8");
 const guardSrc = fs.readFileSync(__dirname + "/core/guard.js", "utf8");
-const queueSrc = fs.readFileSync(__dirname + "/core/queue.js", "utf8"); // manifest loads it before main.js
+const queueSrc = fs.readFileSync(__dirname + "/core/queue.js", "utf8") + "\n" + // manifest loads both before main.js
+  fs.readFileSync(__dirname + "/core/steps.js", "utf8");
 ok("core/main.js uses ZS.isSystemPrompt helper", mainSrc.includes("ZS.isSystemPrompt"));
 ok("core/main.js supports allowExisting session bootstrap", mainSrc.includes("allowExisting"));
 ok("core/main.js renders start-existing action instead of dead-end", mainSrc.includes("start-existing"));
@@ -1472,8 +1473,8 @@ function createMainSandbox(opts = {}) {
     const u2ChipAfter2 = user2.querySelector(".zs-chip");
     const diagNames = box.readDiag().map((e) => e.event);
     ok(
-      "M2 Iter2 BUG-1: Uphzyf nested userEl chips ('Starting Up' & 'result') survive Sweep 1+2 with zero chip.reset and no hijack",
-      Boolean(u1ChipAfter1) && Boolean(u1ChipAfter2) && u1ChipAfter2.querySelector(".zs-chip-tx").textContent === "Starting Up"
+      "M2 Iter2 BUG-1: Uphzyf nested userEl chips ('Session started' & 'result') survive Sweep 1+2 with zero chip.reset and no hijack",
+      Boolean(u1ChipAfter1) && Boolean(u1ChipAfter2) && u1ChipAfter2.querySelector(".zs-chip-tx").textContent === "Session started"
       && Boolean(u2ChipAfter1) && Boolean(u2ChipAfter2) && u2ChipAfter2.querySelector(".zs-chip-tx").textContent.includes("result")
       && a2DirectChips1.length === 1 && a2DirectChips1[0] !== u2ChipAfter1
       && hover1.classList.contains("zs-tool-hide")

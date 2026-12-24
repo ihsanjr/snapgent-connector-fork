@@ -29,6 +29,7 @@ html {
   --zs-bad: #ff8f8f;
   --zs-focus: #6ee7b7;
   --zs-shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
+  --zs-lift: 0 1px 3px rgba(0, 0, 0, 0.18);
   --zs-ctl-r: 8px;
   --zs-card-r: 14px;
 }
@@ -51,6 +52,7 @@ html.zs-light {
   --zs-bad: #b42318;
   --zs-focus: #047857;
   --zs-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --zs-lift: 0 1px 3px rgba(15, 23, 42, 0.07);
 }
 /* Each site's own corner style: round pills or soft rectangles. */
 :is(html.zs-site-chatgpt, html.zs-site-gemini, html.zs-site-aimode, html.zs-site-deepseek,
@@ -921,6 +923,8 @@ html.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:has(.zs-c
   font-size: 12px; line-height: 1.55; color: var(--zs-fg-2);
   white-space: pre-wrap; word-break: break-word;
 }
+.zs-chip-foot { padding: 0 13px 10px; color: var(--zs-fg-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.zs-chip-foot:empty { display: none; }
 .zs-chip-copy {
   position: sticky; float: right; top: 6px; z-index: 1;
   display: inline-flex; align-items: center; justify-content: center;
@@ -941,10 +945,13 @@ html.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:has(.zs-c
 /* What we sent back (a result, the system prompt, a reminder) is a small label,
    not a card: the work above it is what matters. */
 .zs-chip.zs-chip-whole { width: fit-content; background: transparent; }
+/* A failure is marked once, on the card that failed. The answer we sent back
+   for it keeps the red sign and drops the red border. */
+.zs-chip.zs-chip-whole.err { border-color: var(--zs-line); }
 .zs-chip-whole .zs-chip-tx { max-width: none; font-weight: 500; color: var(--zs-fg-2); }
 .zs-chip.zs-chip-whole.open { width: min(100%, 768px); }
 /* Claude keeps its own bubble around the turn: one box is enough. */
-html.zs-site-claude .zs-chip-whole { margin: -3px -6px; border-color: transparent; }
+html.zs-site-claude .zs-chip.zs-chip-whole { margin: -3px -6px; border-color: transparent; }
 
 /* Claude-style tool card (ChatGPT): a full-width row, not a small pill. The
    reference is Claude's `run_command   command: bash · 39.0s` card - ring
@@ -972,10 +979,10 @@ html.zs-light.zs-site-chatgpt .zs-chip.run .zs-spin {
   border-top-color: #059669;
 }
 
-/* A failed call comes back as a user message too, so it sits on the user's side,
-   in the neutral card with its red mark. */
+/* The system prompt, a reminder and a failed call are user messages too, so they
+   sit on the user's side with the results, in the neutral card. */
+html.zs-site-chatgpt .zs-chip.zs-chip-whole { margin-left: auto; }
 html.zs-site-chatgpt .zs-chip.zs-chip-whole:not(.open) { width: fit-content; }
-html.zs-site-chatgpt .zs-chip.zs-chip-whole.err { margin-left: auto; }
 
 /* Injected RESULT → sit in the user's blue bubble.
    ChatGPT delivers the tool feedback AS a user message, so hiding it and
@@ -1180,7 +1187,7 @@ html.zs-site-chatgpt .zs-chip:not(.result) .zs-chip-body { background-color: rgb
 html.zs-site-chatgpt .zs-chip:not(.result) .zs-chip-body pre { color: #26272b; }
 html.zs-site-chatgpt .zs-chip:not(.result).done .zs-chip-ic { color: #16a34a; }
 html.zs-site-chatgpt .zs-chip:not(.result).err .zs-chip-ic { color: #dc2626; }
-html.zs-site-chatgpt .zs-chip:not(.result).err { border-color: rgba(220, 38, 38, 0.35); }
+html.zs-site-chatgpt .zs-chip:not(.result):not(.zs-chip-whole).err { border-color: rgba(220, 38, 38, 0.35); }
 
 html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result),
 html.zs-site-chatgpt.dark .zs-chip:not(.result) {
@@ -1210,8 +1217,8 @@ html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).done .zs-chip-ic,
 html.zs-site-chatgpt.dark .zs-chip:not(.result).done .zs-chip-ic { color: #5cbf9a; }
 html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).err .zs-chip-ic,
 html.zs-site-chatgpt.dark .zs-chip:not(.result).err .zs-chip-ic { color: #ef6b6b; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).err,
-html.zs-site-chatgpt.dark .zs-chip:not(.result).err { border-color: rgba(239, 68, 68, 0.45); }
+html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result):not(.zs-chip-whole).err,
+html.zs-site-chatgpt.dark .zs-chip:not(.result):not(.zs-chip-whole).err { border-color: rgba(239, 68, 68, 0.45); }
 
 /* ── Message queue panel ───────────────────────────────────────────────────
    Placed by placeQueue() right above the composer card, at its left edge and
@@ -1227,7 +1234,7 @@ html.zs-site-chatgpt.dark .zs-chip:not(.result).err { border-color: rgba(239, 68
   color: var(--zs-fg);
   border: 1px solid var(--zs-line);
   border-radius: var(--zs-card-r);
-  box-shadow: var(--zs-shadow);
+  box-shadow: var(--zs-lift);
   font: 13px/1.4 var(--zs-font, ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif);
   letter-spacing: normal; text-transform: none; text-align: left;
 }

@@ -150,6 +150,7 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 }
 
 // ── The queue panel ────────────────────────────────────────────────────────
+ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-queue")["box-shadow"] === "var(--zs-lift)");
 //     Always on screen by the user's own choice (2026-12-02), so it has to be
 //     small while it holds nothing: one row, not a header plus a row.
 {
@@ -178,17 +179,21 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
     rule("html.zs-site-chatgpt .zs-hidden:has(.zs-chip)").background === "transparent !important" &&
     /^0/.test(rule("html.zs-site-chatgpt .zs-hidden:has(.zs-chip)").border || ""));
 
-  const src = (main.match(/function splitDetail\(text\) \{[\s\S]*?\n  \}/) || [])[0];
-  const split = src ? new Function(src + "; return splitDetail;")() : () => ({});
-  const is = (text, m, t) => { const r = split(text); return r.main === m && r.meta === t; };
-  ok("a long summary never pushes the tokens and the time out of the card",
-    is("export function parse(raw: string)  · 6 lines · in ~38 tok · out ~50 tok · 313ms",
-      "export function parse(raw: string)  · 6 lines", "in ~38 tok · out ~50 tok · 313ms"));
-  ok("... with a time alone, with tokens while streaming, and with neither",
-    is("path: src/core · 2.0s", "path: src/core", "2.0s") && is("~37 tokens · 1s", "", "~37 tokens · 1s") &&
-    is("348ms", "", "348ms") && is("with read_file result", "with read_file result", "") && is("", "", ""));
-  ok("... and a summary that merely looks like one is left alone",
-    is("timeout: 30s · retries", "timeout: 30s · retries", ""));
+  // The words themselves are pinned in test-steps.js.
+  const paint = (main.match(/function paintDetail\([\s\S]*?\n  \}/) || [""])[0];
+  ok("the head of a card holds the words and the time; token counts wait in the opened card",
+    /b\.textContent = time/.test(paint) && /zs-chip-foot/.test(paint) && /ZSSteps\.numbers\(tokens, time\)/.test(paint) &&
+    rule(".zs-chip-meta").flex === "none" && rule(".zs-chip-main")["text-overflow"] === "ellipsis");
+  ok("what we sent stands on the user's side on ChatGPT, whatever it is",
+    rule("html.zs-site-chatgpt .zs-chip.zs-chip-whole")["margin-left"] === "auto");
+  ok("Claude's bubble stays the only box around it, also for a failure",
+    rule("html.zs-site-claude .zs-chip.zs-chip-whole")["border-color"] === "transparent" &&
+    bare.indexOf("html.zs-site-claude .zs-chip.zs-chip-whole {") > bare.indexOf(".zs-chip.zs-chip-whole.err {"));
+  ok("a session that has started no longer says it is starting",
+    /A\.starting \? "Starting up" : "Session started"/.test(main));
+  ok("a failure is marked red once: on its card, not again on the answer we sent back",
+    /--zs-bad/.test(rule(".zs-chip.err")["border-color"]) && rule(".zs-chip.zs-chip-whole.err")["border-color"] === "var(--zs-line)" &&
+    !/:not\(\.result\)\.err \{ border-color/.test(bare));
   ok("every writer of the detail line goes through one painter",
     /function paintDetail\(/.test(main) && !/\bdt(El)?\.textContent = /.test(main.replace(/function paintDetail\([\s\S]*?\n  \}/, "")));
   ok("a card with a body works from the keyboard and says whether it is open",
