@@ -3109,6 +3109,7 @@
     gear: SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.82 1.17V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15H4.5a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 6 8a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 11 4.6h.09A1.65 1.65 0 0 0 12 3.09 2 2 0 0 1 16 3v.09A1.65 1.65 0 0 0 19 4.6l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21.4 11h.1a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.5 1z"/>'),
   };
   const SPIN = '<span class="zs-spin"></span>';
+  const COPY_ICON = SVG('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>');
 
   function iconFor(category, phase) {
     if (phase === "run") return SPIN;
@@ -3124,6 +3125,30 @@
   //  CAMOUFLAGE / DECORATION  (chips are real "tool cards": header + an
   //  expandable body, themed by tool category and execution state)
   // ════════════════════════════════════════════════════════════════════════
+
+  // The detail line of a tool card is "<what it did> · in ~N tok · out ~N tok ·
+  // 1.4s". The end of it is cut off first when the summary is long, and that end
+  // is the number people look for. Split it: the summary may be shortened, the
+  // tokens and the time keep their place at the right.
+  function splitDetail(text) {
+    const parts = String(text || "").split(" · ");
+    const isMeta = (p) => /^(?:in |out )?~[\d.,]+\s?[kM]? tok(?:ens?)?$/.test(p) || /^\d+(?:\.\d+)?m?s$/.test(p);
+    let cut = parts.length;
+    while (cut > 0 && isMeta(parts[cut - 1])) cut--;
+    return { main: parts.slice(0, cut).join(" · "), meta: parts.slice(cut).join(" · ") };
+  }
+  function paintDetail(dt, text) {
+    if (!dt || dt.dataset.full === text) return;
+    dt.dataset.full = text;
+    const { main, meta } = splitDetail(text);
+    if (!dt.querySelector(".zs-chip-main")) {
+      dt.innerHTML = `<span class="zs-chip-main"></span><span class="zs-chip-meta"></span>`;
+    }
+    const a = dt.querySelector(".zs-chip-main"), b = dt.querySelector(".zs-chip-meta");
+    if (!a || !b) { dt.textContent = text; return; }
+    if (a.textContent !== main) { a.textContent = main; a.title = main; }
+    if (b.textContent !== meta) b.textContent = meta;
+  }
 
   const chipOwners = new WeakMap();
   function isInsideOtherItem(el, item, itemSet) {
@@ -3282,7 +3307,7 @@
       // decision is mirrored there and re-applied to every rebuilt chip.
       const wasOpen = chip.classList.contains("open") || item.dataset.zopen === "1";
       const keepEnter = chip.classList.contains("zs-chip-enter");
-      const wantCls = `zs-chip cat-${category} ${cls || ""}${wasOpen ? " open" : ""}${keepEnter ? " zs-chip-enter" : ""}`;
+      const wantCls = `zs-chip cat-${category} ${cls || ""}${whole ? " zs-chip-whole" : ""}${wasOpen ? " open" : ""}${keepEnter ? " zs-chip-enter" : ""}`;
       if (chip.className.trim() !== wantCls.trim()) chip.className = wantCls;
 
       let head = chip.querySelector(".zs-chip-head");
@@ -3294,15 +3319,21 @@
             `<span class="zs-chip-dt"></span>` +
           `</div>`;
         head = chip.querySelector(".zs-chip-head");
-        head.style.cursor = "pointer";
         // Delegated once: the handler used to be re-bound on every innerHTML
         // rebuild, and the rebuild also wiped `open`, so a click looked dead.
-        head.addEventListener("click", (ev) => {
+        const toggleOpen = (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
+          if (!chip.querySelector(".zs-chip-body")) return; // nothing to open
           const openNow = chip.classList.toggle("open");
+          head.setAttribute("aria-expanded", String(openNow));
           if (openNow) item.dataset.zopen = "1";
           else delete item.dataset.zopen;
+        };
+        head.addEventListener("click", toggleOpen);
+        head.addEventListener("keydown", (ev) => {
+          if (ev.key !== "Enter" && ev.key !== " ") return;
+          toggleOpen(ev);
         });
       }
       // Chevron exists only when there is a body to reveal.
@@ -3312,9 +3343,32 @@
       } else if (!hasBody && cvNow) {
         cvNow.remove();
       }
+      if (hasBody) {
+        head.setAttribute("role", "button");
+        head.setAttribute("tabindex", "0");
+        head.setAttribute("aria-expanded", String(wasOpen));
+      } else if (head.getAttribute && head.getAttribute("role")) {
+        for (const name of ["role", "tabindex", "aria-expanded"]) head.removeAttribute(name);
+      }
       const bodyNow = chip.querySelector(".zs-chip-body");
       if (hasBody && !bodyNow) {
-        chip.insertAdjacentHTML("beforeend", `<div class="zs-chip-body"><pre></pre></div>`);
+        chip.insertAdjacentHTML("beforeend", `<div class="zs-chip-body">` +
+          `<button type="button" class="zs-chip-copy" aria-label="Copy" title="Copy">${COPY_ICON}</button><pre></pre></div>`);
+        const copy = chip.querySelector(".zs-chip-copy");
+        if (copy) {
+          copy.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const text = (chip.querySelector(".zs-chip-body pre") || {}).textContent || "";
+            const show = (state, words) => {
+              copy.dataset.state = state;
+              copy.title = words;
+              copy.innerHTML = state === "ok" ? ICONS.check : COPY_ICON;
+              setTimeout(() => { delete copy.dataset.state; copy.title = "Copy"; copy.innerHTML = COPY_ICON; }, 1600);
+            };
+            navigator.clipboard.writeText(text).then(() => show("ok", "Copied"), () => show("bad", "The browser refused the copy"));
+          });
+        }
       } else if (!hasBody && bodyNow) {
         bodyNow.remove();
       }
@@ -3352,7 +3406,7 @@
           const keep = detail || item.dataset.zargs || "";
           dtText = [keep, item.dataset.zdurfinal || ""].filter(Boolean).join(" · ");
         }
-        if (dtEl.textContent !== dtText) dtEl.textContent = dtText;
+        paintDetail(dtEl, dtText);
       }
       if (hasBody) {
         const pre = chip.querySelector(".zs-chip-body pre");
@@ -3386,7 +3440,7 @@
           if (dtEl && !dtEl.textContent) {
             const keep = detail || item.dataset.zargs || "";
             const text = [keep, item.dataset.zdurfinal].filter(Boolean).join(" · ");
-            if (text) dtEl.textContent = text;
+            if (text) paintDetail(dtEl, text);
           }
         }
         delete item.dataset.zrunstart;
@@ -3564,8 +3618,8 @@
       // 2. Injected result / ERROR / note turns. ALWAYS a user turn we sent,
       //    keyed off our fixed output shapes (never command keywords).
       if (P.isUserItem(item) && ZSParse.isInjectedFeedback(txt)) {
-        const m = txt.match(/Output of '([^']+)'/);
         const isErr = /^\s*ERROR\b/.test(txt);
+        const m = txt.match(/Output of '([^']+)'/) || (isErr && txt.match(/^\s*ERROR calling '([^']+)'/));
         // Reload-proof image detection: a feedback carrying an image ends with the
         // IMAGE_FEEDBACK_RE marker. Learn the tool (persisted) so its command turn
         // above AND its next call get the "screen" chip even with no loop running.
@@ -3574,7 +3628,7 @@
         const sig = (m ? m[1] : "note") + "|" + (isErr ? "err" : hasImg ? "img" : "result");
         if (item.dataset.zsig !== sig || !injectedWholeHidden(item) || chipGone) {
           this.chip(item, {
-            label: m ? `${m[1]} · result` : "result",
+            label: m ? `${m[1]} · result` : isErr ? "Error" : "result",
             category: hasImg ? "screen" : m ? ZS.toolCategory(m[1]) : "tool",
             body: txt, phase: isErr ? "err" : "result",
             cls: isErr ? "err" : "result", whole: true,
@@ -6226,7 +6280,7 @@
     const chip = ownChip(item);
     const dt = chip && chip.querySelector(".zs-chip-dt");
     if (!dt) return;
-    dt.textContent = text;
+    paintDetail(dt, text);
     // Tell the elapsed-time ticker this line is FRESH (it carries the richer
     // argv + in/out token stats). Without the stamp the ticker would overwrite
     // it within 200ms with its poorer "arg · 3.4s" form, and the two writers
@@ -6983,7 +7037,7 @@
       const dur = ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
       const base = el.dataset.zdt || "";
       const next = base ? `${base} · ${dur}` : dur;
-      if (dt.textContent !== next) dt.textContent = next;
+      paintDetail(dt, next);
     }
   }, 200);
   // When the user returns to the tab, immediately refresh camouflage/state.

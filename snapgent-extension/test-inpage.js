@@ -166,5 +166,37 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
     rule("#zs-queue").background === "var(--zs-surface)" && rule("#zs-queue").color === "var(--zs-fg)");
 }
 
+// ── Tool cards in the conversation ─────────────────────────────────────────
+{
+  ok("tool cards are neutral on every site; colour stays on the state icon",
+    rule(".zs-chip").background === "var(--zs-fill)" && rule(".zs-chip-tx").color === "var(--zs-fg)" &&
+    rule(".zs-chip-ic").color === "var(--cat)" && rule(".zs-chip.done")["--cat"] === "var(--zs-accent)" &&
+    rule(".zs-chip.err")["--cat"] === "var(--zs-bad)");
+  ok("tool cards share one width, the reading column", rule(".zs-chip").width === "min(100%, 768px)" &&
+    rule(".zs-chip.zs-chip-whole").width === "fit-content");
+  ok("ChatGPT: no second box around a result or the Starting Up card",
+    rule("html.zs-site-chatgpt .zs-hidden:has(.zs-chip)").background === "transparent !important" &&
+    /^0/.test(rule("html.zs-site-chatgpt .zs-hidden:has(.zs-chip)").border || ""));
+
+  const src = (main.match(/function splitDetail\(text\) \{[\s\S]*?\n  \}/) || [])[0];
+  const split = src ? new Function(src + "; return splitDetail;")() : () => ({});
+  const is = (text, m, t) => { const r = split(text); return r.main === m && r.meta === t; };
+  ok("a long summary never pushes the tokens and the time out of the card",
+    is("export function parse(raw: string)  · 6 lines · in ~38 tok · out ~50 tok · 313ms",
+      "export function parse(raw: string)  · 6 lines", "in ~38 tok · out ~50 tok · 313ms"));
+  ok("... with a time alone, with tokens while streaming, and with neither",
+    is("path: src/core · 2.0s", "path: src/core", "2.0s") && is("~37 tokens · 1s", "", "~37 tokens · 1s") &&
+    is("348ms", "", "348ms") && is("with read_file result", "with read_file result", "") && is("", "", ""));
+  ok("... and a summary that merely looks like one is left alone",
+    is("timeout: 30s · retries", "timeout: 30s · retries", ""));
+  ok("every writer of the detail line goes through one painter",
+    /function paintDetail\(/.test(main) && !/\bdt(El)?\.textContent = /.test(main.replace(/function paintDetail\([\s\S]*?\n  \}/, "")));
+  ok("a card with a body works from the keyboard and says whether it is open",
+    /head\.setAttribute\("role", "button"\)/.test(main) && /head\.setAttribute\("aria-expanded"/.test(main) &&
+    /ev\.key !== "Enter" && ev\.key !== " "/.test(main) && !!rule(".zs-chip-head[role]:focus-visible").outline);
+  ok("a card's content can be copied", /zs-chip-copy/.test(main) && /navigator\.clipboard\.writeText\(/.test(main));
+  ok("a failed call's result names the tool", /ERROR calling '\(\[\^'\]\+\)'/.test(main));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -714,6 +714,11 @@ html.zs-cover-on p.placeholder {
 html.zs-cover-on [contenteditable][data-placeholder]::before {
   visibility: hidden !important;
 }
+/* A <textarea> composer (DeepSeek, GLM, Arena, Qwen) shows the lock text we put
+   in its placeholder right under the cover's own line. Our queue box stays. */
+html.zs-cover-on textarea:not(#zs-q-input):not(.zs-q-editbox)::placeholder {
+  color: transparent !important;
+}
 
 /* belt-and-suspenders: the typed text itself is rendered invisible
    (DeepSeek's composer is a <textarea>; the Kimi build used a contenteditable)
@@ -945,79 +950,60 @@ ol.flex-col-reverse > div.w-full:not(.mx-auto) > .zs-chip {
 
 /* Chips read as one calm family: a neutral surface for every tool. Category no
    longer paints a colour (that rainbow was the clutter); only STATE carries a
-   tint - a muted green tick when done, red when it errored. --cat drives just
-   the small head icon, so it stays neutral unless a state class recolours it. */
+   tint, and only on the small head icon: mint when done, red when it errored. */
 .zs-chip {
-  --cat: #8b8b93;
-  display: block; width: fit-content; max-width: 100%;
+  --cat: var(--zs-fg-3);
+  /* One width for all: as wide as the reply, up to a reading column. Hugging the
+     label made a ragged pile of pills, and cut the summary off early. */
+  display: block; box-sizing: border-box; width: min(100%, 768px); max-width: 100%;
   /* Never stretch to the container width: some sites (Meta AI) render the reply
-     body as a flex column, and a block child with `width:fit-content` gets
-     stretched to full width by the default `align-items:stretch`. Pinning
-     align-self keeps the chip hugging its label. No-op in block/grid parents. */
+     body as a flex column, and a block child gets stretched to full width by the
+     default `align-items:stretch`. No-op in block/grid parents. */
   align-self: flex-start;
-  margin: 5px 0; padding: 0;
-  font-size: 13px; font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
-  border-radius: 9px; line-height: 1.3;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  color: #d7d7dc;
+  margin: 6px 0; padding: 0;
+  font-size: 13px; line-height: 1.35; letter-spacing: normal; text-align: left;
+  font-family: var(--zs-font, ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif);
+  background: var(--zs-fill); color: var(--zs-fg);
+  border: 1px solid var(--zs-line); border-radius: 10px;
   overflow: hidden;
-  transition: background 0.18s ease, border-color 0.18s ease;
 }
-.zs-chip:hover { background: rgba(255, 255, 255, 0.06); }
+.zs-chip:hover { border-color: var(--zs-line-2); }
 
-/* Mint / ink theme: matches the bar's Stop button and target pills
-   (#34d399, the Sub-In mint, on near-black). Only the surface, border, label and chevron are
-   themed; done (green) and err (red) keep their own state colours. */
-.zs-chip {
-  background: rgba(4, 13, 26, 0.92);
-  border-color: rgba(52, 211, 153, 0.35);
-  color: #d6efe5;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-}
-.zs-chip:hover {
-  background: rgba(10, 25, 40, 0.97);
-  border-color: rgba(52, 211, 153, 0.75);
-}
-.zs-chip-tx { color: #a7f3d0; }
-.zs-chip-cv { color: #34d399; opacity: 0.75; }
-
-/* Outer box around an injected result chip (ChatGPT): same mint / ink theme.
+/* ChatGPT wraps an injected turn in its own bubble. The card inside already has
+   a surface (the blue one for a result), so the wrapper must not add a second.
    Scoped with :has(.zs-chip) so the user's own typed bubbles keep ChatGPT's look. */
 html.zs-site-chatgpt .zs-hidden:has(.zs-chip),
 html.zs-site-chatgpt .user-message-bubble-color:has(.zs-chip),
 html.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:has(.zs-chip) {
-  background: rgba(6, 18, 32, 0.96) !important;
-  border: 1px solid rgba(52, 211, 153, 0.55) !important;
-  border-radius: 14px !important;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-}
-html.zs-light.zs-site-chatgpt .zs-hidden:has(.zs-chip),
-html.zs-light.zs-site-chatgpt .user-message-bubble-color:has(.zs-chip),
-html.zs-light.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:has(.zs-chip) {
-  background: rgba(255, 248, 225, 0.95) !important;
-  border-color: rgba(5, 150, 105, 0.55) !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
 }
 
 .zs-chip-head {
   display: flex; align-items: center; gap: 9px;
-  padding: 8px 13px;
+  min-height: 36px; box-sizing: border-box; padding: 7px 12px;
 }
+.zs-chip-head[role] { cursor: pointer; }
+.zs-chip-head[role]:focus-visible { outline: 2px solid var(--zs-focus); outline-offset: -2px; border-radius: 9px; }
 .zs-chip-ic {
   display: inline-flex; align-items: center; justify-content: center;
   width: 16px; height: 16px; flex: none; color: var(--cat);
 }
 .zs-chip-ic svg { width: 16px; height: 16px; }
-.zs-chip-tx { font-weight: 600; letter-spacing: 0.1px; }
+.zs-chip-tx { flex: none; max-width: 60%; font-weight: 600; color: var(--zs-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zs-chip-dt {
-  opacity: 0.6; font-size: 11px; margin-left: 2px; flex: 1;
+  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 12px;
+  color: var(--zs-fg-3); font-size: 12px;
   font-family: ui-monospace, "Cascadia Code", "Cascadia Mono", monospace;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .zs-chip-dt:empty { display: none; }
+.zs-chip-main { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.zs-chip-meta { flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
+.zs-chip-meta:empty { display: none; }
 .zs-chip-cv {
-  display: inline-flex; flex: none; opacity: 0.45;
+  display: inline-flex; flex: none; margin-left: auto; color: var(--zs-fg-3);
   transition: transform 0.2s ease;
 }
 .zs-chip-cv svg { width: 15px; height: 15px; }
@@ -1025,7 +1011,7 @@ html.zs-light.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:
 
 /* expandable body: real args / output */
 .zs-chip-body {
-  display: none;
+  display: none; position: relative;
   border-top: 1px solid transparent;
 }
 .zs-chip.open .zs-chip-body {
@@ -1035,41 +1021,39 @@ html.zs-light.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:
      (report 2026-11-18: "pas di klik uncollapse ga ke buka"). */
   display: block;
   max-height: 460px; overflow: auto;
-  border-top-color: color-mix(in srgb, var(--cat) 20%, transparent);
+  border-top-color: var(--zs-line);
 }
 .zs-chip-body pre {
-  margin: 0; padding: 10px 13px;
+  margin: 0; padding: 10px 44px 10px 13px;
+  background: transparent; border: 0; border-radius: 0;
   font-family: ui-monospace, "Cascadia Code", monospace;
-  font-size: 12px; line-height: 1.5; color: #cdd2e0;
+  font-size: 12px; line-height: 1.55; color: var(--zs-fg-2);
   white-space: pre-wrap; word-break: break-word;
 }
-
-/* state themes (override category background, keep accent stripe) */
-.zs-chip.done   { --cat: #5cbf9a; }
-.zs-chip.err    { --cat: #ef6b6b; border-color: rgba(239, 68, 68, 0.38); color: #f0b8b8; }
-.zs-chip.result { --cat: #34d399; color: #d6efe5; }
-.zs-chip.sys    { --cat: #34d399; color: #d6efe5; }
-/* Orphaned command we won't execute (e.g. reload left it un-run): neutral grey,
-   never a green ✓ that would imply the tool succeeded. */
-.zs-chip.idle   { --cat: #a38a2a; color: #cfc6a6; }
-
-/* running shimmer, seamless: a REPEATING gradient (period = 210px) scrolled by
-   exactly one period in LINEAR time, so the last frame is pixel-identical to the
-   first - no visible seam or pause between cycles. background-position animates
-   only the image; the base colour stays put. */
-.zs-chip.run {
-  background-color: rgba(52, 211, 153, 0.06);
-  background-image: linear-gradient(90deg,
-    transparent 0%, rgba(52, 211, 153, 0.14) 50%, transparent 100%);
-  /* Fixed 210px tile (NOT tied to the chip width), repeated. This is what makes
-     the sweep width-independent: when the chip grows as its detail arrives, the
-     tile origin doesn't shift, so the gradient no longer "teleports". */
-  background-repeat: repeat;
-  background-size: 210px 100%;
-  animation: zs-shimmer 1.6s linear infinite;
+.zs-chip-copy {
+  position: sticky; float: right; top: 6px; z-index: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; width: 28px; height: 28px; margin: 6px 6px 0 0; padding: 0;
+  background: var(--zs-pop); color: var(--zs-fg-2);
+  border: 1px solid var(--zs-line); border-radius: 8px; cursor: pointer;
 }
-/* scroll by exactly one tile → last frame == first frame → seamless loop */
-@keyframes zs-shimmer { from { background-position: 0 0; } to { background-position: 210px 0; } }
+.zs-chip-copy:hover { color: var(--zs-fg); border-color: var(--zs-line-2); }
+.zs-chip-copy:focus-visible { outline: 2px solid var(--zs-focus); outline-offset: 1px; }
+.zs-chip-copy[data-state="ok"] { color: var(--zs-accent); }
+.zs-chip-copy[data-state="bad"] { color: var(--zs-bad); }
+.zs-chip-copy svg { width: 14px; height: 14px; }
+
+/* states */
+.zs-chip.done { --cat: var(--zs-accent); }
+.zs-chip.err  { --cat: var(--zs-bad); border-color: color-mix(in srgb, var(--zs-bad) 45%, transparent); }
+.zs-chip.run .zs-spin { width: 14px; height: 14px; border-top-color: var(--zs-accent); }
+/* What we sent back (a result, the system prompt, a reminder) is a small label,
+   not a card: the work above it is what matters. */
+.zs-chip.zs-chip-whole { width: fit-content; background: transparent; }
+.zs-chip-whole .zs-chip-tx { max-width: none; font-weight: 500; color: var(--zs-fg-2); }
+.zs-chip.zs-chip-whole.open { width: min(100%, 768px); }
+/* Claude keeps its own bubble around the turn: one box is enough. */
+html.zs-site-claude .zs-chip-whole { margin: -3px -6px; border-color: transparent; }
 
 /* Claude-style tool card (ChatGPT): a full-width row, not a small pill. The
    reference is Claude's `run_command   command: bash · 39.0s` card - ring
@@ -1096,6 +1080,11 @@ html.zs-light.zs-site-chatgpt .zs-chip.run .zs-spin {
   border-color: rgba(5, 150, 105, 0.22);
   border-top-color: #059669;
 }
+
+/* A failed call comes back as a user message too, so it sits on the user's side,
+   in the neutral card with its red mark. */
+html.zs-site-chatgpt .zs-chip.zs-chip-whole:not(.open) { width: fit-content; }
+html.zs-site-chatgpt .zs-chip.zs-chip-whole.err { margin-left: auto; }
 
 /* Injected RESULT → sit in the user's blue bubble.
    ChatGPT delivers the tool feedback AS a user message, so hiding it and
@@ -1175,7 +1164,7 @@ html.zs-site-chatgpt.dark .zs-chip.result .zs-chip-body pre { color: #f6fafe; }
   .zs-chip.zs-chip-enter,
   .zs-chip.done .zs-chip-ic svg,
   .zs-chip.err .zs-chip-ic svg { animation: none; }
-  .zs-chip.run { animation: none; }
+  .zs-spin { animation-duration: 2.4s; }
 }
 
 /* ── toast ─────────────────────────────────────────────────── */
@@ -1384,41 +1373,6 @@ html.zs-light .zs-shot-ttl { color: #1d232e; }
    page's effective background is light. Dark mode (the default) is
    untouched.
    ══════════════════════════════════════════════════════════════ */
-/* in-conversation tool/result/sys chips */
-html.zs-light .zs-chip {
-  color: #2b313d;
-  background: rgba(0, 0, 0, 0.03);
-  border-color: rgba(0, 0, 0, 0.12);
-}
-html.zs-light .zs-chip:hover { background: rgba(0, 0, 0, 0.055); }
-html.zs-light .zs-chip.err { border-color: rgba(220, 38, 38, 0.4); }
-html.zs-light .zs-chip-body pre { color: #2b313d; }
-html.zs-light .zs-chip-body { border-top-color: color-mix(in srgb, var(--cat) 30%, #ffffff); }
-html.zs-light .zs-chip.err { color: #7f1d1d; }
-/* Mint theme, light mode: dark green text/accents on the light surface. */
-html.zs-light .zs-chip {
-  border-color: rgba(5, 150, 105, 0.45);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-}
-html.zs-light .zs-chip:hover { border-color: rgba(5, 150, 105, 0.8); }
-html.zs-light .zs-chip-tx { color: #065f46; }
-html.zs-light .zs-chip-cv { color: #047857; }
-html.zs-light .zs-chip.result,
-html.zs-light .zs-chip.sys { --cat: #047857; color: #1f3b33; }
-html.zs-light .zs-chip.idle { --cat: #3f7a63; color: #33544a; }
-html.zs-light .zs-chip.err { border-color: rgba(220, 38, 38, 0.4); }
-html.zs-light .zs-chip.run {
-  background-color: rgba(0, 0, 0, 0.04);
-  background-image: linear-gradient(90deg,
-    transparent 0%, rgba(0, 0, 0, 0.06) 50%, transparent 100%);
-  /* MUST re-declare: the light `.zs-chip` base uses the `background` shorthand
-     (resets size to auto) at a HIGHER specificity than `.zs-chip.run`, so without
-     this the tile falls back to auto (width-tied) and the sweep teleports on
-     resize - the dark theme was unaffected only because its base is lower spec. */
-  background-repeat: repeat;
-  background-size: 210px 100%;
-}
-
 /* setup card */
 html.zs-light #zs-setup {
   background: rgba(249, 250, 253, 0.99);
