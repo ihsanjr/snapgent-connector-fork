@@ -3373,19 +3373,22 @@
     return item; // no other turn shows where this one ends
   }
   // Marks a result that the user may hide (DISPLAY.hideResults): the card of the
-  // command holds the same text. A turn that also carries the model's next answer
-  // hides its card only.
+  // command holds the same text. Some sites keep a question and its answer in one
+  // container, so what may go is checked on every pass:
+  // - the newest turn hides itself only, since its answer may come beside it;
+  // - a row that something else moved into is given back;
+  // - a turn that also carries the answer (injectedHidePart) hides its card only.
   const quietRows = new WeakMap();
-  function markQuiet(item, items, quiet) {
+  function markQuiet(item, next, items, quiet) {
     const chip = ownChip(item, items);
-    if (!chip) return;
-    if (!quiet) { delete chip.dataset.zquiet; return; }
-    chip.dataset.zquiet = "1";
-    if (!item.classList.contains("zs-hidden")) return;
+    if (chip && quiet) chip.dataset.zquiet = "1";
+    else if (chip) delete chip.dataset.zquiet;
     const had = quietRows.get(item);
-    if (had && had !== item && had.isConnected && had.contains(item)) return;
-    const row = turnRow(item, items);
-    row.dataset.zsRow = "1";
+    const whole = !!chip && quiet && item.classList.contains("zs-hidden") && !injectedHidePart(item);
+    const row = !whole ? null : next ? turnRow(item, items) : item;
+    if (had && had !== row) delete had.dataset.zsRow;
+    if (!row) { quietRows.delete(item); return; }
+    if (!row.dataset.zsRow) row.dataset.zsRow = "1";
     quietRows.set(item, row);
   }
 
@@ -3827,7 +3830,7 @@
           item.dataset.zsig = sig;
         }
         const quietResult = !!m && !isErr && !hasImg && !ZSQueue.hasNote(txt);
-        markQuiet(item, items, quietResult);
+        markQuiet(item, next, items, quietResult);
         return;
       }
 

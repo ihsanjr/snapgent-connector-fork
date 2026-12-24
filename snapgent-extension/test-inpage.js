@@ -217,6 +217,36 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
     list.parentElement = body;
     ok("... or the field the user types in", row(a, new Set([a, b])) === a);
   }
+  // A site may keep a question and its answer in one container (Gemini, AI Mode).
+  // The mark is set before the answer is there, so it must never sit on that container.
+  {
+    const mark = (main.match(/const quietRows = new WeakMap\(\);\s*function markQuiet\([\s\S]*?\n  \}/) || [])[0];
+    const chip = { dataset: {} };
+    const markQuiet = src && mark ? new Function("document", "ownChip", "injectedHidePart", src + "\n" + mark + "; return markQuiet;")(
+      { body }, () => chip, (it) => it.part || null) : () => { };
+    const dom = (n) => { for (const x of n.all()) { x.dataset = {}; x.isConnected = true; x.cls = new Set(); x.classList = { contains: (c) => x.cls.has(c) }; } return n; };
+    const add = (into, kid) => { into.kids.push(kid); kid.parentElement = into; };
+    const old = node("old", [], "before"), a = node("a", [], "Output of 'x'"), bubble = node("bubble", [a]);
+    const pair = node("pair", [bubble]), list = dom(node("list", [old, pair]));
+    list.parentElement = body;
+    a.cls.add("zs-hidden");
+    const marked = () => list.all().filter((x) => x.dataset.zsRow).map((x) => x.name).join();
+    markQuiet(a, null, new Set([old, a]), true);
+    ok("a result that is still the newest turn hides itself only: the answer may come into its container", marked() === "a");
+    const b = dom(node("b", [], "reply"));
+    add(pair, b);
+    markQuiet(a, b, new Set([old, a, b]), true);
+    ok("... and its bubble too once the answer is there, never the container of both", marked() === "bubble");
+    add(bubble, dom(node("c", [], "another reply")));
+    markQuiet(a, b, new Set([old, a, b, bubble.kids[1]]), true);
+    ok("... a mark is taken back when something else moves in", marked() === "a");
+    markQuiet(a, b, new Set([old, a, b]), false);
+    ok("... and when the turn is no longer a plain result", marked() === "" && !chip.dataset.zquiet);
+    markQuiet(a, b, new Set([old, a, b]), true);
+    a.part = bubble; a.cls.delete("zs-hidden");
+    markQuiet(a, b, new Set([old, a, b]), true);
+    ok("... or the answer turns up inside the turn itself, where only the card may go", marked() === "" && chip.dataset.zquiet === "1");
+  }
 }
 
 // ── The key that shows and hides the bar ───────────────────────────────────
