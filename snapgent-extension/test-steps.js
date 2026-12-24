@@ -121,12 +121,29 @@ ok("a very long reason is cut", S.reason("ERROR: " + "y".repeat(900)).length <= 
     /\n3\. run_command: npm test\n   stopped \(2\.0s\)/.test(log));
 }
 
+// ── "Done" is only said when the agent really is ───────────────────────────
+{
+  const run = { clean: true, kind: "text", handoff: null, queued: 0, steps: 6, at: 1000, parked: 20000, now: 101000 };
+  const done = (o) => S.finished({ ...run, ...o });
+  ok("a clean end after some steps is done, without the time the tab was parked",
+    JSON.stringify(done({})) === JSON.stringify({ steps: 6, failed: 0, ms: 80000 }));
+  ok("not after a stop or an error", done({ clean: false }) === null);
+  ok("not when the last thing was no answer", done({ kind: "timeout" }) === null && done({ kind: undefined }) === null);
+  ok("not when the site ran into a limit", done({ handoff: "usage_limit" }) === null);
+  ok("not while the queue still holds a message", done({ queued: 1 }) === null);
+  ok("not after a plain answer without any step", done({ steps: 0 }) === null);
+  eq("in words", S.doneLine({ steps: 6, failed: 0, ms: 80000 }), "6 steps in 1m 20s");
+  eq("... with what went wrong on the way", S.doneLine({ steps: 1, failed: 1, ms: 900 }), "1 step in 900ms, 1 failed");
+}
+
 // ── 6. The loop writes the record ──────────────────────────────────────────
 {
   const loop = main.slice(main.indexOf("async function agentLoop("), main.indexOf("const halted = new Map()"));
   ok("the loop opens a step before the call and settles it after", loop.indexOf("steps.open(") > 0 && loop.indexOf("steps.open(") < loop.indexOf("await runTool(") &&
     loop.indexOf("steps.settle(", loop.indexOf("await runTool(")) > 0);
   ok("a loop that ends for any reason leaves no step running", /finally \{[\s\S]*steps\.closeOpen\(/.test(loop));
+  ok("a run starts with no Done mark, and ends by asking for one",
+    /A\.done = null;/.test(loop.slice(0, 900)) && /finally \{[\s\S]*ZSSteps\.finished\([\s\S]*A\.done = end/.test(loop));
   ok("the record stays in memory", !/storage[^;]*steps\./.test(main));
 }
 

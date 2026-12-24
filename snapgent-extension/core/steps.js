@@ -174,7 +174,16 @@ const ZSSteps = (() => {
     return [`Sub-In Connect${site ? `, ${site}` : ""}`, summaryLine(summary(list)), "", ...lines].join("\n") + "\n";
   }
 
-  return { target, reason, splitDetail, numbers, create, duration, summary, summaryLine, log };
+  // The end of a run, or null when the agent is not simply done: it was stopped,
+  // it failed, the site hit a limit, or another message waits its turn.
+  function finished({ clean, kind, handoff, queued, steps, failed = 0, at, parked = 0, now }) {
+    if (!clean || kind !== "text" || handoff || queued || !steps) return null;
+    return { steps, failed, ms: Math.max(0, now - at - parked) };
+  }
+  const doneLine = (d) =>
+    `${d.steps} step${d.steps === 1 ? "" : "s"} in ${duration(d.ms)}${d.failed ? `, ${d.failed} failed` : ""}`;
+
+  return { target, reason, splitDetail, numbers, create, duration, summary, summaryLine, log, finished, doneLine };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = ZSSteps;

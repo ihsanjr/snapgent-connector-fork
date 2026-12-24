@@ -289,6 +289,18 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
   ok("the log can be copied, with an answer", /ZSSteps\.log\(/.test(main));
 }
 
+// ── What the bar says while the agent works, and when it is done ───────────
+{
+  const say = main.slice(main.indexOf("function renderBar()"), main.indexOf("function setStarted()"));
+  ok("the bar says the agent works, and on what", /<b>Working<\/b>/.test(say) && /esc\(A\.toolName\)/.test(say));
+  ok("... but not while the user reads back through the chat", /const live = \(A\.held \|\| !scrollSuppressed\(\)\) && \(A\.running \|\| A\.toolRunning\)/.test(say));
+  ok("... and says when it is done, in this chat only", /A\.done && A\.done\.key === P\.conversationKey\(\)/.test(say) && /ZSSteps\.doneLine\(A\.done\)/.test(say));
+  ok("a chat with an agent says Connecting too, before anything is known, instead of blaming the bridge",
+    /else if \(!A\.statusKnown && !A\.starting && Date\.now\(\) - barBornAt < 8000\)/.test(say));
+  ok("the sound at the end is off until the user turns it on", /const DONE_SOUND_KEY = "zsDoneSound"/.test(main) && /let doneSound = false;/.test(main) &&
+    /id="zs-done-sound"/.test(main) && !/"(audio|tts|notifications)"/i.test(read("/manifest.json")));
+}
+
 // ── Messages, the setup card, the subagent list, the capture preview ───────
 {
   ok("messages and cards share the shell of the menus",

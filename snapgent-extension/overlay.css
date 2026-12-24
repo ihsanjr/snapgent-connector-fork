@@ -288,6 +288,8 @@ html.zs-site-aimode #zs-input-cover {
 #zs-bar.tone-warn .zs-lamp { background: var(--zs-warn); }
 #zs-state.zs-state-warn, #zs-state.zs-state-warn b { color: var(--zs-warn); }
 #zs-state .zs-spin { width: 11px; height: 11px; }
+.zs-state-done { display: inline-flex; flex: none; color: var(--zs-accent); }
+.zs-state-done svg { width: 14px; height: 14px; }
 
 /* The main action: Start, or Stop while the agent works. */
 #zs-action, #zs-stop {

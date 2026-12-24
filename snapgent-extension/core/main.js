@@ -205,6 +205,37 @@
     return backgroundSessions;
   }
 
+  // Opt-in: two soft notes when the agent is done or needs the user. Made with the
+  // page's own audio, so it needs no permission and no file.
+  const DONE_SOUND_KEY = "zsDoneSound";
+  let doneSound = false;
+  try {
+    chrome.storage.local.get(DONE_SOUND_KEY, (r) => { doneSound = !!(r && r[DONE_SOUND_KEY] === true); });
+  } catch { }
+  function setDoneSound(on) {
+    doneSound = on === true;
+    try { chrome.storage.local.set({ [DONE_SOUND_KEY]: doneSound }); } catch { }
+    if (doneSound) chime();
+  }
+  function chime() {
+    if (!doneSound || typeof AudioContext !== "function") return;
+    try {
+      const audio = new AudioContext();
+      [[660, 0], [880, 0.14]].forEach(([pitch, wait]) => {
+        const note = audio.createOscillator(), level = audio.createGain();
+        const t = audio.currentTime + wait;
+        note.frequency.value = pitch;
+        level.gain.setValueAtTime(0, t);
+        level.gain.linearRampToValueAtTime(0.12, t + 0.02);
+        level.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+        note.connect(level).connect(audio.destination);
+        note.start(t);
+        note.stop(t + 0.5);
+      });
+      setTimeout(() => { audio.close().catch(() => { }); }, 1200);
+    } catch { /* no sound is no reason to stop */ }
+  }
+
   // Opt-in: execute a command block that turns up in an assistant reply while the
   // loop is idle. Replies written from the ChatGPT mobile app arrive through the
   // server-side conversation sync, so they never pass through the loop's "wait
@@ -360,6 +391,10 @@
     // return an image we can be optimistic on its NEXT call. Populated in the
     // agent loop's result branch when A.pendingImages lands.
     imageTools: new Set(),
+    // The run in progress, { at, parked, steps, failed }, and how the last one
+    // ended, { key, steps, failed, ms } (null unless it simply finished).
+    run: null,
+    done: null,
     // True while the loop is parked waiting for this tab to come back to the
     // foreground (see waitVisible/parkHidden). Drives the bar's "Paused" state.
     parked: false,
@@ -406,6 +441,7 @@
       return !A.stop;
     }
     A.parked = true;
+    const parkedAt = Date.now();
     try { ui.setStarting(); } catch { }
     try {
       await new Promise((resolve) => {
@@ -422,6 +458,7 @@
       });
     } finally {
       A.parked = false;
+      if (A.run) A.run.parked += Date.now() - parkedAt;
       try { ui.setStarting(); } catch { }
     }
     return !A.stop;
@@ -1838,6 +1875,8 @@
   async function agentLoop(base) {
     if (A.running) return;
     A.running = true;
+    A.done = null;
+    A.run = { at: Date.now(), parked: 0, steps: 0, failed: 0 };
     A.resumeArmed = false; // loop now owns the turn; drop the regenerate grace
     A.stop = false;
     A.stopping = false; // clean slate: never inherit a stale "Stopping…" from a
@@ -2088,6 +2127,7 @@
           decorate.toolBox(res.item, call.tool, "run", argSummary(call), true, callBody(call), category);
           const stepId = steps.open({ key: P.conversationKey(), turn: turnKey(res.item), name: call.tool,
             target: argSummary(call), sent: callBody(call), category });
+          A.run.steps++;
           A.toolSettle = null; // a fresh call: no settled outcome yet
           A.toolRunning = true;
           A.toolStart = Date.now();
@@ -2125,6 +2165,7 @@
             break;
           }
           const isErr = feedbackIsError(feedback);
+          if (isErr) A.run.failed++;
           const outBody = stripOutputPrefix(feedback);
           // Trace the chip's DERIVED phase vs summary. Blender (and any MCP whose
           // output leads with a warning/diagnostic line) resolves ✓ done - the
@@ -2238,7 +2279,13 @@
       if (!A.subagent && !A.userStopped && typeof ZSHandoff !== "undefined") {
         const handoffReason = ZSHandoff.reasonFor(A.lastLoopRes, { errorCode: A.lastErrorCode });
         if (handoffReason) setTimeout(() => { handoff.offer(handoffReason).catch(() => { }); }, 300);
+        const end = ZSSteps.finished({ ...A.run, clean: A.queueClean, kind: A.lastLoopRes && A.lastLoopRes.kind,
+          handoff: handoffReason, queued: ui.queue ? ui.queue.size() : 0, now: Date.now() });
+        A.done = end && { ...end, key: P.conversationKey() };
+        if (A.done) chime();
       }
+      A.run = null;
+      ui.setStarted(); // the bar says how it ended
     }
   }
 
@@ -4285,7 +4332,7 @@
         place: () => placeMenu(stepsMenuEl, bar.getBoundingClientRect()) });
       // The state is a status line, not a button; a click on it is a shortcut.
       stateEl.addEventListener("click", (e) => { if (!stepsBtn.hidden) toggleSteps(e); });
-      steps.onChange(() => { updateStepsBtn(true); renderSteps(); });
+      steps.onChange(() => { updateStepsBtn(true); renderSteps(); renderBar(); });
       bar.classList.add(`zs-prov-${P.id}`); // lets CSS tune per-site (e.g. font)
       // Provider hook on <html> so overlay.css can tune site-specific CHIP layout
       // (not just the bar). Meta's turn root is full-width with the reply in a
@@ -4495,7 +4542,7 @@
     }
 
     // ── The steps of the agent in this chat ─────────────────────────────────
-    let stepsCountAt = 0, stepsFailedOnly = false;
+    let stepsCountAt = 0, stepsCountDue = 0, stepsFailedOnly = false;
 
     // What this page ran, and before that what only the chat itself still shows:
     // a reload empties the record, the cards stay.
@@ -4523,9 +4570,16 @@
     }
 
     // The button in the bar: how many steps, and a red mark when one failed.
-    // renderBar() runs on every page change, the count once a second will do.
+    // renderBar() runs on every page change, the count once a second will do; the
+    // last change is always counted.
     function updateStepsBtn(now) {
-      if (!stepsBtn || (!now && Date.now() - stepsCountAt < 1000)) return;
+      if (!stepsBtn) return;
+      if (!now && Date.now() - stepsCountAt < 1000) {
+        if (!stepsCountDue) stepsCountDue = setTimeout(() => updateStepsBtn(true), 1000);
+        return;
+      }
+      clearTimeout(stepsCountDue);
+      stepsCountDue = 0;
       stepsCountAt = Date.now();
       const sum = ZSSteps.summary(chatSteps());
       if (stepsBtn.hidden !== !sum.total) stepsBtn.hidden = !sum.total;
@@ -4738,10 +4792,13 @@
         rows +
         `<div class="zs-sec-label">Sessions</div>` +
         toggleRow("Background sessions", "Keep working while this tab is in the background", 'id="zs-bg-sessions"', backgroundSessions) +
+        toggleRow("Sound when done", "Two soft notes when the agent finishes or needs you", 'id="zs-done-sound"', doneSound) +
         toggleRow("Remote commands", "Run commands from replies written on another device, for example the ChatGPT mobile app", 'id="zs-remote-commands"', remoteCommands) +
         `</div>`);
       const bgBox = pop.querySelector("#zs-bg-sessions");
       if (bgBox) bgBox.addEventListener("change", () => setBackgroundSessions(bgBox.checked));
+      const soundBox = pop.querySelector("#zs-done-sound");
+      if (soundBox) soundBox.addEventListener("change", () => setDoneSound(soundBox.checked));
       const remoteBox = pop.querySelector("#zs-remote-commands");
       if (remoteBox) remoteBox.addEventListener("change", () => {
         setRemoteCommands(remoteBox.checked);
@@ -5051,11 +5108,11 @@
       }
       // Nothing is known until the bridge answers once. The bar used to open on
       // "Run start.bat" in red and correct itself a moment later.
-      else if (!A.statusKnown && !A.started && !A.starting && Date.now() - barBornAt < 8000) {
+      else if (!A.statusKnown && !A.starting && Date.now() - barBornAt < 8000) {
         toneClass = "starting";
         indicator = `<span class="zs-spin"></span>`;
         msg = `Connecting…`;
-        label = "Start"; kind = "start"; disabled = true;
+        if (!A.started) { label = "Start"; kind = "start"; disabled = true; }
       }
       // Show "Starting…" for the whole bootstrap. If the user actually leaves for
       // a new (empty) chat, syncSessionState clears A.starting, so this naturally
@@ -5226,6 +5283,17 @@
           label = `Start here`;
           kind = "start-existing";
           disabled = true;
+        }
+      }
+      // A healthy session says what it does right now, and how the last run ended.
+      // While the user reads back through the chat nothing may look alive.
+      if (toneClass === "active") {
+        const live = (A.held || !scrollSuppressed()) && (A.running || A.toolRunning);
+        if (live) {
+          msg = `<b>Working</b>${A.toolRunning && A.toolName ? `<span class="zs-state-more"> · ${esc(A.toolName)}</span>` : ""}`;
+        } else if (A.done && A.done.key === P.conversationKey()) {
+          indicator = `<span class="zs-state-done">${TICK_ICON}</span>`;
+          msg = `<b>Done</b><span class="zs-state-more"> · ${ZSSteps.doneLine(A.done)}</span>`;
         }
       }
       // Parked on visibility: the loop is alive but deliberately frozen because
