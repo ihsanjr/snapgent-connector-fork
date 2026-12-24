@@ -73,7 +73,7 @@ ok("a very long reason is cut", S.reason("ERROR: " + "y".repeat(900)).length <= 
   const r = S.create({ max: 5, bodyMax: 40, now: () => now });
   let changes = 0;
   r.onChange(() => { changes++; });
-  const a = r.open({ key: "/c/1", turn: "k1", name: "read_file", target: "a.ts", sent: '{"path":"a.ts"}' });
+  const a = r.open({ key: "/c/1", turn: "k1", name: "read_file", target: "a.ts", card: { text: '{"path":"a.ts"}' } });
   ok("an open step is running, and the listeners hear of it", r.list("/c/1")[0].phase === "run" && changes === 1);
   eq("the elapsed time of a running step is live", (now = 1400, r.list("/c/1")[0].ms), 400);
   r.settle(a, { phase: "done", detail: "a.ts · 6 lines", returned: "x".repeat(90), tokIn: 9, tokOut: 50, ms: 313 });
@@ -134,6 +134,54 @@ ok("a very long reason is cut", S.reason("ERROR: " + "y".repeat(900)).length <= 
   ok("not after a plain answer without any step", done({ steps: 0 }) === null);
   eq("in words", S.doneLine({ steps: 6, failed: 0, ms: 80000 }), "6 steps in 1m 20s");
   eq("... with what went wrong on the way", S.doneLine({ steps: 1, failed: 1, ms: 900 }), "1 step in 900ms, 1 failed");
+}
+
+// ── The inside of a card: what was sent, and what a file change changes ────
+{
+  const show = (c) => c.change && c.change.lines.map((l) => l.k + l.t).join("\n");
+  const plain = S.card({ tool: "read_file", arguments: { path: "src/a.ts", start_line: 1, deep: false, tags: ["x", 1], none: null, empty: "" } });
+  eq("short arguments are rows, in their own order", plain.rows.map((r) => r.join("=")).join("|"), 'path=src/a.ts|start_line=1|deep=false|tags=["x",1]|none=null|empty=""');
+  ok("... with nothing else to show", !plain.blocks.length && plain.change === null);
+  eq("Copy still gives the exact arguments", plain.text, JSON.stringify({ path: "src/a.ts", start_line: 1, deep: false, tags: ["x", 1], none: null, empty: "" }, null, 2));
+  const code = S.card({ tool: "execute_luau", arguments: { code: " print(1)\nprint(2) ", datamodel_type: "Edit" } });
+  eq("text of several lines gets its own block", JSON.stringify(code.blocks), JSON.stringify([["code", " print(1)\nprint(2) "]]));
+  ok("... and a script is copied as the script", code.text === "print(1)\nprint(2)" && code.rows.length === 1);
+  ok("a call without arguments has nothing to show", (() => { const c = S.card({ tool: "git_status" }); return !c.rows.length && !c.blocks.length && !c.change && c.text === ""; })());
+
+  const edit = S.card({ tool: "edit_file", arguments: { path: "a.ts", old_text: "one\ntwo\nthree", new_text: "one\n2\nthree\nfour" } });
+  eq("an edit shows the lines that go and come between those that stay", show(edit), " one\n-two\n+2\n three\n+four");
+  ok("... counts them, names the file, and does not repeat it below", edit.change.adds === 2 && edit.change.dels === 1 && edit.change.path === "a.ts" && !edit.rows.length && !edit.blocks.length);
+  eq("... in short, for the head of the card", S.changeLine(edit.change) + "|" + S.changeLine(S.card({ tool: "write_file", arguments: { path: "a", content: "x\ny" } }).change) + "|" + S.changeLine(null), "+2 \u22121|2 lines|");
+  eq("... and says so when every match changes", S.card({ tool: "edit_file", arguments: { path: "a", old_text: "x", new_text: "y", replace_all: true } }).change.note, "Every match");
+  eq("a removal has no empty line to add", show(S.card({ tool: "edit_file", arguments: { path: "a", old_text: "x\ny", new_text: "" } })), "-x\n-y");
+  const many = S.card({ tool: "apply_patch", arguments: { path: "a", edits: [{ old_text: "x", new_text: "y" }, { old_text: "p", new_text: "p\nq" }] } });
+  eq("several edits stand apart", show(many), "-x\n+y\n…\n p\n+q");
+  eq("the names another server uses work too", show(S.card({ tool: "multi_edit", arguments: { file_path: "a", edits: [{ old_string: "x", new_string: "y" }] } })), "-x\n+y");
+  ok("an edit whose parts are missing is shown as it is", S.card({ tool: "apply_patch", arguments: { path: "a", edits: [{ old_text: "x" }] } }).change === null &&
+    S.card({ tool: "apply_patch", arguments: { path: "a", edits: "x" } }).change === null && S.card({ tool: "edit_file", arguments: { path: "a", old_text: "x" } }).change === null);
+
+  const made = S.card({ tool: "create_file", arguments: { path: "n.ts", content: "a\nb\n" } });
+  eq("a new file is all new lines", show(made) + made.change.note, "+a\n+bNew file");
+  const wrote = S.card({ tool: "vscode__write_file", arguments: { path: "n.ts", content: "a\nb" } });
+  eq("a file that is written over shows its new content, for what was there is not known", show(wrote) + wrote.change.note, " a\n bNew content of the file");
+  ok("a tool that only takes content is no file change", S.card({ tool: "send_note", arguments: { path: "x", content: "a" } }).change === null);
+
+  const same = Array.from({ length: 40 }, (_, i) => "l" + i);
+  const far = show(S.card({ tool: "edit_file", arguments: { path: "a", old_text: same.join("\n"), new_text: same.map((l, i) => (i === 20 ? "new" : l)).join("\n") } }));
+  eq("lines far from a change are left out, and counted", far, "…17 unchanged lines\n l17\n l18\n l19\n-l20\n+new\n l21\n l22\n l23\n…16 unchanged lines");
+  const long = S.card({ tool: "create_file", arguments: { path: "a", content: Array.from({ length: 5000 }, (_, i) => i).join("\n") } });
+  ok("a long change is cut, and says how much is missing", long.change.lines.length === 301 && long.change.lines[300].t === "4700 more lines" && long.change.adds === 5000 &&
+    S.changeLine(S.card({ tool: "write_file", arguments: { path: "a", content: "x\n".repeat(900) } }).change) === "900 lines");
+  const t0 = Date.now();
+  const big = S.card({ tool: "edit_file", arguments: { path: "a", old_text: Array.from({ length: 6000 }, (_, i) => "a" + i).join("\n"), new_text: Array.from({ length: 6000 }, (_, i) => "b" + i).join("\n") } });
+  ok("a huge edit costs no time", Date.now() - t0 < 400 && big.change.adds === 6000 && big.change.dels === 6000);
+
+  const rec = S.create({ bodyMax: 10 });
+  rec.open({ key: "k", turn: "t", name: "edit_file", card: edit });
+  const kept = rec.byTurn("k", "t");
+  const id = rec.open({ key: "k", turn: "t2", name: "x" });
+  ok("one step can be read back by its id", rec.get(id).turn === "t2" && rec.get(99) === null);
+  ok("the record keeps the card", kept.card.change.adds === 2 && kept.sent === edit.text.slice(0, 10) + `\n… and ${edit.text.length - 10} more characters`);
 }
 
 // ── 6. The loop writes the record ──────────────────────────────────────────

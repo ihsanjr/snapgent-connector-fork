@@ -199,6 +199,15 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
   ok("a card with a body works from the keyboard and says whether it is open",
     /head\.setAttribute\("role", "button"\)/.test(main) && /head\.setAttribute\("aria-expanded"/.test(main) &&
     /ev\.key !== "Enter" && ev\.key !== " "/.test(main) && !!rule(".zs-chip-head[role]:focus-visible").outline);
+  const view = main.slice(main.indexOf("function cardView("), main.indexOf("const decorate = {"));
+  ok("a card shows what was sent and what came back apart, each with its own Copy",
+    /part\("Sent"/.test(view) && /part\("Returned"/.test(view) && /copyButton\(/.test(view));
+  ok("... a file change as lines that go and come, told apart by a sign, not by colour only",
+    /dataset\.k = l\.k/.test(view) && rule(".zs-d::before").content === "attr(data-k)");
+  ok("... and no text of a page or a tool ever becomes markup", !/innerHTML|insertAdjacentHTML/.test(view.replace(/b\.innerHTML = [^;]+;/g, "")));
+  ok("the head of a file change says how much it changes, not the path again", /ZSSteps\.changeLine\(ZSSteps\.card\(call\)\.change\)/.test(main));
+  ok("the list of steps shows the same view", /appendChild\(cardView\(step\)\)/.test(main));
+  ok("a card is drawn again only when what it holds changed", /cardSeen\.get\(box\)/.test(main));
   ok("a card's content can be copied", /zs-chip-copy/.test(main) && /navigator\.clipboard\.writeText\(/.test(main));
   ok("a failed call's result names the tool", /ERROR calling '\(\[\^'\]\+\)'/.test(main));
 }

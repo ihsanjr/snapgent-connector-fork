@@ -448,11 +448,8 @@ html.zs-site-aimode #zs-input-cover {
   grid-column: 2 / -1; color: var(--zs-fg-2); font-size: 12px; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
 }
-.zs-step-pre {
-  margin: 0 8px 10px; padding: 10px 12px; max-height: 260px; overflow: auto;
-  background: var(--zs-fill); color: var(--zs-fg); border: 0; border-radius: 10px;
-  font: 12px/1.55 ui-monospace, "Cascadia Code", monospace; white-space: pre-wrap; overflow-wrap: anywhere;
-}
+/* the inside of a card, here in the dialog of a step */
+.zs-panel-body .zs-parts { margin: 0 8px 10px; background: var(--zs-fill); border-radius: 10px; }
 
 /* a place to go: an AI site or an MCP target */
 .zs-site-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
@@ -980,6 +977,35 @@ html.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:has(.zs-c
   font-size: 12px; line-height: 1.55; color: var(--zs-fg-2);
   white-space: pre-wrap; word-break: break-word;
 }
+/* The inside of a card: what was sent, what it changes, what came back. */
+.zs-parts { padding: 2px 0 4px; font: 12px/1.55 ui-monospace, "Cascadia Code", "Cascadia Mono", monospace; color: var(--zs-fg); text-align: left; }
+.zs-part-head { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 4px 8px 2px 13px; font-family: var(--zs-font); }
+.zs-part-head ~ .zs-part-head { margin-top: 6px; border-top: 1px solid var(--zs-line); padding-top: 6px; }
+.zs-part-tl { flex: none; font-size: 12px; font-weight: 600; color: var(--zs-fg-2); }
+.zs-part-more { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.zs-part-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--zs-fg-2); }
+.zs-part-n { flex: none; font-weight: 600; }
+.zs-part-n.add { color: var(--zs-accent); }
+.zs-part-n.del { color: var(--zs-bad); }
+.zs-part-head .zs-chip-copy { position: static; float: none; margin: 0; background: transparent; border-color: transparent; }
+.zs-part-head .zs-chip-copy:hover { background: var(--zs-fill-2); }
+.zs-args { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 2px 16px; padding: 2px 13px 8px; }
+.zs-arg-k { color: var(--zs-fg-3); }
+.zs-arg-v { color: var(--zs-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.zs-arg-tl { padding: 2px 13px 0; }
+.zs-parts pre, .zs-chip-body .zs-parts pre {
+  margin: 0; padding: 2px 13px 8px; background: transparent; border: 0; border-radius: 0;
+  font: inherit; color: var(--zs-fg); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal;
+}
+.zs-parts pre.zs-diff, .zs-chip-body .zs-parts pre.zs-diff { padding: 2px 0 8px; }
+/* The sign says what a line is; the tint only helps to find it. */
+.zs-d { display: block; position: relative; min-height: 1.55em; padding: 0 13px 0 30px; }
+.zs-d::before { content: attr(data-k); position: absolute; left: 13px; color: var(--zs-fg-3); }
+.zs-d[data-k="+"] { background: var(--zs-accent-soft); }
+.zs-d[data-k="+"]::before { color: var(--zs-accent); }
+.zs-d[data-k="-"] { background: color-mix(in srgb, var(--zs-bad) 14%, transparent); }
+.zs-d[data-k="-"]::before { color: var(--zs-bad); }
+.zs-d[data-k="…"] { color: var(--zs-fg-3); }
 .zs-chip-foot { padding: 0 13px 10px; color: var(--zs-fg-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .zs-chip-foot:empty { display: none; }
 .zs-chip-copy {

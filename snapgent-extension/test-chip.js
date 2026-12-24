@@ -169,14 +169,14 @@ ok("icon pop never animates from opacity 0",
 // the card looked un-collapsible. The loop passes the call payload as `body`
 // while it owns the turn; the sweep re-derives reloaded chips with
 // body=undefined, and chip() only creates .zs-chip-cv when a body exists.
-ok("the sweep rebuilds the payload body for run/done/err",
-  /let chipBody = "";/.test(src) &&
-  /if \(phase === "run" \|\| phase === "done" \|\| phase === "err"\)/.test(src) &&
-  /chipBody = callBody\(calls\[calls\.length - 1\]\)/.test(src));
-ok("the re-derived body reaches toolBox so the chevron is created",
-  /this\.toolBox\(item, nm, phase, detail, false, chipBody, cat\)/.test(src));
-ok("an already painted body (live tool output) is never overwritten",
-  /const preNow = chipNow && chipNow\.querySelector\("\.zs-chip-body pre"\)/.test(src));
+ok("the sweep rebuilds what the card holds, only when it repaints the card",
+  /this\.toolBox\(item, nm, phase, detail, false, cardContent\(item, txt, nm, cameBack\), cat\)/.test(src));
+ok("... from the record of this page first, so live output is never lost",
+  /const step = steps\.byTurn\(P\.conversationKey\(\), turnKey\(item\)\)/.test(src));
+ok("... and only when it is the same call, for some sites number their turns",
+  /step\.name === name && \(!card \|\| card\.text === step\.card\.text\)/.test(src));
+ok("a result that shows up later is added to its card",
+  /const backMissing = !!cameBack && item\.dataset\.zback !== "1"/.test(src) && /delete item\.dataset\.zback/.test(src));
 ok("the chevron is themed in both ChatGPT themes",
   /\.zs-chip:not\(\.result\) \.zs-chip-cv \{ color: #6b7280/.test(css) &&
   /\[data-theme="dark"\] \.zs-chip:not\(\.result\) \.zs-chip-cv,[^}]*color: #9aa0a6/.test(css));

@@ -358,6 +358,7 @@
     toolName: "",
     toolItem: null,
     toolArg: "",
+    toolCard: null, // the step the running command belongs to (core/steps.js)
     waitsOk: false, // the running command waits for the user's approval
     // Per-run stats for the chip ("what did it do · ~N tok · 1.4s"). tokIn is the
     // streamed command text (what the model sent, sampled live as it streams);
@@ -1832,15 +1833,11 @@
   function settledDetail(call, feedback) {
     if (feedbackIsError(feedback)) return ZSSteps.reason(feedback) || "failed";
     const about = argSummary(call);
-    return about ? [about, outSummary(feedback, true)].filter(Boolean).join(" · ") : outSummary(feedback);
+    const changed = ZSSteps.changeLine(ZSSteps.card(call).change);
+    return about ? [about, changed || outSummary(feedback, true)].filter(Boolean).join(" · ") : outSummary(feedback);
   }
 
   // Full args / code, shown in a tool chip's expandable body.
-  function callBody(call) {
-    const a = call.arguments || {};
-    if (call.tool === "execute_luau") return (a.code || "").trim();
-    try { return JSON.stringify(a, null, 2); } catch { return String(a); }
-  }
 
   // ════════════════════════════════════════════════════════════════════════
   //  AGENTIC LOOP
@@ -2123,9 +2120,10 @@
             if (!(await waitVisible()) || A.stop) break;
           }
           // Loading chip with the real args (loop owns this item from here).
-          decorate.toolBox(res.item, call.tool, "run", argSummary(call), true, callBody(call), category);
           const stepId = steps.open({ key: P.conversationKey(), turn: turnKey(res.item), name: call.tool,
-            target: argSummary(call), sent: callBody(call), category });
+            target: argSummary(call), card: ZSSteps.card(call), category });
+          A.toolCard = steps.get(stepId); // what the card holds: the call, later its result
+          decorate.toolBox(res.item, call.tool, "run", argSummary(call), true, A.toolCard, category);
           A.run.steps++;
           A.toolSettle = null; // a fresh call: no settled outcome yet
           A.waitsOk = false;
@@ -2161,7 +2159,7 @@
             // never repaints it ✓ done once generation ends (the real cause of a
             // stopped call still going green a moment later).
             if (res.item) { res.item.dataset.zStopped = "1"; rememberHalted(res.item); }
-            decorate.toolBox(res.item, call.tool, "err", "stopped", true, "", category);
+            decorate.toolBox(res.item, call.tool, "err", "stopped", true, A.toolCard, category);
             steps.settle(stepId, { phase: "stopped", ms: A.toolMs });
             break;
           }
@@ -2196,8 +2194,9 @@
           const doneDetail = runStats ? (doneSummary ? `${doneSummary} · ${runStats}` : runStats) : doneSummary;
           steps.settle(stepId, { phase: isErr ? "err" : "done", detail: doneSummary, returned: outBody,
             tokIn: A.toolTokIn, tokOut: ZSGuard.tokensFromChars(A.toolChars), ms: A.toolMs });
+          A.toolCard = steps.get(stepId);
           decorate.toolBox(res.item, call.tool, isErr ? "err" : "done", doneDetail,
-            true, outBody, resultCat);
+            true, A.toolCard, resultCat);
           // Snapshot the settled outcome. If the site swaps this turn's DOM node
           // while we wait for the model's next turn (wiping the chip AND the
           // zloop ownership dataset), the sweep re-owns the fresh node with this
@@ -2205,7 +2204,7 @@
           // chip on an already-executed call.
           A.toolSettle = {
             phase: isErr ? "err" : "done", detail: doneDetail,
-            body: outBody, category: resultCat, count: P.assistantCount(),
+            body: A.toolCard, category: resultCat, count: P.assistantCount(),
             // Node IDENTITY of the settled turn (virtualization-proof), when the
             // provider exposes it. The count guard alone misfires on Qwen: the
             // list virtualizes so assistantCount() doesn't grow for the model's
@@ -2520,7 +2519,7 @@
     if (A.toolRunning && A.toolItem) {
       A.toolItem.dataset.zStopped = "1";
       rememberHalted(A.toolItem);
-      decorate.toolBox(A.toolItem, A.toolName, "err", "stopped", true, "", ZS.toolCategory(A.toolName));
+      decorate.toolBox(A.toolItem, A.toolName, "err", "stopped", true, A.toolCard, ZS.toolCategory(A.toolName));
     }
     ui.markStopping();    // instant feedback: button → "Stopping…", disabled
     P.stopGeneration();
@@ -3278,6 +3277,7 @@
     delete item.dataset.zopen;
     delete item.dataset.zanim;
     delete item.dataset.zdurfinal;
+    delete item.dataset.zback;
     delete item.dataset.zRegenLen;
     delete item.dataset.zRegenAt;
     delete item.__zsChip;
@@ -3339,12 +3339,101 @@
     return !!item.querySelector(".zs-hidden-part");
   }
 
+  // ── The inside of a card ─────────────────────────────────────────────────
+  const put = (into, tag, cls, text) => {
+    const e = document.createElement(tag);
+    e.className = cls;
+    if (text != null) e.textContent = text;
+    into.appendChild(e);
+    return e;
+  };
+  function copyButton(b, text) {
+    b.type = "button";
+    b.title = "Copy";
+    b.innerHTML = COPY_ICON;
+    b.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const show = (state, words) => {
+        b.dataset.state = state;
+        b.title = words;
+        b.innerHTML = state === "ok" ? ICONS.check : COPY_ICON;
+        setTimeout(() => { delete b.dataset.state; b.title = "Copy"; b.innerHTML = COPY_ICON; }, 1600);
+      };
+      navigator.clipboard.writeText(text()).then(() => show("ok", "Copied"), () => show("bad", "The browser refused the copy"));
+    });
+  }
+  // What was sent, what it changes in a file, and what came back. `card` is made
+  // by ZSSteps.card(). Everything enters as text: it comes from a page or a tool.
+  function cardView({ card, returned }, box = document.createElement("div")) {
+    box.className = "zs-parts";
+    box.textContent = "";
+    const part = (label, copy) => {
+      const head = put(box, "div", "zs-part-head");
+      put(head, "span", "zs-part-tl", label);
+      const more = put(head, "span", "zs-part-more");
+      const b = put(head, "button", "zs-chip-copy");
+      b.setAttribute("aria-label", `Copy: ${label}`);
+      copyButton(b, () => copy);
+      return more;
+    };
+    const change = card && card.change;
+    if (change) {
+      const more = part(change.note === "Every match" ? "Changes, every match" : change.note || "Changes", card.text);
+      put(more, "span", "zs-part-path", change.path).title = change.path;
+      if (change.adds) put(more, "span", "zs-part-n add", `+${change.adds}`);
+      if (change.dels) put(more, "span", "zs-part-n del", `\u2212${change.dels}`);
+      const pre = put(box, "pre", "zs-diff");
+      for (const l of change.lines) put(pre, "span", "zs-d", l.t).dataset.k = l.k;
+    }
+    if (card && (card.rows.length || card.blocks.length)) {
+      if (!change) part("Sent", card.text);
+      if (card.rows.length) {
+        const rows = put(box, "div", "zs-args");
+        for (const [k, v] of card.rows) { put(rows, "span", "zs-arg-k", k); put(rows, "span", "zs-arg-v", v); }
+      }
+      for (const [k, v] of card.blocks) { put(box, "div", "zs-arg-k zs-arg-tl", k); put(box, "pre", "zs-part-pre", v); }
+    }
+    if (returned) {
+      part("Returned", returned);
+      put(box, "pre", "zs-part-pre", returned);
+    }
+    return box;
+  }
+  const cardFilled = (body) => typeof body === "string" ? !!body
+    : !!body && !!(body.returned || (body.card && (body.card.text || body.card.change)));
+  const cardSeen = new WeakMap(); // the drawn inside of a card → what it was drawn from
+  function drawCard(chip, body) {
+    const box = chip.querySelector(".zs-parts");
+    if (!box) return;
+    const sig = `${body.card ? body.card.text : ""}\n\u0000${body.returned || ""}`;
+    if (cardSeen.get(box) === sig) return;
+    cardSeen.set(box, sig);
+    cardView(body, box);
+  }
+  // What a card of this turn holds: from the record of this page, or, in a chat
+  // that was there before, from the call in the turn and the result below it.
+  function cardContent(item, txt, name, cameBack) {
+    let card = null;
+    try {
+      const calls = ZSParse.parseToolCalls(txt);
+      if (calls && calls.length) card = ZSSteps.card(calls[calls.length - 1]);
+    } catch { /* parser is advisory here; never break classification */ }
+    const step = steps.byTurn(P.conversationKey(), turnKey(item));
+    // Some sites number their turns, and the same number can be another turn
+    // later: the call itself decides.
+    if (step && step.card && step.name === name && (!card || card.text === step.card.text)) return step;
+    return { card, returned: cameBack ? stripOutputPrefix(cameBack.trim()) : "" };
+  }
+
   const decorate = {
-    // Core renderer. opts: {label, detail, body, category, phase, cls, whole}
+    // Core renderer. opts: {label, detail, body, category, phase, cls, whole}.
+    // body is plain text, or what cardView() draws: {card, returned}.
     chip(item, opts) {
       const { label, detail = "", body = "", category = "tool", phase, cls, whole } = opts;
       let chip = ownChip(item);
-      const hasBody = !!body;
+      const hasBody = cardFilled(body);
+      const inParts = typeof body !== "string";
       // The sweep calls us on nearly every DOM mutation, and the detail string
       // changes character by character while a command streams. Rebuilding
       // innerHTML on every one of those re-created the spinner and the state
@@ -3412,27 +3501,16 @@
       } else if (head.getAttribute && head.getAttribute("role")) {
         for (const name of ["role", "tabindex", "aria-expanded"]) head.removeAttribute(name);
       }
-      const bodyNow = chip.querySelector(".zs-chip-body");
-      if (hasBody && !bodyNow) {
-        chip.insertAdjacentHTML("beforeend", `<div class="zs-chip-body">` +
-          `<button type="button" class="zs-chip-copy" aria-label="Copy" title="Copy">${COPY_ICON}</button><pre></pre><div class="zs-chip-foot"></div></div>`);
-        const copy = chip.querySelector(".zs-chip-copy");
-        if (copy) {
-          copy.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            const text = (chip.querySelector(".zs-chip-body pre") || {}).textContent || "";
-            const show = (state, words) => {
-              copy.dataset.state = state;
-              copy.title = words;
-              copy.innerHTML = state === "ok" ? ICONS.check : COPY_ICON;
-              setTimeout(() => { delete copy.dataset.state; copy.title = "Copy"; copy.innerHTML = COPY_ICON; }, 1600);
-            };
-            navigator.clipboard.writeText(text).then(() => show("ok", "Copied"), () => show("bad", "The browser refused the copy"));
-          });
-        }
-      } else if (!hasBody && bodyNow) {
+      let bodyNow = chip.querySelector(".zs-chip-body");
+      if (bodyNow && (!hasBody || inParts !== !!bodyNow.querySelector(".zs-parts"))) {
         bodyNow.remove();
+        bodyNow = null;
+      }
+      if (hasBody && !bodyNow) {
+        chip.insertAdjacentHTML("beforeend", `<div class="zs-chip-body">` + (inParts ? `<div class="zs-parts"></div>`
+          : `<button type="button" class="zs-chip-copy" aria-label="Copy"></button><pre></pre>`) + `<div class="zs-chip-foot"></div></div>`);
+        const copy = chip.querySelector(".zs-chip-copy");
+        if (copy) copyButton(copy, () => (chip.querySelector(".zs-chip-body pre") || {}).textContent || "");
       }
 
       // Icon: rewritten ONLY when the state changes, so the ring keeps turning
@@ -3470,7 +3548,8 @@
         }
         paintDetail(dtEl, dtText);
       }
-      if (hasBody) {
+      if (hasBody && inParts) drawCard(chip, body);
+      else if (hasBody) {
         const pre = chip.querySelector(".zs-chip-body pre");
         if (pre && pre.textContent !== body) pre.textContent = body;
       }
@@ -3717,7 +3796,7 @@
           const isErr = /^\s*ERROR\b/.test(nt);
           const phase = isErr ? "err" : "done";
           if (item.dataset.zphase !== phase || chipGone) {
-            this.toolBox(item, m[1], phase, "", false);
+            this.toolBox(item, m[1], phase, "", false, { card: null, returned: stripOutputPrefix(nt.trim()) });
           }
           return;
         }
@@ -3969,25 +4048,8 @@
         const cat = A.imageTools.has(bareToolName(nm)) ? "screen" : undefined;
         const chipNow = chipNowOwn;
         const catStale = cat === "screen" && chipNow && !chipNow.classList.contains("cat-screen");
-        // CHEVRON BODY for a re-derived card. The loop passes the call payload
-        // as `body` while IT owns the turn, but a reload/revisit re-derives the
-        // chip from the conversation here with body=undefined - so `.zs-chip-cv`
-        // (the collapse/expand chevron) was never created and the settled card
-        // read as "not expandable" ("belum ada icon v" - report 2026-11-18).
-        // Rebuild that payload from the parsed call so the chevron exists and
-        // opens the same JSON the card showed while it ran. An already painted
-        // body wins: on a live turn it carries the real tool output.
-        let chipBody = "";
-        if (phase === "run" || phase === "done" || phase === "err") {
-          const preNow = chipNow && chipNow.querySelector(".zs-chip-body pre");
-          if (preNow && preNow.textContent) chipBody = preNow.textContent;
-          if (!chipBody) {
-            try {
-              const calls = ZSParse.parseToolCalls(txt);
-              if (calls && calls.length) chipBody = callBody(calls[calls.length - 1]);
-            } catch { /* parser is advisory here; never break classification */ }
-          }
-        }
+        // The result below a reloaded card can be rendered after the card itself.
+        const backMissing = !!cameBack && item.dataset.zback !== "1";
         // Chip drift for chipAppend providers (Kimi): the RUN chip is painted by
         // the SWEEP (owned=false, no zloop) until the loop takes over at
         // tool.start ~2s later, so ensureOwnedChip's drift fix (zloop-only) does
@@ -4002,7 +4064,7 @@
           const trailRef = P.chipTrailRef ? P.chipTrailRef(item) : null;
           drifted = chipNow.parentElement === anchor && chipNow.nextElementSibling !== trailRef;
         }
-        if (item.dataset.zphase !== phase || chipGone || rawVisible || catStale || drifted) {
+        if (item.dataset.zphase !== phase || chipGone || rawVisible || catStale || drifted || backMissing) {
           // Tracker: WHY the sweep chose this phase (only when it changes -
           // chipGone/rawVisible repaints of the same phase stay silent).
           if (item.dataset.zphase !== phase) {
@@ -4025,7 +4087,8 @@
               ...(P.genDebug ? { g: P.genDebug() } : {}),
             });
           }
-          this.toolBox(item, nm, phase, detail, false, chipBody, cat);
+          this.toolBox(item, nm, phase, detail, false, cardContent(item, txt, nm, cameBack), cat);
+          if (cameBack) item.dataset.zback = "1";
         }
         return;
       }
@@ -4690,13 +4753,13 @@
     }
 
     function openStep(step) {
-      const { show } = openPanel();
-      const part = (label, text) => (text ? `<div class="zs-sec-label">${label}</div><pre class="zs-step-pre">${esc(text)}</pre>` : "");
+      const { pop, show } = openPanel();
+      const held = cardFilled(step);
       show(esc(step.name),
         `<div class="zs-panel-body">` +
         `<div class="zs-mcp-pop-note">${esc([step.target || step.detail, step.phase === "err" ? step.detail : "", step.ms ? ZSSteps.duration(step.ms) : ""].filter((x, i, a) => x && a.indexOf(x) === i).join(" · "))}</div>` +
-        (part("Sent", step.sent) + part("Returned", step.returned) || `<div class="zs-mcp-pop-note">This page was reloaded since, so what it sent and got back is only in the chat.</div>`) +
-        `</div>`);
+        `${held ? "" : `<div class="zs-mcp-pop-note">This page was reloaded since, so what it sent and got back is only in the chat.</div>`}</div>`);
+      if (held) pop.querySelector(".zs-panel-body").appendChild(cardView(step));
     }
 
     // ── The "more" menu (⋯) ─────────────────────────────────────────────────
