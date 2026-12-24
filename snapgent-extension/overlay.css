@@ -249,9 +249,9 @@ html.zs-site-aimode #zs-input-cover {
 #zs-bar-hide:hover { background: var(--zs-fill); color: var(--zs-fg); }
 #zs-bar-hide svg { width: 15px; height: 15px; }
 
-/* Collapsed state: the floating round button that re-opens the card.
-   Sits OUTSIDE the text input (positioned each frame above the composer's
-   right edge), so it never covers the editor or the send/voice controls. */
+/* Collapsed state: the round button that brings the bar back. It stands in the
+   bottom right corner of the page and makes way for the site's own controls
+   (placeDot), so it never covers the editor or the send/voice controls. */
 #zs-dot {
   position: fixed; z-index: 2147483601;
   display: none; align-items: center; justify-content: center;
@@ -267,6 +267,15 @@ html.zs-site-aimode #zs-input-cover {
 #zs-dot svg { width: 18px; height: 18px; }
 /* The bar is hidden, and a command waits for the user's approval. */
 #zs-dot.zs-wait { color: var(--zs-warn); border-color: var(--zs-warn); box-shadow: var(--zs-shadow), 0 0 0 1px var(--zs-warn); }
+/* ... and the agent works: a ring goes around it. */
+#zs-dot.zs-busy::after {
+  content: ""; position: absolute; inset: -5px; border-radius: 50%; pointer-events: none;
+  border: 2px solid var(--zs-line-2); border-top-color: var(--zs-accent);
+  animation: zs-rot 1.1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  #zs-dot.zs-busy::after { animation: none; border-color: var(--zs-accent); }
+}
 #zs-dot[hidden] { display: none !important; }
 #zs-bar[hidden] { display: none !important; }
 

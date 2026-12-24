@@ -60,10 +60,42 @@ ok("the choice is persisted across reloads",
 ok("collapsed card is skipped by the positioning loop but the loop stays alive",
   /if \(hudHidden\) \{\s*bar\.style\.display = "none";/.test(src) &&
   /placeDot\(\);\s*return;/.test(src));
-ok("the dot is placed outside the input, above its right edge",
-  /function placeDot\(\)/.test(src) &&
-  /dotBtn\.style\.left = Math\.round\(r\.right - 38\) \+ "px"/.test(src) &&
-  /dotBtn\.style\.top = Math\.max\(4, Math\.round\(r\.top - 44\)\) \+ "px"/.test(src));
+// Request 2026-12-24: "untuk tombol menampilkan aku mau diletakkin ke pojok kanan
+// bawah jika tidak menggganggu sih". The corner, unless the site needs it.
+{
+  const nl = src.replace(/\r\n/g, "\n");
+  const from = nl.indexOf("    // ── Where the round button stands"), to = nl.indexOf("    // ── end: where the round button stands");
+  ok("the place of the round button is worked out in one spot", from > 0 && to > from);
+  // A window with the message box and whatever else the site puts in it.
+  const spot = (w, h, box, things = [], turns = []) => {
+    const document = { documentElement: { clientWidth: w }, elementsFromPoint: (x, y) => things.filter((t) => x >= t.l && x <= t.r && y >= t.t && y <= t.b) };
+    return new Function("document", "innerHeight", "getItemSet", nl.slice(Math.max(0, from), Math.max(0, to)) + "\n; return { dotStepNow, dotCorner };")(
+      document, h, () => new Set(turns));
+  };
+  const thing = (l, t, r, b, o = {}) => ({ l, t, r, b, parentElement: o.up || null, matches: () => o.control !== false, closest: () => (o.ours ? {} : null) });
+  const box = (l, t, r, b) => ({ left: l, top: t, right: r, bottom: b, width: r - l });
+  const step = (...a) => { const s = spot(...a); return s.dotStepNow(a[2]); };
+  if (to > from && from > 0) {
+    const wide = box(406, 760, 1174, 870);
+    const at = spot(1180 + 400, 900, wide).dotCorner(0);
+    ok("the round button stands in the bottom right corner of the page", at.left + 34 === 1580 - 20 && at.top + 34 === 900 - 20 && step(1580, 900, wide) === 0);
+    ok("... one step up when the site has a button there", step(1580, 900, wide, [thing(1530, 850, 1562, 882)]) === 1);
+    ok("... text and empty boxes of the site do not count", step(1580, 900, wide, [thing(0, 0, 1580, 900, { control: false })]) === 0);
+    ok("... nor does a link in the chat that scrolls past", (() => { const turn = { parentElement: null }; return step(1580, 900, wide, [thing(1400, 800, 1580, 900, { up: turn })], [turn]) === 0; })());
+    ok("... nor does our own UI", step(1580, 900, wide, [thing(1400, 800, 1580, 900, { ours: true })]) === 0);
+    ok("a message box as wide as the window sends it above the box", step(380, 800, box(8, 720, 372, 790)) === 2 && step(380, 800, box(8, 640, 372, 790)) === -1);
+    ok("... and so does a panel that fills the right side, such as a document beside the chat", step(1580, 900, wide, [thing(1200, 0, 1580, 900)]) === -1);
+  }
+  const body = (nl.match(/    function placeDot\(\) \{[\s\S]*?\n    \}\n/) || [""])[0];
+  ok("... outside the box, at its right edge",
+    /dotBtn\.style\.left = Math\.round\(r\.right - 38\) \+ "px"/.test(body) && /dotBtn\.style\.top = Math\.max\(4, Math\.round\(r\.top - 44\)\) \+ "px"/.test(body));
+  ok("it does not stand over a login window or a bot check", /coveredNow\(\)/.test(body));
+  ok("it moves only when two looks in a row agree, or when it would touch the message box", /next === dotNext/.test(body) && /dotTouches\(/.test(body));
+}
+ok("while the bar is hidden the round button tells what the bar would say",
+  /dotBtn\.classList\.toggle\("zs-busy", works\)/.test(src) && /dotBtn\.classList\.toggle\("zs-wait", kind === "review"\)/.test(src) &&
+  /#zs-dot\.zs-busy::after \{[^}]*animation: zs-rot/.test(css) &&
+  /prefers-reduced-motion: reduce\) \{\s*#zs-dot\.zs-busy::after \{[^}]*animation: none/.test(css));
 
 // ── 4. The composer's own placeholder is hidden while the agent works ──────
 //       (report 2026-11-18: "place holder Ask Chat Gpt nya bisa di ilangin gak

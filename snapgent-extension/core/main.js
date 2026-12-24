@@ -4433,9 +4433,9 @@
           <button id="zs-switch" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Switch AI and options" title="Switch AI and options"><svg class="zs-pill-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H10l-4.5 4v-4H4z"/></svg><span id="zs-switch-name"></span><svg class="zs-pill-cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
           <button id="zs-action" type="button"><svg class="zs-btn-ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.6v14.8a.8.8 0 0 0 1.2.7l12-7.4a.8.8 0 0 0 0-1.4l-12-7.4a.8.8 0 0 0-1.2.7z"/></svg><span class="zs-btn-tx"></span></button>
           <button id="zs-stop" type="button" hidden><svg class="zs-btn-ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg><span class="zs-btn-tx">Stop</span></button>
-          <button id="zs-bar-hide" type="button" aria-label="Hide status card" title="Hide status card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
+          <button id="zs-bar-hide" type="button" aria-label="Hide the bar" title="Hide the bar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
         </div>
-        <button id="zs-dot" type="button" hidden aria-label="Show Sub-In Connect status" title="Show Sub-In Connect status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
+        <button id="zs-dot" type="button" hidden aria-label="Show Sub-In Connect" title="Show Sub-In Connect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
         <div id="zs-menu" role="dialog" aria-label="Switch AI and options" hidden></div>
         <div id="zs-target-menu" role="menu" aria-label="MCP target" hidden></div>
         <div id="zs-steps-menu" role="dialog" aria-label="Steps of the agent in this chat" hidden></div>
@@ -4481,7 +4481,8 @@
       bg({ type: "zs-shortcut" }).then((r) => {
         toggleKey = String((r && r.key) || "").replace("Period", ".").replace("Comma", ",");
         if (!toggleKey) return;
-        for (const b of [hideBtn, dotBtn]) if (b) b.title += ` (${toggleKey})`;
+        hideBtn.title += ` (${toggleKey})`;
+        tipDot();
       });
       try {
         chrome.storage.local.get(HUD_HIDDEN_KEY, (r) => {
@@ -5294,7 +5295,7 @@
       setTarget(selectedTargetId);
       updateStepsBtn();
       // indicator = an optional leading spinner; msg = the wrappable text.
-      let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false, hint = "";
+      let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false, hint = "", works = false;
       const toolCount = (n) => (n ? `<span class="zs-state-more"> · ${n} tools</span>` : "");
       // Orphaned page: check FIRST and return. Nothing below can be true any
       // more - the status poll is stopped, so every value it would render (the
@@ -5323,7 +5324,7 @@
         toneClass = "starting";
         indicator = `<span class="zs-spin"></span>`;
         msg = `Starting…`;
-        label = "Starting…"; kind = "starting"; disabled = true;
+        label = "Starting…"; kind = "starting"; disabled = true; works = true;
       } else if (A.subagent && A.subagent.allowTools === false) {
         toneClass = "starting";
         indicator = `<span class="zs-spin"></span>`;
@@ -5496,6 +5497,7 @@
         hint = "Open the Sub-In panel to approve or decline";
       } else if (toneClass === "active") {
         const live = (A.held || !scrollSuppressed()) && (A.running || A.toolRunning);
+        works = live;
         if (live) {
           msg = `<b>Working</b>${A.toolRunning && A.toolName ? `<span class="zs-state-more"> · ${esc(A.toolName)}</span>` : ""}`;
         } else if (A.done && A.done.key === P.conversationKey()) {
@@ -5509,7 +5511,7 @@
       // which reads as a hang (and is what users reported as "it died in the
       // background"). No red warn tone: this is a normal, recoverable pause.
       if (A.parked && (A.running || A.starting)) {
-        toneClass = "warn"; warn = false;
+        toneClass = "warn"; warn = false; works = false;
         msg = `<b>Paused</b> · open this tab`;
       }
       // Provider mode guard: some sites (e.g. Arena) only work in one chat mode.
@@ -5555,12 +5557,22 @@
       // Review stands beside it: a command that waits can be answered or stopped.
       actionBtn.style.display = ((busy && kind !== "review") || !kind) ? "none" : "";
       bar.classList.toggle("zs-asks", kind === "review");
-      if (dotBtn) dotBtn.classList.toggle("zs-wait", kind === "review");
+      if (dotBtn) {
+        dotBtn.classList.toggle("zs-wait", kind === "review");
+        dotBtn.classList.toggle("zs-busy", works);
+        tipDot();
+      }
       // AI selector + tips/support: only once a session is live. Discord stays
       // visible in every state (it's the help link).
       if (switchBtn) switchBtn.style.display = showExtras ? "" : "none";
     }
     let lastBarSig = "";
+    // What the hidden bar would say, on the button that brings it back.
+    function tipDot() {
+      const says = (stateEl.textContent || "").trim();
+      dotBtn.title = `Show Sub-In Connect${toggleKey ? ` (${toggleKey})` : ""}${says ? `\n${says}` : ""}`;
+      dotBtn.setAttribute("aria-label", `Show Sub-In Connect${says ? `. ${says}` : ""}`);
+    }
 
     // Thin wrappers kept for the core's call sites; the decision lives in renderBar.
     function setStarted() { renderBar(); }
@@ -5944,16 +5956,59 @@
       return card;
     }
 
-    // Position of the collapsed-status button: OUTSIDE the text input, pinned
-    // above the composer's right edge (same band the bar occupies when open), so
-    // it never covers the editor, the send/stop control or the voice button.
+    // ── Where the round button stands ──────────────────────────────────────
+    // The bottom right corner of the page. Where the site has something of its own
+    // there (a help button, its message box in a narrow window) the button takes one
+    // or two steps up; when those are taken as well (a document open beside the
+    // chat) it stands above the message box, where the bar would be: step -1.
+    const DOT = 34, DOT_EDGE = 20, DOT_UP = 42;
+    const SITE_CONTROL = "button, a[href], input, textarea, select, iframe, [role='button'], [contenteditable='true']";
+    const dotCorner = (step) => ({
+      left: document.documentElement.clientWidth - DOT_EDGE - DOT,
+      top: innerHeight - DOT_EDGE - DOT - step * DOT_UP,
+    });
+    const dotTouches = (box, { left, top }, gap = 8) => box.right > left - gap && box.left < left + DOT + gap &&
+      box.bottom > top - gap && box.top < top + DOT + gap;
+    function dotStepNow(box) {
+      const turns = getItemSet() || new Set();
+      const inChat = (e) => { for (let n = e; n; n = n.parentElement) if (turns.has(n)) return true; return false; };
+      const inUse = (x, y) => document.elementsFromPoint(x, y).some((e) => e.matches(SITE_CONTROL) && !e.closest("#zs-root") && !inChat(e));
+      for (let step = 0; step < 3; step++) {
+        const at = dotCorner(step), l = at.left - 4, t = at.top - 4, r = at.left + DOT + 4, b = at.top + DOT + 4;
+        if (at.top < 4) break;
+        if (dotTouches(box, at)) continue;
+        if (![[l, t], [r, t], [l, b], [r, b], [(l + r) / 2, (t + b) / 2]].some(([x, y]) => inUse(x, y))) return step;
+      }
+      return -1;
+    }
+    // ── end: where the round button stands ─────────────────────────────────
+    let dotStep = null, dotNext = null, dotDue = 0, dotView = "";
     function placeDot() {
       if (!dotBtn || dotBtn.hidden) return;
-      const e = editorNow() || frameNow();
-      if (!e) { dotBtn.style.display = "none"; return; }
-      const r = e.getBoundingClientRect();
-      if (!r.width) { dotBtn.style.display = "none"; return; }
+      const e = frameNow() || editorNow();
+      // No message box means no chat; a login window or a bot check needs the page.
+      const r = e && !coveredNow() ? dockCard(e).getBoundingClientRect() : null;
+      if (!r || !r.width) { dotBtn.style.display = "none"; dotStep = null; return; }
+      const now = performance.now(), view = `${innerWidth}x${innerHeight}`;
+      if (dotStep === null || view !== dotView || (dotStep >= 0 && dotTouches(r, dotCorner(dotStep)))) {
+        dotStep = dotStepNow(r);
+        dotNext = null;
+        dotView = view;
+        dotDue = now + 500;
+      } else if (now >= dotDue) {
+        // Something that passes by, such as a tip, must not make it jump.
+        const next = dotStepNow(r);
+        if (next !== dotStep && next === dotNext) { dotStep = next; dotNext = null; }
+        else dotNext = next === dotStep ? null : next;
+        dotDue = now + 500;
+      }
       dotBtn.style.display = "inline-flex";
+      if (dotStep >= 0) {
+        const at = dotCorner(dotStep);
+        dotBtn.style.left = at.left + "px";
+        dotBtn.style.top = at.top + "px";
+        return;
+      }
       dotBtn.style.left = Math.round(r.right - 38) + "px";
       dotBtn.style.top = Math.max(4, Math.round(r.top - 44)) + "px";
     }
@@ -6002,9 +6057,9 @@
         try { document.documentElement.appendChild(root); } catch { }
       }
 
-      // Collapsed on purpose: keep the card down and park the round button
-      // instead (it sits outside the input). The frame loop stays alive, so the
-      // button follows the composer if the layout moves.
+      // Collapsed on purpose: keep the card down and show the round button
+      // instead. The frame loop stays alive, so the button makes way when the
+      // layout moves.
       if (hudHidden) {
         bar.style.display = "none";
         clearAnchorPad();

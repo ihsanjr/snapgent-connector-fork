@@ -43,6 +43,11 @@ All notable changes to snapgentV3 Free are documented here.
   offline. Skills and Settings are named buttons in the Switch AI menu. Escape, arrow keys, Home
   and End work in both menus, a panel keeps Tab inside, and a menu opens on the side where it
   fits. Deleting a skill from the browser's library asks once, since it is the only copy.
+- **The button that brings the bar back** stands in the bottom right corner of the page. It takes a
+  step up when the site has a button there, and stands above the message box when the window is
+  narrow or a document is open beside the chat. It stays away from login windows and bot checks. A
+  ring goes around it while the agent works, it turns amber when a command needs your OK, and its
+  tip says what the bar would say.
 - **Messages** at the top of the page stand below each other. The countdown before a move to the
   next AI sits on the button it will press. The capture preview can be enlarged, and the first-run
   card opens the project page.
