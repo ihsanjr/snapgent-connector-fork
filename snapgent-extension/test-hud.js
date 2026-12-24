@@ -69,12 +69,13 @@ ok("collapsed card is skipped by the positioning loop but the loop stays alive",
   // A window with the message box and whatever else the site puts in it.
   const spot = (w, h, box, things = [], turns = []) => {
     const document = { documentElement: { clientWidth: w }, elementsFromPoint: (x, y) => things.filter((t) => x >= t.l && x <= t.r && y >= t.t && y <= t.b) };
-    return new Function("document", "innerHeight", "getItemSet", nl.slice(Math.max(0, from), Math.max(0, to)) + "\n; return { dotStepNow, dotCorner };")(
-      document, h, () => new Set(turns));
+    return new Function("document", "innerWidth", "innerHeight", "getComputedStyle", "getItemSet", nl.slice(Math.max(0, from), Math.max(0, to)) + "\n; return { dotStepNow, dotCorner };")(
+      document, w, h, (e) => ({ position: e.fixed ? "fixed" : "static" }), () => new Set(turns));
   };
-  const thing = (l, t, r, b, o = {}) => ({ l, t, r, b, parentElement: o.up || null, matches: () => o.control !== false, closest: () => (o.ours ? {} : null) });
+  const thing = (l, t, r, b, o = {}) => ({ l, t, r, b, parentElement: o.up || null, fixed: !!o.fixed, clientWidth: r - l, clientHeight: b - t, contains: (n) => n === o.holds, matches: () => o.control !== false, closest: () => (o.ours ? {} : null) });
+  const HOME = {}; // the message box itself
   const box = (l, t, r, b) => ({ left: l, top: t, right: r, bottom: b, width: r - l });
-  const step = (...a) => { const s = spot(...a); return s.dotStepNow(a[2]); };
+  const step = (...a) => { const s = spot(...a); return s.dotStepNow(a[2], HOME); };
   if (to > from && from > 0) {
     const wide = box(406, 760, 1174, 870);
     const at = spot(1180 + 400, 900, wide).dotCorner(0);
@@ -82,6 +83,11 @@ ok("collapsed card is skipped by the positioning loop but the loop stays alive",
     ok("... one step up when the site has a button there", step(1580, 900, wide, [thing(1530, 850, 1562, 882)]) === 1);
     ok("... text and empty boxes of the site do not count", step(1580, 900, wide, [thing(0, 0, 1580, 900, { control: false })]) === 0);
     ok("... nor does a link in the chat that scrolls past", (() => { const turn = { parentElement: null }; return step(1580, 900, wide, [thing(1400, 800, 1580, 900, { up: turn })], [turn]) === 0; })());
+    const floats = (l, t, r, b, holds) => thing(l, t, r, b, { control: false, fixed: true, holds });
+    ok("... a notice that floats there does, also where it has no button: it would cover ours", step(480, 860, box(24, 326, 456, 382), [floats(0, 644, 480, 860)]) === -1 &&
+      step(1580, 900, wide, [floats(1300, 850, 1560, 890)]) === 1);
+    ok("... but not the frame of the whole page, or the one that holds the message box", step(1580, 900, wide, [floats(0, 0, 1580, 900)]) === 0 &&
+      step(1580, 900, wide, [floats(0, 740, 1580, 900, HOME)]) === 0);
     ok("... nor does our own UI", step(1580, 900, wide, [thing(1400, 800, 1580, 900, { ours: true })]) === 0);
     ok("a message box as wide as the window sends it above the box", step(380, 800, box(8, 720, 372, 790)) === 2 && step(380, 800, box(8, 640, 372, 790)) === -1);
     ok("... and so does a panel that fills the right side, such as a document beside the chat", step(1580, 900, wide, [thing(1200, 0, 1580, 900)]) === -1);

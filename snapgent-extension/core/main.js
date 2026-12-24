@@ -5958,9 +5958,9 @@
 
     // ── Where the round button stands ──────────────────────────────────────
     // The bottom right corner of the page. Where the site has something of its own
-    // there (a help button, its message box in a narrow window) the button takes one
-    // or two steps up; when those are taken as well (a document open beside the
-    // chat) it stands above the message box, where the bar would be: step -1.
+    // there (a help button, a notice, its message box in a narrow window) the button
+    // takes one or two steps up; when those are taken as well (a document open beside
+    // the chat) it stands above the message box, where the bar would be: step -1.
     const DOT = 34, DOT_EDGE = 20, DOT_UP = 42;
     const SITE_CONTROL = "button, a[href], input, textarea, select, iframe, [role='button'], [contenteditable='true']";
     const dotCorner = (step) => ({
@@ -5969,10 +5969,15 @@
     });
     const dotTouches = (box, { left, top }, gap = 8) => box.right > left - gap && box.left < left + DOT + gap &&
       box.bottom > top - gap && box.top < top + DOT + gap;
-    function dotStepNow(box) {
+    function dotStepNow(box, home) {
       const turns = getItemSet() || new Set();
       const inChat = (e) => { for (let n = e; n; n = n.parentElement) if (turns.has(n)) return true; return false; };
-      const inUse = (x, y) => document.elementsFromPoint(x, y).some((e) => e.matches(SITE_CONTROL) && !e.closest("#zs-root") && !inChat(e));
+      // A notice that floats over the page (cookies, help) would be covered, or cover
+      // the button. The frame of the page or of the message box is no notice.
+      const floats = (e) => getComputedStyle(e).position === "fixed" && !e.contains(home) &&
+        !(e.clientWidth > innerWidth * 0.9 && e.clientHeight > innerHeight * 0.9);
+      const inUse = (x, y) => document.elementsFromPoint(x, y).some((e) => !e.closest("#zs-root") &&
+        ((e.matches(SITE_CONTROL) && !inChat(e)) || floats(e)));
       for (let step = 0; step < 3; step++) {
         const at = dotCorner(step), l = at.left - 4, t = at.top - 4, r = at.left + DOT + 4, b = at.top + DOT + 4;
         if (at.top < 4) break;
@@ -5991,13 +5996,13 @@
       if (!r || !r.width) { dotBtn.style.display = "none"; dotStep = null; return; }
       const now = performance.now(), view = `${innerWidth}x${innerHeight}`;
       if (dotStep === null || view !== dotView || (dotStep >= 0 && dotTouches(r, dotCorner(dotStep)))) {
-        dotStep = dotStepNow(r);
+        dotStep = dotStepNow(r, e);
         dotNext = null;
         dotView = view;
         dotDue = now + 500;
       } else if (now >= dotDue) {
         // Something that passes by, such as a tip, must not make it jump.
-        const next = dotStepNow(r);
+        const next = dotStepNow(r, e);
         if (next !== dotStep && next === dotNext) { dotStep = next; dotNext = null; }
         else dotNext = next === dotStep ? null : next;
         dotDue = now + 500;
