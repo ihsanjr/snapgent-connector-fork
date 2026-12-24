@@ -34,10 +34,17 @@ jobs:
           node --check snapgent-extension/core/handoff.js
       - name: Run extension unit tests
         run: |
+          # Every suite runs, also after one failed, and each failed check becomes
+          # an annotation: those can be read without signing in, the log cannot.
+          failed=0
           for f in snapgent-extension/test-*.js; do
             echo "Running $f..."
-            node "$f"
+            if node "$f" > suite.log 2>&1; then cat suite.log; continue; fi
+            failed=1
+            cat suite.log
+            { grep -E '^(FAIL|[A-Za-z]*Error)' suite.log || tail -n 3 suite.log; } | head -n 8 | sed "s|^|::error file=$f::|"
           done
+          exit $failed
 
   test-vscode-companion:
     runs-on: ubuntu-latest
