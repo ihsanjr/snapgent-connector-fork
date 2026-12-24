@@ -17,24 +17,48 @@ import stat
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import text_files
-from files_policy import DRIVE_HISTORY_FOLDER, KEPT_DAYS, Places, shown
+from files_policy import DRIVE_HISTORY_FOLDER, KEPT_DAYS, Places, Refused, shown
 from files_walk import Walk, is_link
 
 COPY_SECONDS = 45.0
 CHUNK = 1024 * 1024
+BUSY_SECONDS = 300  # no change takes longer
 _ID = re.compile(r"^\d{8}-\d{6}-\d{3}-[0-9a-f]{4}$")
 Record = Dict[str, Any]
 
 
-class NotUndone(ValueError):
+class NotUndone(Refused):
     """This change cannot go back, or not any more."""
 
 
 def _now() -> float:
     return time.time()
+
+
+def _alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel, code = ctypes.windll.kernel32, ctypes.c_ulong()
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        process = ctypes.c_void_p(kernel.OpenProcess(0x1000, False, pid))
+        if not process:
+            return False
+        kernel.GetExitCodeProcess(process, ctypes.byref(code))
+        kernel.CloseHandle(process)
+        return code.value == 259  # still running
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 # -- the disk ----------------------------------------------------------------
@@ -211,18 +235,23 @@ class Journal:
             raise NotUndone(f"There is no change '{change}'. Take an id from list_changes.")
         return record
 
-    def _all(self) -> List[Record]:
+    def _all(self) -> Iterator[Record]:
+        """Newest first, read one by one."""
         try:
             names = sorted((name for name in os.listdir(self.store) if _ID.match(name)), reverse=True)
         except OSError:
-            return []
-        return [record for record in map(self._load, names) if record]
+            return
+        for name in names:
+            record = self._load(name)
+            if record:
+                yield record
 
     def _new(self, kind: str, path: Any, **more: Any) -> Record:
         self._last = max(int(_now() * 1000), self._last + 1)
         at = datetime.fromtimestamp(self._last / 1000, timezone.utc)
         change = f"{at:%Y%m%d-%H%M%S}-{self._last % 1000:03d}-{secrets.token_hex(2)}"
-        record = {"id": change, "at": self._last / 1000, "kind": kind, "path": str(path), "state": "started", **more}
+        record = {"id": change, "at": self._last / 1000, "kind": kind, "path": str(path), "state": "started",
+                  "pid": os.getpid(), **more}
         os.makedirs(self._folder(change))
         self._save(record)
         return record
@@ -238,7 +267,7 @@ class Journal:
             raise
         self._finish(record)
         if time.monotonic() - self._cleaned > 3600:
-            self.forget_old()
+            self.tidy()
         return record["id"]
 
     def _do(self, _record: Record, act: Callable[[], None]) -> None:
@@ -504,6 +533,19 @@ class Journal:
 
     # telling and forgetting
 
+    @staticmethod
+    def _said(record: Record) -> str:
+        path, to = shown(record["path"]), shown(record.get("to", ""))
+        return {
+            "create": f"Created {path}", "replace": f"Changed {path}", "folder": f"Made the folder {path}",
+            "copy": f"Copied {path} to {to}", "delete": f"Deleted {path}", "restore": f"Brought back {path}",
+            "unmake": f"Removed the empty folder {path}",
+            "move": f"{'Renamed' if os.path.dirname(path) == os.path.dirname(to) else 'Moved'} {path} to {to}",
+        }.get(record["kind"], record["kind"])
+
+    def said(self, change: Any) -> str:
+        return self._said(self.record(change))
+
     def listed(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         found = []
         for record in self._all():
@@ -511,18 +553,11 @@ class Journal:
                 break
             if record.get("state") != "done":
                 continue
-            path = shown(record["path"])
-            to = shown(record.get("to", ""))
-            what = {
-                "create": f"Created {path}", "replace": f"Changed {path}", "folder": f"Made the folder {path}",
-                "copy": f"Copied {path} to {to}", "delete": f"Deleted {path}", "restore": f"Brought back {path}",
-                "unmake": f"Removed the empty folder {path}",
-                "move": f"{'Renamed' if os.path.dirname(path) == os.path.dirname(to) else 'Moved'} {path} to {to}",
-            }.get(record["kind"], record["kind"])
+            path, to = shown(record["path"]), shown(record.get("to", ""))
             found.append({
                 "id": record["id"], "at": record["at"], "when": f"{datetime.fromtimestamp(record['at']):%Y-%m-%d %H:%M}",
                 "kind": record["kind"], "path": path, **({"to": to} if to else {}),
-                "what": ("Undo: " if record.get("undo_of") else "") + what, "undo": not record.get("undone_by"),
+                "what": ("Undo: " if record.get("undo_of") else "") + self._said(record), "undo": not record.get("undone_by"),
             })
         return found
 
@@ -552,8 +587,13 @@ class Journal:
                 except OSError:
                     continue
 
-    def forget_old(self) -> None:
+    def tidy(self) -> None:
+        """At the start and once an hour: sort out what a crash left, let go of what is too old."""
         self._cleaned = time.monotonic()
+        self._reconcile()
+        self.forget_old()
+
+    def forget_old(self) -> None:
         oldest = _now() - KEPT_DAYS * 86400
         for record in self._all():
             if record.get("at", 0) < oldest:
@@ -565,10 +605,12 @@ class Journal:
 
     # after a crash
 
-    def reconcile(self) -> None:
+    def _reconcile(self) -> None:
         """Changes that were begun and not finished: did they happen?"""
         for record in self._all():
-            if record.get("state") == "started":
+            pid = record.get("pid")
+            busy = pid != os.getpid() and record.get("at", 0) > _now() - BUSY_SECONDS and _alive(pid)
+            if record.get("state") == "started" and not busy:
                 if record.get("temp"):
                     _destroy(record["temp"])
                 if self._happened(record):

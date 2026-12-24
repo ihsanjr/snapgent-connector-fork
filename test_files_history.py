@@ -356,7 +356,7 @@ def test_a_crash_before_the_change_leaves_no_trace_in_the_list(pc, monkeypatch, 
         patched.setattr(Journal, "_do", crash)
         with pytest.raises(Crash):
             CHANGES[name](journal, work)
-    journal.reconcile()
+    journal.tidy()
     assert journal.listed() == []
     assert tree(work) == before
 
@@ -373,7 +373,22 @@ def test_a_crash_right_after_the_change_can_still_be_undone(pc, monkeypatch, nam
         patched.setattr(Journal, "_finish", lambda *_a, **_k: (_ for _ in ()).throw(Crash()))
         with pytest.raises(Crash):
             CHANGES[name](journal, work)
-    journal.reconcile()
+    journal.tidy()
     [item] = journal.listed()
     journal.undo(item["id"])
     assert tree(work) == before
+
+
+def test_a_change_another_running_process_is_making_is_left_alone(pc, monkeypatch):
+    work, journal = pc
+    monkeypatch.setattr(files_history, "_alive", lambda pid: pid == 4242)
+    record = journal._new("create", str(work / "a.txt"), after="x")
+    for pid, age, left in ((4242, 0, True), (4243, 0, False), (4242, 3600, False)):
+        journal._save({**record, "pid": pid, "at": record["at"] - age})
+        journal.tidy()
+        assert (journal._load(record["id"]) is not None) == left
+        os.makedirs(journal._folder(record["id"]), exist_ok=True)
+
+
+def test_this_process_is_alive_and_a_made_up_one_is_not():
+    assert files_history._alive(os.getpid()) and not files_history._alive(2 ** 22 + 1)
