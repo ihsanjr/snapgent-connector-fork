@@ -18,7 +18,7 @@ It works on files only. It has no terminal, no Git and no way to start a program
 | | What |
 |---|---|
 | **At once** | List folders, search names and text, read files, create files and folders, edit a part of a file, move, rename, copy, undo |
-| **Asks you first** | Delete anything. Replace everything in an existing file. Read, copy, move or change a file that holds secrets: `.env`, SSH and other keys, password stores, browser logins, wallets, names like `password.txt`. Anything in the data folders of programs (`AppData`, `~/.config`, `~/Library`). Change a file that runs by itself: inside of `.git` and `.vscode`, `package.json`, shell and PowerShell start files, settings of AI agents, folders on `PATH` |
+| **Asks you first** | Delete anything. Replace everything in an existing file, also with an edit that leaves less than a tenth of it. Read, copy, move or change a file that holds secrets: `.env`, SSH and other keys, password stores, browser logins, wallets, names like `password.txt`. Anything in the data folders of programs: `AppData`, `~/Library`, and folders in your home folder whose name starts with a dot, like `~/.config` or `~/.codex`. Change a file that runs by itself: inside of `.git` and `.vscode`, `package.json`, shell and PowerShell start files, settings of AI agents, folders on `PATH` |
 | **Never** | Change Windows, `Program Files`, `ProgramData` or the system folders of macOS and Linux; they can be read. Change a file that Windows marks as a system file. Touch `~/.snapgent`, which holds the keys and the undo copies. Change the folder of Sub-In Connect or read its `config.json`. Open a network path (`\\server\share`). Delete or move a whole drive, your home folder, or a folder that holds one of these places |
 
 Approvals wait in the popup, in the side panel or in the VS Code companion, never in the web page.
@@ -28,6 +28,9 @@ Deleting a link removes the link and leaves what it leads to.
 The names of files are not secret: a list or a search by name can show a name that stands in `AppData`
 or a file called `.env`. The content of such a file still asks. A search for text goes past files with
 secrets and says how many it skipped.
+
+A search does not go through links and junctions to other places. When it meets one, like a `Videos` folder
+that was moved to another drive, the answer names it, so the AI can search there next.
 
 **What the AI reads goes to the company behind the chat.** That holds for every target. Keep it in
 mind before you point it at private folders.
@@ -61,6 +64,8 @@ after that, so it never throws away newer work. An undo can be undone too.
 
 The copies stand in `~/.snapgent/file-history`. What is deleted on another drive is kept on that
 drive, in `.snapgent-history`, so that a large folder does not have to be copied.
+
+**Deleting frees no space at once.** The space comes back after 30 days, or when you press **Empty**.
 
 ## How a file stays whole
 

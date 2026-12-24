@@ -93,6 +93,7 @@ class Walk:
         self.pool = pool
         self.seen = 0
         self.unreadable = 0
+        self.links: List[str] = []
         self.stopped: Optional[str] = None
 
     @property
@@ -120,6 +121,8 @@ class Walk:
                     self.stopped = "limit"
                     return
                 self.seen += 1
+                if entry.link:
+                    self.links.append(entry.path)
                 if entry.folder and self.enter(entry):
                     waiting.append(entry.path)
                 yield entry

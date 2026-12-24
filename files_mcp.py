@@ -194,6 +194,10 @@ class FilesServer:
         # Only what may be read freely: an error about a secret file would tell what stands in it.
         if verdict.level == "ask" and verdict.category == "destructive_tool" and name == "write_file":
             self._new_content(name, args)
+        if verdict.level == "ok" and name in ("edit_file", "apply_patch"):
+            target, file, data, _ = self._new_content(name, args)
+            if file is not None and text_files.leave_little(file, _edits(name, args)):
+                return policy.replacing(target, len(data))
         return verdict
 
     def call(self, name: str, arguments: Any, meta: Optional[Mapping[str, Any]] = None) -> str:
@@ -319,7 +323,8 @@ class FilesServer:
             if name == policy.DRIVE_HISTORY_FOLDER or name.startswith("$"):
                 return False
             why = ("protected places" if key in closed else "Windows and program folders" if key in system
-                   else "AppData" if key in programs or (name == "appdata" and programs)
+                   else "data folders of programs like AppData and .config"
+                   if key in programs or (name == "appdata" and programs) or (name[0] == "." and os.path.dirname(key) in places.homes)
                    else "folders like node_modules and .git" if name in IGNORED else "")
             if why:
                 left_out[why] += 1
@@ -342,7 +347,21 @@ class FilesServer:
                 lines.append(_line(entry, name=_below(entry.path, target)))
         head = f"{_count(len(lines), 'match', 'matches')} for {pattern} below {target.shown}, nearest first." \
             if lines else f"Nothing named like {pattern} below {target.shown}."
-        return "\n".join([head, *lines, *_ended(walk, more), *_left_out(left_out)])
+        return "\n".join([head, *lines, *_ended(walk, more), *_left_out(left_out), *self._links_out(walk, target)])
+
+    def _links_out(self, walk: Walk, base: Target) -> List[str]:
+        """Links to folders outside of what was searched. For the user a moved Videos folder is still in its old place."""
+        start, found, seen = policy._key(base.real), [], set()
+        for path in walk.links[:2000]:
+            real = os.path.realpath(path)
+            key = policy._key(real)
+            if real.startswith("\\\\") or key in seen or policy._inside(key, start) or not os.path.isdir(real) \
+                    or policy._of_programs(path, self.places) or any(policy._closed("list", place, self.places) for place in (path, real)):
+                continue
+            seen.add(key)
+            found.append(f"{_below(path, base)} (leads to {shown(real)})")
+        more = f" and {len(found) - 20} more" if len(found) > 20 else ""
+        return [f"Not searched, because these are links to other places: {', '.join(found[:20])}{more}. Search them on their own."] if found else []
 
     def _search_files(self, path: str, query: str, pattern: str = "*", case_sensitive: bool = False) -> str:
         if not query.strip() or "\n" in query:
@@ -368,7 +387,7 @@ class FilesServer:
                 break
         lines = lines[:MAX_FOUND]
         head = f"{_count(len(lines), 'line')} with {query}." if lines else f"Nothing in {target.shown} has {query}."
-        return "\n".join([head, *lines, *_ended(walk, more), *_left_out(left_out)])
+        return "\n".join([head, *lines, *_ended(walk, more), *_left_out(left_out), *self._links_out(walk, target)])
 
     def _searched(self, entry: Entry, left_out: Counter) -> bool:
         why = ""
@@ -486,10 +505,10 @@ class FilesServer:
                 raise Refused(f"{target.shown} already exists. Read it whole with read_file and give the version it shows, or use edit_file.")
             data, count = text_files.rewritten(file, args["content"]), 1
         else:
-            edits = [args] if name == "edit_file" else args["edits"]
-            for edit in edits:
-                _no_blacked_out(edit["old_text"], file.text)
-            data, count = text_files.edit_counted(file, [(e["old_text"], e["new_text"], e.get("replace_all", False)) for e in edits])
+            edits = _edits(name, args)
+            for old, *_ in edits:
+                _no_blacked_out(old, file.text)
+            data, count = text_files.edit_counted(file, edits)
         _no_blacked_out(text_files.decode(data).text if data else "", file.text)
         return target, file, _small_enough(data), count
 
@@ -686,6 +705,11 @@ def _small_enough(data: bytes) -> bytes:
     if len(data) > text_files.MAX_BYTES:
         raise Refused(f"This is too much for one file ({policy._size(len(data))}). Nothing was changed.")
     return data
+
+
+def _edits(name: str, args: Mapping[str, Any]) -> List[Tuple[str, str, bool]]:
+    return [(edit["old_text"], edit["new_text"], edit.get("replace_all", False))
+            for edit in ([args] if name == "edit_file" else args["edits"])]
 
 
 def _undo(change: str) -> str:

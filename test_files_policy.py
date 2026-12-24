@@ -134,6 +134,7 @@ def test_delete_and_overwrite_ask_and_say_what_they_do(pc):
     "home/work/.env", "home/work/.env.local", "home/work/.ssh/config", "home/.aws", "home/work/server.pem", "home/work/my.kdbx",
     "home/work/.git-credentials", "home/work/credentials.json", "home/work/oauth_creds.json", "home/work/.local-api-token",
     "home/work/passwords.txt", "home/work/Kata Sandi.txt", "home/work/api_keys.json", "home/work/recovery-codes.txt", "home/work/wallet.dat",
+    "home/work/jetski-oauth-token.agy.bak", "home/work/api-keys.sqlite", "home/work/tokens.backup", "home/work/adbkey",
     "home/.claude.json", "home/.codex/auth.json", "home/.config/gh/hosts.yml", "home/work/User Data/Default/Cookies", "home/work/Profile 1/Login Data", "home/work/x/key4.db", "home/.docker/config.json",
 ])
 def test_secrets_ask_before_they_are_read_or_changed(pc, path):
@@ -149,6 +150,7 @@ def test_secrets_ask_before_they_are_read_or_changed(pc, path):
 @pytest.mark.parametrize("path", [
     "home/work/.env.example", "home/work/tokenizer.py", "home/work/design-tokens.css", "home/work/password-reset.tsx",
     "home/work/secretary.txt", "home/work/keyboard.txt", "home/work/environment.md", "home/work/cookies.js",
+    "home/work/credentials.example.json", "home/work/secrets.yaml.sample", "home/work/create_password_resets.sql", "home/work/token.test.ts",
 ])
 def test_ordinary_names_do_not_count_as_secrets(pc, path):
     assert level(pc, "read_file", path=path).level == "ok", path
@@ -162,7 +164,8 @@ def test_ordinary_names_do_not_count_as_secrets(pc, path):
 def test_what_runs_by_itself_asks_before_it_is_changed(pc, path):
     verdict = level(pc, "create_file", path=path)
     assert (verdict.level, verdict.category) == ("ask", "sensitive_write"), path
-    assert level(pc, "read_file", path=path).level == "ok", path
+    if not path.startswith("home/.claude/"):
+        assert level(pc, "read_file", path=path).level == "ok", path
 
 
 def test_app_data_asks_for_content_and_changes_but_shows_names(pc):
@@ -171,6 +174,31 @@ def test_app_data_asks_for_content_and_changes_but_shows_names(pc):
     assert level(pc, "create_file", path="home/AppData/Roaming/x").category == "sensitive_write"
     assert level(pc, "move_file", source="home/AppData/Local/App", destination="home/work/App").level == "ask"
     assert level(pc, "find_files", path="home/AppData").level == "ok"
+
+
+def test_a_dot_folder_in_the_home_folder_belongs_to_a_program(pc):
+    root, _ = pc
+    (root / "home/.t3/userdata").mkdir(parents=True)
+    for path in ("home/.t3/userdata/settings.json", "home/.t3/state.sqlite", "home/.codex/config.toml", "home/.cursor/mcp.json"):
+        assert level(pc, "read_file", path=path).category == "sensitive_read", path
+        assert level(pc, "create_file", path=path).category == "sensitive_write", path
+    assert level(pc, "search_files", path="home/.t3", query="x").category == "sensitive_read"
+    assert level(pc, "copy_file", source="home/.t3", destination="home/work/t3").level == "ask"
+    # Names are free, and so is a dot folder of a project or a dot file.
+    assert level(pc, "list_dir", path="home/.t3").level == level(pc, "find_files", path="home/.t3").level == "ok"
+    (root / "home/work/.github").mkdir()
+    (root / "home/.editorconfig").write_text("x")
+    for path in ("home/work/.github/ci.yml", "home/.editorconfig", "home/work/.config/x"):
+        assert level(pc, "read_file", path=path).level == "ok", path
+
+
+def test_a_dot_folder_that_was_moved_away_still_belongs_to_a_program(tmp_path):
+    moved, home = tmp_path / "home/moved/tool-home", tmp_path / "home"
+    moved.mkdir(parents=True)
+    link(moved, home / ".tool")
+    places = Places.of(home=home)
+    for path in (moved / "state.db", home / ".tool/state.db"):
+        assert judge("read_file", {"path": str(path)}, places).category == "sensitive_read", path
 
 
 def test_a_backup_of_app_data_counts_as_app_data(pc):

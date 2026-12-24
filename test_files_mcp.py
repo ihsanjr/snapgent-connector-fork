@@ -190,6 +190,35 @@ def test_files_are_found_by_name(pc):
     assert "pattern" in pc.refused("find_files", path="~", pattern=" ")
 
 
+def test_a_search_names_the_links_it_did_not_follow(pc):
+    film = pc.root / "home/Documents/moved/film.txt"
+    film.parent.mkdir()
+    film.write_bytes(b"needle")
+    pc.put("inside/a.txt", b"needle")
+    link(film.parent, pc.work / "Videos")
+    link(film.parent, pc.work / "Videos too")
+    link(pc.work / "inside", pc.work / "again")
+    link(pc.root / "home/closed", pc.work / "shut")
+    for tool, more in (("find_files", {"pattern": "film*"}), ("search_files", {"query": "needle"})):
+        text = pc(tool, path=str(pc.work), **more)
+        assert "film.txt" not in text
+        # Only what this search cannot have seen, and once: "again" leads to a folder it went through.
+        note = [line for line in text.splitlines() if line.startswith("Not searched")]
+        assert len(note) == 1 and "work/Videos (leads to" in note[0] and "Documents/moved" in note[0], text
+        assert not any(word in note[0] for word in ("again", "shut", "too")), text
+        assert "film.txt" in pc(tool, path="Videos", **more)
+        assert "Not searched" not in pc(tool, path="inside", **more)
+
+
+def test_a_search_stays_out_of_the_dot_folders_of_programs(pc):
+    (pc.root / "home/.tool").mkdir()
+    (pc.root / "home/.tool/log.txt").write_bytes(b"needle")
+    pc.put(".notes/log.txt", b"needle")
+    text = pc("search_files", path="~", query="needle")
+    assert ".notes/log.txt" in text and ".tool" not in text and "data folders of programs" in text
+    assert "log.txt" in pc("find_files", path=str(pc.root / "home/.tool"), pattern="log")
+
+
 def test_text_is_found_with_its_line(pc):
     pc.put("a.txt", "x\r\nGrüße Budi\r\n".encode("cp1252"))
     pc.put("b.md", "Budi\n".encode())
@@ -261,6 +290,38 @@ def test_an_edit_changes_nothing_else(pc):
         assert pc.refused("edit_file", path="a.txt", **wrong)
     assert pc.refused("apply_patch", path="a.txt", edits=[{"old_text": "1", "new_text": "x"}, {"old_text": "nope", "new_text": ""}])
     assert (pc.work / "a.txt").read_bytes() == b"\xef\xbb\xbf1\r\n2\r\ndrei\n"
+
+
+TEN_LINES = "".join(f"line number {n}\n" for n in range(10))
+
+
+@pytest.mark.parametrize("tool, more", [
+    ("edit_file", {"old_text": TEN_LINES, "new_text": "gone\n"}),
+    ("edit_file", {"old_text": TEN_LINES, "new_text": ""}),
+    ("edit_file", {"old_text": "line number", "new_text": "", "replace_all": True}),
+    ("apply_patch", {"edits": [{"old_text": f"line number {n}\n", "new_text": "x\n"} for n in range(10)]}),
+])
+def test_an_edit_that_leaves_nothing_of_the_file_asks_like_replacing_it(pc, tool, more):
+    pc.put("a.txt", TEN_LINES.encode())
+    verdict = judged(pc, tool, path="a.txt", **more)
+    assert (verdict.level, verdict.category) == ("ask", "destructive_tool") and "Replace everything" in verdict.reason
+    assert "approv" in pc.refused(tool, path="a.txt", **more)
+    assert (pc.work / "a.txt").read_bytes() == TEN_LINES.encode()
+    pc(tool, path="a.txt", approved=["a.txt"], **more)
+    assert (pc.work / "a.txt").read_bytes() != TEN_LINES.encode()
+
+
+@pytest.mark.parametrize("text, more", [
+    (TEN_LINES, {"old_text": TEN_LINES, "new_text": TEN_LINES.replace("number 4", "number four")}),  # the whole file as context
+    (TEN_LINES, {"old_text": "number", "new_text": "no.", "replace_all": True}),
+    (TEN_LINES, {"old_text": TEN_LINES[:80], "new_text": ""}),
+    (TEN_LINES, {"old_text": TEN_LINES, "new_text": TEN_LINES.replace("number 0", "first").replace("number 9", "last")}),
+    ("1.2.3\n", {"old_text": "1.2.3", "new_text": "1.2.4"}),
+])
+def test_an_ordinary_edit_never_asks(pc, text, more):
+    pc.put("a.txt", text.encode())
+    assert judged(pc, "edit_file", path="a.txt", **more).level == "ok"
+    pc("edit_file", path="a.txt", **more)
 
 
 def test_overwriting_needs_the_version_and_the_users_ok(pc):

@@ -13,6 +13,7 @@ import secrets
 import stat
 import sys
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Sequence, Tuple
@@ -185,6 +186,28 @@ def _newline_at(text: str, start: int, end: int) -> str:
 def edit(file: TextFile, edits: Sequence[Tuple[Any, ...]]) -> bytes:
     """Apply `(old, new[, everywhere])` in order. All of them or none."""
     return edit_counted(file, edits)[0]
+
+
+def _weight(text: str) -> int:
+    return len(text) - sum(map(text.count, " \t\n"))
+
+
+def _kept(old: str, new: str) -> int:
+    """How much of the old text stands in the new one: whole lines, or a beginning and an end."""
+    lines = Counter(map(str.strip, old.split("\n"))) & Counter(map(str.strip, new.split("\n")))
+    start = len(os.path.commonprefix([old, new]))
+    end = len(os.path.commonprefix([old[start:][::-1], new[start:][::-1]]))
+    return max(sum(_weight(line) * times for line, times in lines.items()),
+               _weight(old[:start]) + _weight(old[len(old) - end:]))
+
+
+def leave_little(file: TextFile, edits: Sequence[Tuple[Any, ...]]) -> bool:
+    """Edits that keep less than a tenth of the text replace the file, whatever they are called."""
+    text, changed = file.shown, 0
+    for old, new, *rest in edits:
+        old, new = _lf(old), _lf(new)
+        changed += (text.count(old) if rest and rest[0] else 1) * (_weight(old) - _kept(old, new))
+    return changed > 0.9 * _weight(text)
 
 
 def edit_counted(file: TextFile, edits: Sequence[Tuple[Any, ...]]) -> Tuple[bytes, int]:

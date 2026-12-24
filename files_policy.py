@@ -56,6 +56,7 @@ def _inside(key: str, root: str) -> bool:
 @dataclass(frozen=True)
 class Places:
     home: str
+    homes: Tuple[str, ...]
     store: str
     state: Tuple[str, ...]
     connector: Tuple[str, ...]
@@ -75,9 +76,9 @@ class Places:
         state = os.path.join(home, STATE_FOLDER)
         app_data = list(app_data)
         return cls(
-            home=home, store=os.path.join(state, HISTORY_FOLDER), state=_roots([state]),
+            home=home, homes=_roots([home]), store=os.path.join(state, HISTORY_FOLDER), state=_roots([state]),
             connector=_roots([connector]), system=_roots(system),
-            app_data=_roots([*app_data, *_moved_away(app_data)]), protected=_roots(protected),
+            app_data=_roots([*app_data, *_moved_away(app_data, home)]), protected=_roots(protected),
             on_path=_roots(on_path), known=known,
             documents=_roots([known.get("Documents", os.path.join(home, "Documents")), os.path.join(home, "Documents")]),
         )
@@ -93,9 +94,10 @@ class Places:
         )
 
 
-def _moved_away(folders: Iterable[Any]) -> List[str]:
-    """Programs' folders that stand on another drive, with a junction in AppData that leads there."""
-    found = []
+def _moved_away(folders: Iterable[Any], home: str) -> List[str]:
+    """Programs' folders that stand on another drive, with a junction in AppData or in the home folder that leads there."""
+    found = [os.path.realpath(entry.path) for entry in Walk(home, limit=5000, enter=lambda _entry: False)
+             if entry.link and entry.name.startswith(".")]
     for folder in folders:
         for part in (str(folder), *(os.path.join(str(folder), name) for name in ("Local", "LocalLow", "Roaming"))):
             for entry in Walk(part, limit=5000, enter=lambda _entry: False):
@@ -237,19 +239,23 @@ class Verdict:
 OK = Verdict("ok")
 _ORDER = {"ok": 0, "ask": 1, "never": 2}
 
-_DATA_ENDINGS = r"(\.(txt|md|json|ya?ml|toml|ini|cfg|conf|config|dat|db|xml|csv|tsv|docx?|xlsx?|odt|ods|rtf|pdf|bak|old|log))*$"
+# "design-tokens.css" and "password-reset.tsx" are about secrets, they hold none.
+_NO_SECRET_ENDINGS = (r"\.(py[ic]?|[cm]?[jt]sx?|vue|svelte|astro|s?css|less|html?|rs|go|java|kts?|c|cc|cpp|hh?|hpp|cs|rb|php|swift|dart|lua[u]?"
+                      r"|sql|png|jpe?g|gif|webp|svg|ico|mp[34]|wav|ttf|woff2?|example|sample|template|dist)"
+                      r"|\.(example|sample|template)\.[^/.]*")
 SECRET_NAMES: Tuple[Tuple[re.Pattern, str], ...] = SENSITIVE_READ_PATTERNS + tuple(
     (re.compile(pattern, re.IGNORECASE), label) for pattern, label in (
         (r"(^|/)\.(aws|azure|gnupg|kube|docker|password-store)(/|$)", "credentials folder"),
         (r"(^|/)(\.git-credentials|\.pgpass|_netrc|rclone\.conf|\.htpasswd)$", "saved passwords"),
         (r"\.(kdbx?|ppk|keystore|gpg|asc|ovpn|rdp)$", "key or password store"),
         (r"(^|/)(wallet\.dat|keystore)(/|$)", "wallet"),
+        (r"(^|/)adbkey$", "key"),
         (r"(^|/)\.claude\.json$", "account of an AI agent"),
         (r"(^|/)(auth|oauth[^/]*|client_secret[^/]*|service[-_]account[^/]*)\.json$", "login file"),
         (r"(^|/)(user data|tdata)(/|$)", "browser or messenger profile"),
         (r"(^|/)(login data|cookies|web data|local state|key[34]\.db|logins\.json|cookies\.sqlite|cert9\.db)$", "browser logins"),
-        (r"(^|/)([^/]*[^a-z/])?(passwords?|passwd|secrets?|credentials?|tokens?|api[-_ ]?keys?|private[-_ ]?keys?|kata[-_ ]?sandi"
-         r"|recovery[-_ ]?(codes?|phrases?|keys?)|seed[-_ ]?phrases?)([^a-z/.][^/.]*)?" + _DATA_ENDINGS, "file named like a secret"),
+        (rf"(^|/)(?![^/]*({_NO_SECRET_ENDINGS})$)([^/]*[^a-z/])?(passwords?|passwd|secrets?|credentials?|tokens?|api[-_ ]?keys?|private[-_ ]?keys?|kata[-_ ]?sandi"
+         r"|recovery[-_ ]?(codes?|phrases?|keys?)|seed[-_ ]?phrases?)([^a-z/.][^/.]*)?(\.[^/]*)?$", "file named like a secret"),
     ))
 RUNS_BY_ITSELF: Tuple[Tuple[re.Pattern, str], ...] = SENSITIVE_WRITE_PATTERNS + tuple(
     (re.compile(pattern, re.IGNORECASE), label) for pattern, label in (
@@ -296,6 +302,18 @@ def _closed(act: str, path: str, places: Places) -> str:
     except OSError:
         pass
     return ""
+
+
+def _of_programs(path: str, places: Places) -> bool:
+    """AppData, and a folder in the home folder whose name starts with a dot: programs keep logins and settings there."""
+    key = _key(path)
+    if any(_inside(key, root) for root in places.app_data) or _APP_DATA.search(_below_home(path, places)):
+        return True
+    for home in places.homes:
+        if _inside(key, home):
+            first, _, rest = key[len(home):].lstrip(os.sep).partition(os.sep)
+            return first.startswith(".") and (bool(rest) or os.path.isdir(path))
+    return False
 
 
 def _below_home(path: str, places: Places) -> str:
@@ -359,8 +377,7 @@ def _check(act: str, target: Target, places: Places, content: Optional[str] = No
             return Verdict("never", "refused", f"{target.shown} holds {shown(held)}, so it cannot be "
                                                f"{ {'delete': 'deleted', 'take': 'moved', 'copy': 'copied'}[act]} as a whole.")
     name, ask = target.shown, lambda category, reason: Verdict("ask", category, reason, (target.real,))
-    app = any(_inside(_key(path), root) for path in target.spellings for root in places.app_data) \
-        or any(_APP_DATA.search(_below_home(path, places)) for path in target.spellings)
+    app = any(_of_programs(path, places) for path in target.spellings)
     secret = next(filter(None, (_match(SECRET_NAMES, path) for path in target.spellings)), "")
     if act == "delete":
         return ask("destructive_tool", f"Delete {name} ({_amount(target.real)}). It can be brought back for {KEPT_DAYS} days.")
@@ -386,9 +403,14 @@ def _check(act: str, target: Target, places: Places, content: Optional[str] = No
         if what:
             return ask("sensitive_write", f"Change {name} ({what}).")
         if act == "replace":
-            size = f", now {_amount(target.real)}, then {_size(len((content or '').encode('utf-8', 'replace')))}"
-            return ask("destructive_tool", f"Replace everything in {name}{size}. The old content can be brought back for {KEPT_DAYS} days.")
+            return replacing(target, len((content or "").encode("utf-8", "replace")))
     return OK
+
+
+def replacing(target: Target, size: int) -> Verdict:
+    return Verdict("ask", "destructive_tool",
+                   f"Replace everything in {target.shown}, now {_amount(target.real)}, then {_size(size)}. "
+                   f"The old content can be brought back for {KEPT_DAYS} days.", (target.real,))
 
 
 # Tool -> what it does with which argument.
