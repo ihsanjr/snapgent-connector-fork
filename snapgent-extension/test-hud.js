@@ -47,12 +47,12 @@ ok("collapsed trigger is a round floating button in the Sub-In mint",
   /#zs-dot \{[^}]*border-radius: 50%/.test(css) &&
   /#zs-dot \{[^}]*color: var\(--zs-accent\)/.test(css));
 ok("hide button collapses the card and reveals the dot",
-  /hideBtn\.addEventListener\("click"/.test(src) &&
-  /hudHidden = true;/.test(src) &&
+  /for \(const b of \[hideBtn, dotBtn\]\) \{\s*if \(b\) b\.addEventListener\("click"/.test(src) &&
+  /toggleBar = \(\) => \{\s*hudHidden = !hudHidden;\s*applyHud\(\);\s*persistHud\(\);/.test(src) &&
   /dotBtn\.hidden = !hudHidden/.test(src));
 ok("the dot restores the card",
-  /dotBtn\.addEventListener\("click"/.test(src) &&
-  /hudHidden = false;/.test(src));
+  /ev\.stopPropagation\(\);\s*toggleBar\(\);/.test(src) &&
+  /bar\.style\.display = hudHidden \? "none" : "flex"/.test(src));
 ok("the choice is persisted across reloads",
   /const HUD_HIDDEN_KEY = "zsHudHidden"/.test(src) &&
   /chrome\.storage\.local\.set\(\{ \[HUD_HIDDEN_KEY\]: hudHidden \}\)/.test(src) &&

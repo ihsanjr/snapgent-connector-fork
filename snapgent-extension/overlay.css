@@ -425,6 +425,11 @@ html.zs-site-aimode #zs-input-cover {
 .zs-steps-head .zs-btn[aria-pressed="true"] { background: var(--zs-fill-2); color: var(--zs-fg); }
 .zs-steps-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 8px; }
 .zs-steps-none { margin: 0; padding: 14px 8px; color: var(--zs-fg-2); }
+.zs-panel-body .zs-mcp-row + .zs-mcp-pop-note { padding-top: 10px; }
+.zs-mcp-pop-note kbd {
+  padding: 1px 6px; border: 1px solid var(--zs-line-2); border-radius: 5px;
+  background: var(--zs-fill); color: var(--zs-fg); font: inherit; white-space: nowrap;
+}
 .zs-step {
   -webkit-appearance: none; appearance: none; box-sizing: border-box;
   display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; align-items: center; column-gap: 9px;
@@ -1050,6 +1055,22 @@ html.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:has(.zs-c
 .zs-chip.zs-chip-whole.open { width: min(100%, 768px); }
 /* Claude keeps its own bubble around the turn: one box is enough. */
 html.zs-site-claude .zs-chip.zs-chip-whole { margin: -3px -6px; border-color: transparent; }
+
+/* "Hide results" in the settings: the card of the command holds the same text.
+   The mark is on plain results only, and :has() ends it by itself when the site
+   uses the row for another turn. */
+html.zs-hide-results .zs-chip.result[data-zquiet],
+html.zs-hide-results [data-zs-row]:has(.zs-chip.result[data-zquiet]) { display: none !important; }
+
+/* "Compact cards" in the settings. */
+html.zs-compact .zs-chip { margin-top: 2px; margin-bottom: 2px; font-size: 12.5px; }
+html.zs-compact .zs-chip .zs-chip-head { min-height: 28px; padding: 3px 10px; }
+html.zs-compact .zs-chip .zs-chip-tx { font-size: 12.5px; }
+html.zs-compact .zs-chip.open .zs-chip-body { max-height: 300px; }
+html.zs-compact .zs-step { min-height: 28px; padding-top: 3px; padding-bottom: 3px; }
+html.zs-compact .zs-saved-use { min-height: 28px; padding-top: 4px; padding-bottom: 4px; }
+html.zs-compact .zs-saved-row .zs-icon-btn { height: 28px; }
+html.zs-compact #zs-queue .zs-q-item { min-height: 28px; padding-top: 0; padding-bottom: 0; }
 
 /* Claude-style tool card (ChatGPT): a full-width row, not a small pill. The
    reference is Claude's `run_command   command: bash · 39.0s` card - ring

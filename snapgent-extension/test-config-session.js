@@ -882,6 +882,7 @@ function createMainSandbox(opts = {}) {
         },
         getClientRects: () => (visibleFlag ? [{ width: 20, height: 20 }] : []),
         getBoundingClientRect: () => ({ top: 100, left: 10, width: 200, height: 30, bottom: 130, right: 210 }),
+        contains: (o) => { for (let n = o; n; n = n.parentElement) if (n === node) return true; return false; },
         // Enough for a card: every class in the markup becomes a node below this one.
         insertAdjacentHTML: (_where, html) => {
           for (const m of String(html).matchAll(/<(\w+)[^>]*class="(zs-[^"]+)"/g)) node.appendChild(makeTreeNode(m[1], { class: m[2] }));

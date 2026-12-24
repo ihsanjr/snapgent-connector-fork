@@ -55,6 +55,8 @@ const NOTE = "\n\n[Message from the user, sent while you were working. Read it a
   ok("a later sendNow goes behind earlier urgent items", texts(q).join() === "c,b,a" && q.hasUrgent("k"));
   ok("sendNow of an unknown id is null", q.sendNow(9999) === null);
 }
+ok("a text that carries a message of the user is known", Q.hasNote("Output of 'x': ok" + Q.injectNote(["hi"])) && !Q.hasNote("Output of 'x': ok"));
+
 // Saved messages: a plain list of texts, newest first, no doubles.
 {
   const S = Q.saved;

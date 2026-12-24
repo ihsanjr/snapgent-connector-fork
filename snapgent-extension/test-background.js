@@ -28,7 +28,12 @@ const alarmsCleared = [];
 const sessionStorageData = {};
 const localStorageData = {};
 const noEvent = { addListener: () => { }, removeListener: () => { } };
+let commandHandler = null;
 global.chrome = {
+  commands: {
+    onCommand: { addListener: (fn) => { commandHandler = fn; } },
+    getAll: () => Promise.resolve([{ name: "_execute_action", shortcut: "" }, { name: "toggle-bar", shortcut: "Alt+Period" }]),
+  },
   runtime: {
     onMessage: { addListener: (fn) => listeners.push(fn) },
     onStartup: noEvent,
@@ -579,6 +584,27 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
       ok("when this extension may not approve, the panel stays shut and the page can say where to go",
         none.ok === false && none.kind === "not_approver" && opened.length === 1);
       delete global.chrome.sidePanel;
+    }
+    // The shortcut: it reaches the page the user looks at, and says nothing else.
+    {
+      const told = [];
+      const keep = global.chrome.tabs.sendMessage;
+      global.chrome.tabs.sendMessage = (id, m, o) => { told.push([id, m, o]); return Promise.reject(new Error("no receiver")); };
+      ok("the shortcut has a listener", typeof commandHandler === "function");
+      if (commandHandler) {
+        commandHandler("toggle-bar", { id: 41 });
+        commandHandler("something-else", { id: 41 });
+        commandHandler("toggle-bar", undefined);
+      }
+      ok("... that tells the tab in front, once, and lives with a page that has no bar",
+        JSON.stringify(told) === '[[41,{"type":"zs-toggle-bar"},{"frameId":0}]]');
+      global.chrome.tabs.sendMessage = keep;
+      const key = () => new Promise((resolve) => handler({ type: "zs-shortcut" }, { tab: { id: 41 } }, resolve));
+      ok("a page can ask which key is set", (await key()).key === "Alt+Period");
+      const all = global.chrome.commands.getAll;
+      global.chrome.commands.getAll = () => Promise.reject(new Error("x"));
+      ok("... and gets an answer when the browser gives none", (await key()).key === "");
+      global.chrome.commands.getAll = all;
     }
     for (const privType of ["restart_mcp", "update_ai_provider", "chat_completion", "add_server", "remove_server", "get_gateway_metrics", "get_gateway_api_key"]) {
       const blocked = await new Promise((resolve) => {

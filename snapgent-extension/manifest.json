@@ -61,6 +61,12 @@
   "side_panel": {
     "default_path": "popup.html"
   },
+  "commands": {
+    "toggle-bar": {
+      "suggested_key": { "default": "Alt+Period" },
+      "description": "Show or hide the Sub-In bar in the page"
+    }
+  },
   "sidebar_action": {
     "default_panel": "popup.html",
     "default_title": "Sub-In Connect",

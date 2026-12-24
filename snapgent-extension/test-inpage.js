@@ -167,6 +167,69 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
     rule("#zs-queue").background === "var(--zs-surface)" && rule("#zs-queue").color === "var(--zs-fg)");
 }
 
+// ── How the chat looks: the user's own settings ────────────────────────────
+{
+  const panel = main.slice(main.indexOf("function openMcpSettings("), main.indexOf("function openSkillsSettings("));
+  ok("the settings have a part for the look, with switches like the others", />Display</.test(panel) &&
+    /toggleRow\("Compact cards"/.test(panel) && /toggleRow\("Hide results"/.test(panel));
+  ok("... which are off until the user turns them on", /compact: \{ key: "zsCompact", cls: "zs-compact", on: false \}/.test(main) &&
+    /hideResults: \{ key: "zsHideResults", cls: "zs-hide-results", on: false \}/.test(main));
+  ok("... and stay when the site writes its own classes over ours", /function applyTheme\(\) \{\s*applyDisplay\(\);/.test(main));
+  const quiet = [...bare.matchAll(/([^{}]*zs-hide-results[^{}]*)\{([^{}]*)\}/g)];
+  ok("only a plain result can be hidden, with the row around it", quiet.length === 1 && /display: none !important/.test(quiet[0][2]) &&
+    quiet[0][1].split(",").every((s) => /\.zs-chip\.result\[data-zquiet\]/.test(s)));
+  const why = (main.match(/const quietResult = [^;]*;/) || [""])[0];
+  ok("... never a failure, a picture, or a result that carries a message of the user",
+    /!isErr/.test(why) && /!hasImg/.test(why) && /!ZSQueue\.hasNote\(txt\)/.test(why));
+  ok("compact cards are still big enough to hit", parseInt(rule("html.zs-compact .zs-chip .zs-chip-head")["min-height"], 10) >= 28 &&
+    parseInt(rule("html.zs-compact .zs-chip .zs-chip-head")["min-height"], 10) < 36);
+
+  // The row of a turn: as far out as it holds this turn alone.
+  const src = (main.match(/function turnRow\(item, items\) \{[\s\S]*?\n  \}/) || [])[0];
+  const body = { name: "body" };
+  const row = src ? new Function("document", src + "; return turnRow;")({ body }) : () => null;
+  const node = (name, kids = [], text = "", field = false) => {
+    const n = { name, kids, field, parentElement: null };
+    kids.forEach((k) => { k.parentElement = n; });
+    n.all = () => [n, ...kids.flatMap((k) => k.all())];
+    n.contains = (o) => n.all().includes(o);
+    n.querySelector = () => n.all().find((x) => x.field) || null;
+    Object.defineProperty(n, "textContent", { get: () => text + kids.map((k) => k.textContent).join("") });
+    return n;
+  };
+  {
+    const a = node("a", [], "Output of 'x'"), b = node("b", [], "reply");
+    const bubble = node("bubble", [a]), turn = node("turn", [bubble, node("buttons", [], "Edit")]);
+    const list = node("list", [turn, node("turn2", [b])]);
+    list.parentElement = body;
+    ok("a hidden result takes its bubble and buttons along, and stops before the next turn", row(a, new Set([a, b])) === turn);
+    ok("... is only itself when no other turn shows where it ends", row(a, new Set([a])) === a);
+  }
+  {
+    const a = node("a", [], "Output of 'x'"), b = node("b", [], "reply");
+    const list = node("list", [node("both", [a, node("other", [], "x".repeat(200))]), b]);
+    list.parentElement = body;
+    ok("... and never takes other text along", row(a, new Set([a, b])) === a);
+  }
+  {
+    const a = node("a", [], "Output of 'x'"), b = node("b", [], "reply");
+    const list = node("list", [node("all", [a, node("editor", [], "", true)]), b]);
+    list.parentElement = body;
+    ok("... or the field the user types in", row(a, new Set([a, b])) === a);
+  }
+}
+
+// ── The key that shows and hides the bar ───────────────────────────────────
+{
+  const manifest = JSON.parse(read("/manifest.json"));
+  const cmds = manifest.commands || {};
+  ok("one shortcut, for show and hide only: nothing that starts, stops or approves", Object.keys(cmds).join() === "toggle-bar" &&
+    !!cmds["toggle-bar"].description && !!cmds["toggle-bar"].suggested_key.default);
+  ok("... that does what the hide button does", /msg\.type === "zs-toggle-bar"/.test(main) && /ui\.toggleBar\(\)/.test(main));
+  ok("... and the page shows the key that is really set, or where to set one", /type: "zs-shortcut"/.test(main) &&
+    /chrome:\/\/extensions\/shortcuts/.test(main));
+}
+
 // ── Saved messages ─────────────────────────────────────────────────────────
 {
   const at = main.indexOf("function renderSaved(");

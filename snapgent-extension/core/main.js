@@ -236,6 +236,27 @@
     } catch { /* no sound is no reason to stop */ }
   }
 
+  // How an agent's chat looks. Each is a class on <html>, off until the user
+  // turns it on; overlay.css does the rest.
+  const DISPLAY = {
+    compact: { key: "zsCompact", cls: "zs-compact", on: false },
+    hideResults: { key: "zsHideResults", cls: "zs-hide-results", on: false },
+  };
+  function applyDisplay() {
+    for (const d of Object.values(DISPLAY)) document.documentElement.classList.toggle(d.cls, d.on);
+  }
+  function setDisplay(name, on) {
+    DISPLAY[name].on = on === true;
+    applyDisplay();
+    try { chrome.storage.local.set({ [DISPLAY[name].key]: DISPLAY[name].on }); } catch { }
+  }
+  try {
+    chrome.storage.local.get(Object.values(DISPLAY).map((d) => d.key), (r) => {
+      for (const d of Object.values(DISPLAY)) d.on = !!(r && r[d.key] === true);
+      applyDisplay();
+    });
+  } catch { }
+
   // Opt-in: execute a command block that turns up in an assistant reply while the
   // loop is idle. Replies written from the ChatGPT mobile app arrive through the
   // server-side conversation sync, so they never pass through the loop's "wait
@@ -3339,6 +3360,35 @@
     return !!item.querySelector(".zs-hidden-part");
   }
 
+  // The outermost element that holds this turn and nothing else of the chat, so
+  // that a hidden result leaves no empty bubble or buttons behind.
+  function turnRow(item, items) {
+    let row = item;
+    for (let up = item.parentElement, n = 0; up && up !== document.body && n < 8; up = up.parentElement, n++) {
+      for (const other of items || []) if (other !== item && up.contains(other)) return row;
+      if (up.querySelector("textarea, input, [contenteditable='true']")) return item;
+      if (up.textContent.length - item.textContent.length > 120) return row; // somebody else's words
+      row = up;
+    }
+    return item; // no other turn shows where this one ends
+  }
+  // Marks a result that the user may hide (DISPLAY.hideResults): the card of the
+  // command holds the same text. A turn that also carries the model's next answer
+  // hides its card only.
+  const quietRows = new WeakMap();
+  function markQuiet(item, items, quiet) {
+    const chip = ownChip(item, items);
+    if (!chip) return;
+    if (!quiet) { delete chip.dataset.zquiet; return; }
+    chip.dataset.zquiet = "1";
+    if (!item.classList.contains("zs-hidden")) return;
+    const had = quietRows.get(item);
+    if (had && had !== item && had.isConnected && had.contains(item)) return;
+    const row = turnRow(item, items);
+    row.dataset.zsRow = "1";
+    quietRows.set(item, row);
+  }
+
   // ── The inside of a card ─────────────────────────────────────────────────
   const put = (into, tag, cls, text) => {
     const e = document.createElement(tag);
@@ -3776,6 +3826,8 @@
           });
           item.dataset.zsig = sig;
         }
+        const quietResult = !!m && !isErr && !hasImg && !ZSQueue.hasNote(txt);
+        markQuiet(item, items, quietResult);
         return;
       }
 
@@ -4165,6 +4217,7 @@
     const CLOSE_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>`;
     let root, bar, stateEl, actionBtn, stopBtn, targetSelect, switchBtn, menuEl, unstableEl, hideBtn, dotBtn;
     let hudHidden = false; // collapsed status card → round button (persisted)
+    let toggleBar = () => { }, toggleKey = "";
     let queuePanel = null; // #zs-queue, built by queueApi, placed by placeQueue()
     let targetBtn, targetMenuEl, stepsBtn, stepsMenuEl;
     let cover, coverRaf, barRaf;
@@ -4348,24 +4401,25 @@
       const persistHud = () => {
         try { chrome.storage.local.set({ [HUD_HIDDEN_KEY]: hudHidden }); } catch {}
       };
-      if (hideBtn) {
-        hideBtn.addEventListener("click", (ev) => {
+      toggleBar = () => {
+        hudHidden = !hudHidden;
+        applyHud();
+        persistHud();
+      };
+      for (const b of [hideBtn, dotBtn]) {
+        if (b) b.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          hudHidden = true;
-          applyHud();
-          persistHud();
+          toggleBar();
         });
       }
-      if (dotBtn) {
-        dotBtn.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          hudHidden = false;
-          applyHud();
-          persistHud();
-        });
-      }
+      // The shortcut does the same. Its key is the user's to change, so the tips
+      // show the one that is set.
+      bg({ type: "zs-shortcut" }).then((r) => {
+        toggleKey = String((r && r.key) || "").replace("Period", ".").replace("Comma", ",");
+        if (!toggleKey) return;
+        for (const b of [hideBtn, dotBtn]) if (b) b.title += ` (${toggleKey})`;
+      });
       try {
         chrome.storage.local.get(HUD_HIDDEN_KEY, (r) => {
           hudHidden = !!(r && r[HUD_HIDDEN_KEY]);
@@ -4866,6 +4920,10 @@
         `<div class="zs-sec-label">MCP servers</div>` +
         `<div class="zs-mcp-pop-note">Only the servers you turn on show in the target menu and reach the AI. The others cost no tokens.</div>` +
         rows +
+        `<div class="zs-sec-label">Display</div>` +
+        toggleRow("Compact cards", "Smaller cards and lists, so more steps fit on the screen", 'id="zs-compact"', DISPLAY.compact.on) +
+        toggleRow("Hide results", "The card of a command already holds what came back. Failures, pictures and your own messages stay", 'id="zs-hide-results"', DISPLAY.hideResults.on) +
+        `<div class="zs-mcp-pop-note">${toggleKey ? `Press <kbd>${esc(toggleKey)}</kbd> to show or hide the bar. You can change the key` : "You can set a key that shows and hides the bar"} at chrome://extensions/shortcuts.</div>` +
         `<div class="zs-sec-label">Sessions</div>` +
         toggleRow("Background sessions", "Keep working while this tab is in the background", 'id="zs-bg-sessions"', backgroundSessions) +
         toggleRow("Sound when done", "Two soft notes when the agent finishes or needs you", 'id="zs-done-sound"', doneSound) +
@@ -4873,6 +4931,10 @@
         `</div>`);
       const bgBox = pop.querySelector("#zs-bg-sessions");
       if (bgBox) bgBox.addEventListener("change", () => setBackgroundSessions(bgBox.checked));
+      for (const [id, name] of [["#zs-compact", "compact"], ["#zs-hide-results", "hideResults"]]) {
+        const box = pop.querySelector(id);
+        if (box) box.addEventListener("change", () => setDisplay(name, box.checked));
+      }
       const soundBox = pop.querySelector("#zs-done-sound");
       if (soundBox) soundBox.addEventListener("change", () => setDoneSound(soundBox.checked));
       const remoteBox = pop.querySelector("#zs-remote-commands");
@@ -5702,6 +5764,7 @@
       return getComputedStyle(document.documentElement).backgroundColor || "rgb(255,255,255)";
     }
     function applyTheme() {
+      applyDisplay();
       let light;
       const hint = pageThemeHint();
       if (hint) {
@@ -6854,7 +6917,7 @@
       };
     })();
 
-    return { queue: queueApi, actionBanner, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    return { queue: queueApi, toggleBar: () => toggleBar(), actionBanner, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The
@@ -7307,6 +7370,7 @@
       sendResponse({ ok: true, provider: P.id });
       return true;
     }
+    if (msg && msg.type === "zs-toggle-bar") { ui.toggleBar(); return; }
     if (msg && msg.type === "zs-worker-reset") {
       (async () => {
         try {

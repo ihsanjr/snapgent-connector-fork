@@ -12,6 +12,7 @@ const ZSQueue = (() => {
   "use strict";
 
   const NOTE = "\n\n[Message from the user, sent while you were working. Read it and adjust your plan:]\n";
+  const hasNote = (text) => String(text || "").includes(NOTE.trim());
   let nextId = 1;
 
   // The block appended to an outgoing message for each injected text.
@@ -151,7 +152,7 @@ const ZSQueue = (() => {
     },
   };
 
-  return { create, injectNote, saved };
+  return { create, injectNote, hasNote, saved };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = ZSQueue;

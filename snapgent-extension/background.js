@@ -1065,6 +1065,25 @@ function openApprovals(sender) {
   }
 }
 
+// The keyboard shortcut shows and hides the bar of the page in front. It can do
+// nothing else: no key starts, stops or approves anything.
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener((command, tab) => {
+    if (command !== "toggle-bar" || !tab || typeof tab.id !== "number") return;
+    chrome.tabs.sendMessage(tab.id, { type: "zs-toggle-bar" }, { frameId: 0 }).catch(() => { });
+  });
+}
+// The key as it is set now: the user can change it, and Chrome leaves it empty
+// when another extension already has it.
+async function toggleKey() {
+  try {
+    const all = await chrome.commands.getAll();
+    return (all.find((c) => c.name === "toggle-bar") || {}).shortcut || "";
+  } catch (_) {
+    return "";
+  }
+}
+
 // ── fire-and-forget progress frames ─────────────────────────────────────
 // A progress frame is advisory: it carries no result and the bridge answers it with
 // silence (no id, no reply). It must therefore NEVER register a pending request -
@@ -3085,6 +3104,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(r);
         break;
       }
+      case "zs-shortcut":
+        sendResponse({ ok: true, key: await toggleKey() });
+        break;
       case "zs-open-approvals":
         sendResponse(await openApprovals(sender));
         break;
