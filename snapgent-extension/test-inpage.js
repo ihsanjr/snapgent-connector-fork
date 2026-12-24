@@ -170,9 +170,13 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
 // ── How the chat looks: the user's own settings ────────────────────────────
 {
   const panel = main.slice(main.indexOf("function openMcpSettings("), main.indexOf("function openSkillsSettings("));
-  ok("the settings have a part for the look, with switches like the others", />Display</.test(panel) &&
-    /toggleRow\("Compact cards"/.test(panel) && /toggleRow\("Hide results"/.test(panel));
-  ok("... which are off until the user turns them on", /compact: \{ key: "zsCompact", cls: "zs-compact", on: false \}/.test(main) &&
+  ok("the settings open with what is shown in the page, one switch for each part", (panel.match(/zs-sec-label">([^<]+)</) || [])[1] === "In the page" &&
+    ["zs-show-bar", "zs-show-queue", "zs-show-results", "zs-compact"].every((id) => panel.includes(`'id="${id}"'`)));
+  ok("... on means shown for all of them", /'id="zs-show-bar"', !hudHidden\)/.test(panel) && /'id="zs-show-queue"', !queueApi\.isCollapsed\(\)\)/.test(panel) &&
+    /'id="zs-show-results"', !DISPLAY\.hideResults\.on\)/.test(panel));
+  ok("... and every switch does something", /"#zs-show-bar", \(on\) => showBar\(on\)/.test(panel) && /"#zs-show-queue", \(on\) => queueApi\.setCollapsed\(!on, true\)/.test(panel) &&
+    /"#zs-show-results", \(on\) => setDisplay\("hideResults", !on\)/.test(panel) && /"#zs-compact", \(on\) => setDisplay\("compact", on\)/.test(panel));
+  ok("the look of the cards is as it was until the user changes it", /compact: \{ key: "zsCompact", cls: "zs-compact", on: false \}/.test(main) &&
     /hideResults: \{ key: "zsHideResults", cls: "zs-hide-results", on: false \}/.test(main));
   ok("... and stay when the site writes its own classes over ours", /function applyTheme\(\) \{\s*applyDisplay\(\);/.test(main));
   const quiet = [...bare.matchAll(/([^{}]*zs-hide-results[^{}]*)\{([^{}]*)\}/g)];
@@ -249,12 +253,38 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
   }
 }
 
+// ── The same choice in every tab ───────────────────────────────────────────
+{
+  const at = main.indexOf("    function followShown("), end = main.indexOf("\n    }\n", at) + 7;
+  ok("what is hidden in one tab is hidden in the others", at > 0 && /ui\.followShown\(changes\)/.test(main));
+  if (at > 0) {
+    const run = (changes, { hidden = false, folded = false, ago = 1000 } = {}) => {
+      const log = [], s = { hidden };
+      new Function("changes", "s", "log", "folded", "ago", `let hudHidden = s.hidden, shownAt = Date.now() - ago;
+        const HUD_HIDDEN_KEY = "zsHudHidden", QUEUE_COLLAPSED_KEY = "zsQueueCollapsed";
+        const DISPLAY = { compact: { key: "zsCompact", on: false }, hideResults: { key: "zsHideResults", on: false } };
+        const applyHud = () => log.push("bar " + (hudHidden ? "hidden" : "shown")), applyDisplay = () => log.push("look " + DISPLAY.compact.on + DISPLAY.hideResults.on), markSwitch = () => {};
+        const queueApi = { isCollapsed: () => folded, setCollapsed: (on, keep) => log.push("queue " + on + " " + keep) };
+        ${main.slice(at, end)}; followShown(changes);`)(changes, s, log, folded, ago);
+      return log.join("; ");
+    };
+    ok("... the bar, the queue and the look of the cards", run({ zsHudHidden: { newValue: true } }) === "bar hidden" &&
+      run({ zsQueueCollapsed: { newValue: true } }) === "queue true false" && run({ zsCompact: { newValue: true } }) === "look truefalse");
+    ok("... nothing is done twice, and other settings are not ours", run({ zsHudHidden: { newValue: true } }, { hidden: true }) === "" &&
+      run({ zsQueueCollapsed: { newValue: true } }, { folded: true }) === "" && run({ zsSelectedMcpTarget: { newValue: "x" } }) === "");
+    ok("... and the echo of a change made here does not undo the next one", run({ zsHudHidden: { newValue: true } }, { ago: 50 }) === "");
+  }
+  ok("the popup's chat menu opens although the bar is hidden", /openMenuFn = \(support\) => \{ showBar\(true\);/.test(main));
+}
+
 // ── The key that shows and hides the bar ───────────────────────────────────
 {
   const manifest = JSON.parse(read("/manifest.json"));
   const cmds = manifest.commands || {};
-  ok("one shortcut, for show and hide only: nothing that starts, stops or approves", Object.keys(cmds).join() === "toggle-bar" &&
-    !!cmds["toggle-bar"].description && !!cmds["toggle-bar"].suggested_key.default);
+  ok("two shortcuts, for show and hide only: nothing that starts, stops or approves", Object.keys(cmds).join() === "toggle-bar,toggle-queue" &&
+    Object.values(cmds).every((c) => /^Show or hide /.test(c.description) && !!c.suggested_key.default));
+  ok("... the queue's key opens it with the cursor in its field, with the bar when that is hidden", /msg\.type === "zs-toggle-queue"/.test(main) &&
+    /ui\.queue\.toggle\(\)/.test(main) && /function toggleQueue\(\) \{\s*const open = hudHidden \|\| collapsed;\s*showBar\(true\);/.test(main));
   ok("... that does what the hide button does", /msg\.type === "zs-toggle-bar"/.test(main) && /ui\.toggleBar\(\)/.test(main));
   ok("... and the page shows the key that is really set, or where to set one", /type: "zs-shortcut"/.test(main) &&
     /chrome:\/\/extensions\/shortcuts/.test(main));

@@ -205,7 +205,7 @@ const css = fs.readFileSync(path.join(__dirname, "overlay.css"), "utf8");
   ok("Clear and Resume live in the header", /zs-q-clear"/.test(api) && /q\.clear\(\)/.test(api) && /zs-q-resume"/.test(api));
   ok("panel shows before Start", !/A\.running \|\| A\.starting \|\| q\.size\(\)/.test(api));
   ok("panel can be hidden and shown, and remembers it",
-    /const QUEUE_COLLAPSED_KEY = "zsQueueCollapsed";/.test(api) &&
+    /const QUEUE_COLLAPSED_KEY = "zsQueueCollapsed";/.test(src) &&
     /"zs-q-toggle"/.test(api) &&
     /classList\.toggle\("zs-q-collapsed", collapsed\)/.test(api) &&
     /chrome\.storage\.local\.set\(\{ \[QUEUE_COLLAPSED_KEY\]: collapsed \}\)/.test(api) &&

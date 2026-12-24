@@ -1065,23 +1065,24 @@ function openApprovals(sender) {
   }
 }
 
-// The keyboard shortcut shows and hides the bar of the page in front. It can do
-// nothing else: no key starts, stops or approves anything.
+// The keyboard shortcut shows and hides the bar of the page in front, a second one
+// its message queue. They can do nothing else: no key starts, stops or approves
+// anything.
+const SHOW_HIDE = new Map([["toggle-bar", "zs-toggle-bar"], ["toggle-queue", "zs-toggle-queue"]]);
 if (chrome.commands && chrome.commands.onCommand) {
   chrome.commands.onCommand.addListener((command, tab) => {
-    if (command !== "toggle-bar" || !tab || typeof tab.id !== "number") return;
-    chrome.tabs.sendMessage(tab.id, { type: "zs-toggle-bar" }, { frameId: 0 }).catch(() => { });
+    const type = SHOW_HIDE.get(command);
+    if (!type || !tab || typeof tab.id !== "number") return;
+    chrome.tabs.sendMessage(tab.id, { type }, { frameId: 0 }).catch(() => { });
   });
 }
-// The key as it is set now: the user can change it, and Chrome leaves it empty
-// when another extension already has it.
-async function toggleKey() {
-  try {
-    const all = await chrome.commands.getAll();
-    return (all.find((c) => c.name === "toggle-bar") || {}).shortcut || "";
-  } catch (_) {
-    return "";
-  }
+// The keys as they are set now: the user can change them, and Chrome leaves one
+// empty when another extension already has it.
+async function showHideKeys() {
+  let all = [];
+  try { all = await chrome.commands.getAll(); } catch (_) { }
+  const key = (name) => (all.find((c) => c.name === name) || {}).shortcut || "";
+  return { key: key("toggle-bar"), queueKey: key("toggle-queue") };
 }
 
 // ── fire-and-forget progress frames ─────────────────────────────────────
@@ -3105,7 +3106,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "zs-shortcut":
-        sendResponse({ ok: true, key: await toggleKey() });
+        sendResponse({ ok: true, ...(await showHideKeys()) });
         break;
       case "zs-open-approvals":
         sendResponse(await openApprovals(sender));

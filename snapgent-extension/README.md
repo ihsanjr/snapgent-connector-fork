@@ -19,8 +19,8 @@ The core never touches a site's DOM directly; each AI site has one provider file
 manifest.json          content scripts per site, host permissions, pinned key
 background.js          service worker: bridge WebSocket (tokens over Sec-WebSocket-Protocol),
                        subagent tabs, Context Relay orchestration, Native Messaging pairing
-popup.html / popup.js  three tabs: Home (approvals, approval mode, chat actions, subagents,
-                       bridge controls), Workers (worker preset, Context Relay order),
+popup.html / popup.js  three tabs: Home (approvals, approval mode, chat actions, what shows in
+                       the page, subagents, bridge controls), Workers (worker preset, Context Relay order),
                        Bridge (servers, AI gateway, traffic, status report); light and dark;
                        the same page docks as Chrome's side panel or Firefox's sidebar
 overlay.css            the bar, queue, tool cards, menus and messages (one set of tokens that takes the site's colours)
@@ -63,7 +63,7 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-queue.js` | message queue state (`core/queue.js`), its loop wiring and panel |
 | `test-steps.js` | step list, summaries, card contents and file diff (`core/steps.js`) |
 | `test-look.js` | a long chat: one search of the page per pass, nothing old used after a change (`core/look.js`) |
-| `test-inpage.js` | in-page UI: site colours and contrast, bar states, menus, queue panel, saved messages, display settings |
+| `test-inpage.js` | in-page UI: site colours and contrast, bar states, menus, queue panel, saved messages, show and hide |
 | `test-ownchip.js` | our own card is never read back as the model's reply |
 | `test-cardspot.js` | the card stands below its sentence, above the site's buttons, and stays there |
 | `test-config-session.js` | system prompt and session detection |

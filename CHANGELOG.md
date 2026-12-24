@@ -6,7 +6,8 @@ All notable changes to snapgentV3 Free are documented here.
 
 ### Changed
 - **Popup redesign.** The popup is split into three tabs. **Home** holds pending approvals, the
-  approval mode, chat actions, subagents, browser cooldowns and bridge controls. **Workers** holds
+  approval mode, chat actions, what shows in the page, subagents, browser cooldowns and bridge
+  controls. **Workers** holds
   the worker model preset and Auto-handoff, whose Handoff order is now a list with up, down,
   remove and add controls instead of a comma-separated text field; the add list offers every AI
   the extension can hand off to, Ptero included. **Bridge** holds the MCP servers, the AI gateway
@@ -58,11 +59,14 @@ All notable changes to snapgentV3 Free are documented here.
   The list is kept in memory only.
 - **Saved messages.** The bookmark button in the message queue keeps up to 30 messages you send
   often. Choosing one puts it in the field and never sends it. Stored in this browser.
-- **Display settings** in the Settings panel, both off at first. "Compact cards" makes cards and
-  lists smaller. "Hide results" removes the row with the result of a command, since its card holds
-  the same text; failures, pictures and results that carry a message of yours stay.
+- **Show and hide in one place.** "In the page" stands at the top of the Settings panel and on the
+  popup's Home tab, with a switch for the bar, the message queue, the results of commands and
+  compact cards. A change holds for every open AI tab at once. Without the results the card of a
+  command still holds what came back; failures, pictures and results that carry a message of yours
+  always show. "Open chat menu" in the popup brings a hidden bar back first.
 - **Sound when done** (Settings, off at first): two soft notes when the agent finishes or needs you.
-- **Alt+.** shows or hides the bar. Change the key at `chrome://extensions/shortcuts`.
+- **Alt+.** shows or hides the bar. **Alt+,** opens the message queue with the cursor in its field,
+  and closes it again. Change the keys at `chrome://extensions/shortcuts`.
 - **Copy status report** (Bridge tab) copies versions, connection state, servers, providers and
   counts as plain text for a bug report. It holds no tokens and no tool arguments.
 - **Copy button for the gateway URL** (Bridge tab), next to the endpoint it copies.

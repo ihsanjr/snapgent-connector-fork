@@ -254,6 +254,10 @@
     .row-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
     .row-title { font-weight: 600; }
     .row-sub { font-size: 12px; color: var(--text-2); }
+    .row-title kbd {
+      margin-left: 4px; padding: 0 5px; border: 1px solid var(--control); border-radius: 5px;
+      font: inherit; font-size: 11px; font-weight: 500; color: var(--text-2); white-space: nowrap;
+    }
     input.switch {
       appearance: none; -webkit-appearance: none; flex: none; position: relative;
       width: 36px; height: 22px; margin: 0; border-radius: 11px;
@@ -478,6 +482,28 @@
             <span class="ic-box"><svg class="ic" aria-hidden="true"><use href="#i-window"/></svg></span>
             <span class="action-text"><span class="label">Open chat menu</span><span class="action-sub">Opens the AI tab's panel, or a new chat.</span></span>
           </button>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="inPageTitle">
+        <div class="card-head"><h2 class="card-title" id="inPageTitle">In the page</h2></div>
+        <div class="stack">
+          <label class="switch-row" for="showBar">
+            <span class="row-text"><span class="row-title">Bar <kbd id="barKey" hidden></kbd></span><span class="row-sub">Hidden, a round button in the corner brings it back.</span></span>
+            <input class="switch" type="checkbox" role="switch" id="showBar" checked />
+          </label>
+          <label class="switch-row" for="showQueue">
+            <span class="row-text"><span class="row-title">Message queue <kbd id="queueKey" hidden></kbd></span><span class="row-sub">Hidden, only its small tab stays.</span></span>
+            <input class="switch" type="checkbox" role="switch" id="showQueue" checked />
+          </label>
+          <label class="switch-row" for="showResults">
+            <span class="row-text"><span class="row-title">Results of commands</span><span class="row-sub">The card of a command holds them too.</span></span>
+            <input class="switch" type="checkbox" role="switch" id="showResults" checked />
+          </label>
+          <label class="switch-row" for="compactCards">
+            <span class="row-text"><span class="row-title">Compact cards</span><span class="row-sub">More steps fit on the screen.</span></span>
+            <input class="switch" type="checkbox" role="switch" id="compactCards" />
+          </label>
         </div>
       </section>
 

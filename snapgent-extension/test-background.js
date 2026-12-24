@@ -32,7 +32,7 @@ let commandHandler = null;
 global.chrome = {
   commands: {
     onCommand: { addListener: (fn) => { commandHandler = fn; } },
-    getAll: () => Promise.resolve([{ name: "_execute_action", shortcut: "" }, { name: "toggle-bar", shortcut: "Alt+Period" }]),
+    getAll: () => Promise.resolve([{ name: "_execute_action", shortcut: "" }, { name: "toggle-bar", shortcut: "Alt+Period" }, { name: "toggle-queue", shortcut: "Alt+Comma" }]),
   },
   runtime: {
     onMessage: { addListener: (fn) => listeners.push(fn) },
@@ -593,17 +593,19 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
       ok("the shortcut has a listener", typeof commandHandler === "function");
       if (commandHandler) {
         commandHandler("toggle-bar", { id: 41 });
+        commandHandler("toggle-queue", { id: 41 });
         commandHandler("something-else", { id: 41 });
+        commandHandler("constructor", { id: 41 });
         commandHandler("toggle-bar", undefined);
       }
-      ok("... that tells the tab in front, once, and lives with a page that has no bar",
-        JSON.stringify(told) === '[[41,{"type":"zs-toggle-bar"},{"frameId":0}]]');
+      ok("... that tells the tab in front, once for each key, and lives with a page that has no bar",
+        JSON.stringify(told) === '[[41,{"type":"zs-toggle-bar"},{"frameId":0}],[41,{"type":"zs-toggle-queue"},{"frameId":0}]]');
       global.chrome.tabs.sendMessage = keep;
       const key = () => new Promise((resolve) => handler({ type: "zs-shortcut" }, { tab: { id: 41 } }, resolve));
-      ok("a page can ask which key is set", (await key()).key === "Alt+Period");
+      ok("a page can ask which keys are set", (await key()).key === "Alt+Period" && (await key()).queueKey === "Alt+Comma");
       const all = global.chrome.commands.getAll;
       global.chrome.commands.getAll = () => Promise.reject(new Error("x"));
-      ok("... and gets an answer when the browser gives none", (await key()).key === "");
+      ok("... and gets an answer when the browser gives none", (await key()).key === "" && (await key()).queueKey === "");
       global.chrome.commands.getAll = all;
     }
     for (const privType of ["restart_mcp", "update_ai_provider", "chat_completion", "add_server", "remove_server", "get_gateway_metrics", "get_gateway_api_key"]) {

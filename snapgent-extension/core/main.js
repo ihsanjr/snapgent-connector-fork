@@ -167,6 +167,7 @@
   // a small round button that brings it back. Persisted so a reload keeps
   // the user's choice instead of forcing the card back.
   const HUD_HIDDEN_KEY = "zsHudHidden";
+  const QUEUE_COLLAPSED_KEY = "zsQueueCollapsed";
 
   // ── Background (multi-tab) sessions ─────────────────────────────────────
   // By default a session PARKS while its tab is hidden (see waitVisible): a
@@ -249,8 +250,10 @@
   function applyDisplay() {
     for (const d of Object.values(DISPLAY)) document.documentElement.classList.toggle(d.cls, d.on);
   }
+  let shownAt = 0; // when something was last shown or hidden from this page
   function setDisplay(name, on) {
     DISPLAY[name].on = on === true;
+    shownAt = Date.now();
     applyDisplay();
     try { chrome.storage.local.set({ [DISPLAY[name].key]: DISPLAY[name].on }); } catch { }
   }
@@ -4280,7 +4283,11 @@
     const CLOSE_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>`;
     let root, bar, stateEl, actionBtn, stopBtn, targetSelect, switchBtn, menuEl, unstableEl, hideBtn, dotBtn;
     let hudHidden = false; // collapsed status card → round button (persisted)
-    let toggleBar = () => { }, toggleKey = "";
+    let applyHud = () => { };
+    let toggleBar = () => { }, toggleKey = "", queueKey = "";
+    const showBar = (on) => { if (on === hudHidden) toggleBar(); };
+    // The switches of an open Settings panel follow a key, another tab or the popup.
+    const markSwitch = (id, on) => { const box = document.getElementById(id); if (box) box.checked = on; };
     let queuePanel = null; // #zs-queue, built by queueApi, placed by placeQueue()
     let targetBtn, targetMenuEl, stepsBtn, stepsMenuEl;
     let cover, coverRaf, barRaf;
@@ -4453,13 +4460,14 @@
       switchBtn = root.querySelector("#zs-switch");
       hideBtn = root.querySelector("#zs-bar-hide");
       dotBtn = root.querySelector("#zs-dot");
-      const applyHud = () => {
+      applyHud = () => {
         if (bar) {
           bar.hidden = hudHidden;
           bar.style.display = hudHidden ? "none" : "flex";
         }
         if (dotBtn) dotBtn.hidden = !hudHidden;
         if (hudHidden) closeMenus();
+        markSwitch("zs-show-bar", !hudHidden);
       };
       const persistHud = () => {
         try { chrome.storage.local.set({ [HUD_HIDDEN_KEY]: hudHidden }); } catch {}
@@ -4468,6 +4476,7 @@
         hudHidden = !hudHidden;
         applyHud();
         persistHud();
+        shownAt = Date.now();
       };
       for (const b of [hideBtn, dotBtn]) {
         if (b) b.addEventListener("click", (ev) => {
@@ -4476,13 +4485,15 @@
           toggleBar();
         });
       }
-      // The shortcut does the same. Its key is the user's to change, so the tips
-      // show the one that is set.
+      // A shortcut does the same. The keys are the user's to change, so the tips
+      // show the ones that are set.
       bg({ type: "zs-shortcut" }).then((r) => {
-        toggleKey = String((r && r.key) || "").replace("Period", ".").replace("Comma", ",");
-        if (!toggleKey) return;
-        hideBtn.title += ` (${toggleKey})`;
+        const name = (key) => String(key || "").replace("Period", ".").replace("Comma", ",");
+        toggleKey = name(r && r.key);
+        queueKey = name(r && r.queueKey);
+        if (toggleKey) hideBtn.title += ` (${toggleKey})`;
         tipDot();
+        queueApi.retitle();
       });
       try {
         chrome.storage.local.get(HUD_HIDDEN_KEY, (r) => {
@@ -4566,7 +4577,7 @@
             toSupport = false;
           });
       } });
-      openMenuFn = (support) => { if (menuEl.hidden) { toSupport = !!support; toggleMenu(); } };
+      openMenuFn = (support) => { showBar(true); if (menuEl.hidden) { toSupport = !!support; toggleMenu(); } };
 
       applyTheme();
       setInterval(applyTheme, 2000); // follow the host page toggling its theme
@@ -4914,6 +4925,8 @@
         `<input type="checkbox" role="switch" class="zs-mcp-check" ${attrs} ${on ? "checked" : ""} ${off ? "disabled" : ""}><span class="zs-mcp-toggle" aria-hidden="true"></span></label>`;
     }
 
+    const keyCap = (key) => (key ? ` <kbd>${esc(key)}</kbd>` : "");
+
     // The shell of the panels over the page (settings, skills): a dialog that
     // keeps the focus and the keys to itself, so the site's shortcuts stay quiet
     // while the user types in it. Returns { pop, show(title, body, focus), close }.
@@ -4981,13 +4994,15 @@
       });
       show("Settings",
         `<div class="zs-panel-body">` +
+        `<div class="zs-sec-label">In the page</div>` +
+        toggleRow(`Bar${keyCap(toggleKey)}`, "Hidden, a round button in the corner of the page brings it back", 'id="zs-show-bar"', !hudHidden) +
+        toggleRow(`Message queue${keyCap(queueKey)}`, "The field above the bar. Hidden, only its small tab stays", 'id="zs-show-queue"', !queueApi.isCollapsed()) +
+        toggleRow("Results of commands", "Hidden, the card of a command still holds what came back. Failures, pictures and your own messages always show", 'id="zs-show-results"', !DISPLAY.hideResults.on) +
+        toggleRow("Compact cards", "Smaller cards and lists, so more steps fit on the screen", 'id="zs-compact"', DISPLAY.compact.on) +
+        `<div class="zs-mcp-pop-note">Holds for every AI tab. ${toggleKey || queueKey ? "Change the keys" : "You can set keys for the bar and the queue"} at chrome://extensions/shortcuts.</div>` +
         `<div class="zs-sec-label">MCP servers</div>` +
         `<div class="zs-mcp-pop-note">Only the servers you turn on show in the target menu and reach the AI. The others cost no tokens.</div>` +
         rows +
-        `<div class="zs-sec-label">Display</div>` +
-        toggleRow("Compact cards", "Smaller cards and lists, so more steps fit on the screen", 'id="zs-compact"', DISPLAY.compact.on) +
-        toggleRow("Hide results", "The card of a command already holds what came back. Failures, pictures and your own messages stay", 'id="zs-hide-results"', DISPLAY.hideResults.on) +
-        `<div class="zs-mcp-pop-note">${toggleKey ? `Press <kbd>${esc(toggleKey)}</kbd> to show or hide the bar. You can change the key` : "You can set a key that shows and hides the bar"} at chrome://extensions/shortcuts.</div>` +
         `<div class="zs-sec-label">Sessions</div>` +
         toggleRow("Background sessions", "Keep working while this tab is in the background", 'id="zs-bg-sessions"', backgroundSessions) +
         toggleRow("Sound when done", "Two soft notes when the agent finishes or needs you", 'id="zs-done-sound"', doneSound) +
@@ -4995,9 +5010,14 @@
         `</div>`);
       const bgBox = pop.querySelector("#zs-bg-sessions");
       if (bgBox) bgBox.addEventListener("change", () => setBackgroundSessions(bgBox.checked));
-      for (const [id, name] of [["#zs-compact", "compact"], ["#zs-hide-results", "hideResults"]]) {
+      for (const [id, set] of [
+        ["#zs-show-bar", (on) => showBar(on)],
+        ["#zs-show-queue", (on) => queueApi.setCollapsed(!on, true)],
+        ["#zs-show-results", (on) => setDisplay("hideResults", !on)],
+        ["#zs-compact", (on) => setDisplay("compact", on)],
+      ]) {
         const box = pop.querySelector(id);
-        if (box) box.addEventListener("change", () => setDisplay(name, box.checked));
+        if (box) box.addEventListener("change", () => set(box.checked));
       }
       const soundBox = pop.querySelector("#zs-done-sound");
       if (soundBox) soundBox.addEventListener("change", () => setDoneSound(soundBox.checked));
@@ -6700,7 +6720,6 @@
       // State lives in ZSQueue (core/queue.js); this block only renders it and
       // the panel is placed above the bar every frame by placeQueue().
       const q = ZSQueue.create({ max: 10 });
-      const QUEUE_COLLAPSED_KEY = "zsQueueCollapsed";
       const keyNow = () => { try { return P.conversationKey ? P.conversationKey() : ""; } catch { return ""; } };
       const svg = (d) => `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
       const ICON = {
@@ -6891,8 +6910,34 @@
         queuePanel.classList.toggle("zs-q-collapsed", collapsed);
         toggleBtn.setAttribute("aria-expanded", String(!collapsed));
         toggleBtn.setAttribute("aria-label", collapsed ? "Show the message queue" : "Hide the message queue");
-        toggleBtn.title = collapsed ? "Show the queue" : "Hide the queue";
-        if (persist) { try { chrome.storage.local.set({ [QUEUE_COLLAPSED_KEY]: collapsed }); } catch { } }
+        retitle();
+        markSwitch("zs-show-queue", !collapsed);
+        if (!persist) return;
+        shownAt = Date.now();
+        try { chrome.storage.local.set({ [QUEUE_COLLAPSED_KEY]: collapsed }); } catch { }
+      }
+      function retitle() {
+        if (toggleBtn) toggleBtn.title = (collapsed ? "Show the queue" : "Hide the queue") + (queueKey ? ` (${queueKey})` : "");
+      }
+
+      // The shortcut: opens the queue with the cursor in its field, or closes it
+      // and gives the cursor back to where it was.
+      let cameFrom = null;
+      function toggleQueue() {
+        const open = hudHidden || collapsed;
+        showBar(true);
+        setCollapsed(!open, true);
+        if (open) {
+          cameFrom = document.activeElement;
+          // The panel comes back a frame or two after the bar.
+          const focus = (tries) => requestAnimationFrame(() => {
+            if (!queuePanel.hidden) inputEl.focus({ preventScroll: true });
+            else if (tries) focus(tries - 1);
+          });
+          focus(12);
+        } else if (queuePanel.contains(document.activeElement) && cameFrom && cameFrom.isConnected) {
+          cameFrom.focus({ preventScroll: true });
+        }
       }
 
       // Colour points at the send button only when there is something to send.
@@ -7048,10 +7093,30 @@
         size: () => q.size(),
         isPaused: () => q.isPaused(),
         state: q,
+        isCollapsed: () => collapsed,
+        setCollapsed,
+        retitle,
+        toggle: () => { if (queuePanel && !A.subagent) toggleQueue(); },
       };
     })();
 
-    return { queue: queueApi, toggleBar: () => toggleBar(), actionBanner, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    // What is shown is the same in every open tab: a key, the settings or the popup
+    // in one of them change it in all. Right after a change made here the news is
+    // the echo of it, or of the one before.
+    function followShown(changes) {
+      if (Date.now() - shownAt < 400) return;
+      const bar = changes[HUD_HIDDEN_KEY], folded = changes[QUEUE_COLLAPSED_KEY];
+      if (bar && !!bar.newValue !== hudHidden) { hudHidden = !!bar.newValue; applyHud(); }
+      if (folded && !!folded.newValue !== queueApi.isCollapsed()) queueApi.setCollapsed(!!folded.newValue, false);
+      let look = false;
+      for (const d of Object.values(DISPLAY)) if (changes[d.key]) { d.on = changes[d.key].newValue === true; look = true; }
+      if (!look) return;
+      applyDisplay();
+      markSwitch("zs-show-results", !DISPLAY.hideResults.on);
+      markSwitch("zs-compact", DISPLAY.compact.on);
+    }
+
+    return { queue: queueApi, toggleBar: () => toggleBar(), followShown, actionBanner, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The
@@ -7491,6 +7556,9 @@
     }
   }
 
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => { if (area === "local") ui.followShown(changes); });
+  } catch { /* the next load of the page follows */ }
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.type === "zs-subagent-start") {
       sendResponse({ ok: true, provider: P.id });
@@ -7505,6 +7573,7 @@
       return true;
     }
     if (msg && msg.type === "zs-toggle-bar") { ui.toggleBar(); return; }
+    if (msg && msg.type === "zs-toggle-queue") { ui.queue.toggle(); return; }
     if (msg && msg.type === "zs-worker-reset") {
       (async () => {
         try {

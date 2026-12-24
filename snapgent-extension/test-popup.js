@@ -480,6 +480,19 @@ ok("renderAuth drops the manual flag when the auth state changes",
 ok("the page follows storage changes to the handoff order and the browser prefs",
   /chrome\.storage\.onChanged\.addListener/.test(src) && /zsHandoffPrefs/.test(src) && /zs_browser_prefs/.test(src));
 
+// ── What shows in the chat page: the same switches as in the page's Settings ──
+{
+  const main = fs.readFileSync(__dirname + "/core/main.js", "utf8");
+  const S = {};
+  vm.runInNewContext(`${liftConst("PAGE_SWITCHES")}\n${liftFunction("pageSwitchOn")}\nthis.all = PAGE_SWITCHES; this.on = pageSwitchOn;`, S);
+  const ids = Object.keys(S.all || {});
+  ok("Home has one switch for each part of the page that can be hidden", ids.join() === "showBar,showQueue,showResults,compactCards" &&
+    ids.every((id) => new RegExp(`<input class="switch" type="checkbox" role="switch" id="${id}"`).test(html)));
+  ok("... they write what the page reads", ids.length > 0 && ids.every((id) => main.includes(`"${S.all[id].key}"`)));
+  ok("... and on means shown, also before anything was saved", ids.length > 0 && S.on("showBar", undefined) && !S.on("showBar", true) && S.on("showQueue", false) &&
+    S.on("showResults", undefined) && !S.on("compactCards", undefined) && S.on("compactCards", true));
+}
+
 // ── 11. Review of 2026-12-24: safety, focus and contrast ──────────────────
 // Review jumps to the approvals; it must not put focus on Approve, where one
 // more Enter would approve a call the user has not read.

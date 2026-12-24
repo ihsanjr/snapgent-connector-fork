@@ -435,9 +435,9 @@ html.zs-site-aimode #zs-input-cover {
 .zs-steps-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 8px; }
 .zs-steps-none { margin: 0; padding: 14px 8px; color: var(--zs-fg-2); }
 .zs-panel-body .zs-mcp-row + .zs-mcp-pop-note { padding-top: 10px; }
-.zs-mcp-pop-note kbd {
-  padding: 1px 6px; border: 1px solid var(--zs-line-2); border-radius: 5px;
-  background: var(--zs-fill); color: var(--zs-fg); font: inherit; white-space: nowrap;
+.zs-mcp-row kbd {
+  margin-left: 4px; padding: 1px 6px; border: 1px solid var(--zs-line-2); border-radius: 5px;
+  background: var(--zs-fill); color: var(--zs-fg-2); font: inherit; font-size: 11px; font-weight: 500; white-space: nowrap;
 }
 .zs-step {
   -webkit-appearance: none; appearance: none; box-sizing: border-box;

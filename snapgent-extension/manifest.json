@@ -65,6 +65,10 @@
     "toggle-bar": {
       "suggested_key": { "default": "Alt+Period" },
       "description": "Show or hide the Sub-In bar in the page"
+    },
+    "toggle-queue": {
+      "suggested_key": { "default": "Alt+Comma" },
+      "description": "Show or hide the message queue of the agent"
     }
   },
   "sidebar_action": {

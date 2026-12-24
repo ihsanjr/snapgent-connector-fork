@@ -1396,6 +1396,41 @@ try {
   });
 } catch (_) {}
 
+// ── home: what shows in the page (core/main.js follows it in every AI tab) ──
+const PAGE_SWITCHES = {
+  showBar: { key: "zsHudHidden", hides: true },
+  showQueue: { key: "zsQueueCollapsed", hides: true },
+  showResults: { key: "zsHideResults", hides: true },
+  compactCards: { key: "zsCompact", hides: false },
+};
+function pageSwitchOn(id, stored) {
+  return (stored === true) !== PAGE_SWITCHES[id].hides;
+}
+(() => {
+  for (const [id, { key, hides }] of Object.entries(PAGE_SWITCHES)) {
+    $(id).addEventListener("change", () => {
+      try { chrome.storage.local.set({ [key]: $(id).checked !== hides }); } catch (_) {}
+    });
+  }
+  try {
+    chrome.storage.local.get(Object.values(PAGE_SWITCHES).map((s) => s.key), (r) => {
+      for (const id of Object.keys(PAGE_SWITCHES)) $(id).checked = pageSwitchOn(id, r && r[PAGE_SWITCHES[id].key]);
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      for (const [id, { key }] of Object.entries(PAGE_SWITCHES)) if (changes[key]) $(id).checked = pageSwitchOn(id, changes[key].newValue);
+    });
+    // The keys that are really set: they can be changed, and can be empty.
+    chrome.commands.getAll((all) => {
+      for (const [id, name] of [["barKey", "toggle-bar"], ["queueKey", "toggle-queue"]]) {
+        const key = ((all || []).find((c) => c.name === name) || {}).shortcut || "";
+        setText($(id), key.replace("Period", ".").replace("Comma", ","));
+        $(id).hidden = !key;
+      }
+    });
+  } catch (_) {}
+})();
+
 // ── workers: auto-handoff (zsHandoffPrefs, read by core/handoff.js) ─────────
 function refreshHandoffStatus() {
   sendBg({ type: "zs-handoff-status" }, (r) => {
