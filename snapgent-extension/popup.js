@@ -251,7 +251,7 @@ function fileChangeView(c, today) {
   return {
     title,
     meta: [when.startsWith(`${today} `) ? when.slice(11) : when, place].filter(Boolean).join(" \u00b7 "),
-    tag: !c.undo ? "undone" : c.back ? "undo" : "",
+    tag: !c.undo ? "undone" : c.back ? "by undo" : "",
   };
 }
 

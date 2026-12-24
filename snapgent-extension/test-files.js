@@ -70,7 +70,7 @@ ok("without an editor the popup is the way to approve, so it is named first",
     at({ kind: "move", path: "C:/x/a.txt", to: "C:/x/b.txt" }).title === "Renamed a.txt to b.txt" &&
     at({ kind: "move", path: "C:/x/a.txt", to: "D:/y/a.txt" }).title === "Moved a.txt" && at({ kind: "move", path: "C:/x/a.txt", to: "D:/y/a.txt" }).meta === "09:05 \u00b7 to D:/y");
   ok("another day shows its date", at({ kind: "create", path: "C:/a", when: "2026-12-20 10:00" }).meta === "2026-12-20 10:00 \u00b7 C:/");
-  ok("an undo and what was undone are marked", at({ kind: "restore", path: "C:/a", back: true }).tag === "undo" && at({ kind: "create", path: "C:/a", undo: false }).tag === "undone" &&
+  ok("an undo and what was undone are marked", at({ kind: "restore", path: "C:/a", back: true }).tag === "by undo" && at({ kind: "create", path: "C:/a", undo: false }).tag === "undone" &&
     at({ kind: "create", path: "C:/a" }).tag === "");
   ok("an unknown kind still says something", at({ kind: "future", path: "C:/a", what: "Did C:/a" }).title === "Did C:/a");
 
