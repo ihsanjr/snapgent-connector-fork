@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -9,10 +11,12 @@ TEST_FILE = "_mcp_smoke_test.tmp"
 
 
 class McpClient:
-    def __init__(self, script_path: Path):
+    def __init__(self, script_path: Path, workspace: str):
         self.proc = subprocess.Popen(
             [sys.executable, str(script_path)],
             cwd=str(ROOT),
+            # Never the folder that happens to be open in the user's editor.
+            env={**os.environ, "ZS_WORKSPACE": workspace},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -66,7 +70,13 @@ def run_tests():
     if not SERVER_SCRIPT.exists():
         raise FileNotFoundError(f"Tidak ditemukan: {SERVER_SCRIPT}")
 
-    client = McpClient(SERVER_SCRIPT)
+    with tempfile.TemporaryDirectory() as workspace:
+        subprocess.run(["git", "init", "-q", workspace], check=True)
+        _run_in(workspace)
+
+
+def _run_in(workspace):
+    client = McpClient(SERVER_SCRIPT, workspace)
     try:
         init_res = client.request(
             "initialize",
@@ -118,12 +128,6 @@ def run_tests():
 
         print("\nSemua pengujian penuh antigravity_mcp.py BERHASIL.")
     finally:
-        try:
-            if (ROOT / TEST_FILE).exists():
-                client.call_tool("delete_file", {"path": TEST_FILE})
-                print("[CLEANUP] File sementara dihapus via delete_file.")
-        except Exception:
-            (ROOT / TEST_FILE).unlink(missing_ok=True)
         client.close()
 
 

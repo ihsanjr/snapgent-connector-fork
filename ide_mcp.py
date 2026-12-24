@@ -19,6 +19,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import text_files  # noqa: E402
 from snapgent_security import (  # noqa: E402
     _normalize_path_candidate,
     check_sensitive_read_path,
@@ -26,6 +27,8 @@ from snapgent_security import (  # noqa: E402
 )
 
 try:
+    # MCP messages are UTF-8. A pipe on Windows is read in the ANSI code page otherwise.
+    sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except AttributeError:
@@ -290,6 +293,14 @@ def _iter_files(base: Path, root: Optional[Path] = None) -> Iterable[Path]:
             yield candidate
 
 
+def _read_text(path: Path) -> str:
+    """The text of a file in its own encoding, with plain line endings."""
+    try:
+        return text_files.decode(path.read_bytes()).shown
+    except text_files.NotText:
+        return path.read_text(encoding="utf-8", errors="replace")
+
+
 def _run_process(command: List[str], root: Path, timeout: int = 30) -> str:
     result = subprocess.run(
         command,
@@ -529,7 +540,7 @@ class IDEMCPServer:
             if not fnmatch.fnmatch(file_path.name, file_pattern):
                 continue
             try:
-                text = file_path.read_text(encoding="utf-8", errors="replace")
+                text = _read_text(file_path)
             except OSError:
                 continue
             for line_number, line in enumerate(text.splitlines(), start=1):
@@ -550,7 +561,7 @@ class IDEMCPServer:
         _check_symlink_escalation(path, target, root, "read")
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {path}")
-        content = target.read_text(encoding="utf-8", errors="replace")
+        content = _read_text(target)
         if len(content) > MAX_FILE_CHARS:
             return content[:MAX_FILE_CHARS] + "\n[truncated]"
         return content
@@ -631,26 +642,25 @@ class IDEMCPServer:
         target = normalize_target(path, root)
         _check_symlink_escalation(path, target, root, "write")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        if target.exists():
+            try:
+                data = text_files.rewritten(text_files.load(target), content)
+            except text_files.NotText:
+                data = text_files.new_bytes(target.name, content)
+            text_files.write_atomic(target, data)
+        else:
+            text_files.write_new(target, text_files.new_bytes(target.name, content))
         return f"Saved {_relative(target, root)}"
 
     def edit_file(self, path: str, old_text: str, new_text: str, replace_all: bool = False) -> str:
-        if not old_text:
-            raise ValueError("old_text cannot be empty.")
         root = self.get_root()
         target = normalize_target(path, root)
         _check_symlink_escalation(path, target, root, "both")
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {path}")
-        content = target.read_text(encoding="utf-8", errors="replace")
-        occurrences = content.count(old_text)
-        if occurrences == 0:
-            raise ValueError("The exact old_text was not found.")
-        if not replace_all and occurrences != 1:
-            raise ValueError(f"old_text occurs {occurrences} times; provide a unique snippet or set replace_all.")
-        updated = content.replace(old_text, new_text) if replace_all else content.replace(old_text, new_text, 1)
-        target.write_text(updated, encoding="utf-8")
-        return f"Updated {_relative(target, root)} ({occurrences if replace_all else 1} replacement(s))"
+        data, count = text_files.edit_counted(text_files.load(target), [(old_text, new_text, replace_all)])
+        text_files.write_atomic(target, data)
+        return f"Updated {_relative(target, root)} ({count} replacement(s))"
 
     def create_directory(self, path: str) -> str:
         root = self.get_root()
@@ -726,21 +736,11 @@ class IDEMCPServer:
         _check_symlink_escalation(path, target, root, "both")
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {path}")
-        content = target.read_text(encoding="utf-8", errors="replace")
         for index, edit in enumerate(edits, start=1):
             if not isinstance(edit, dict):
                 raise ValueError(f"Edit {index} must be an object with old_text and new_text.")
-            old_text = edit.get("old_text")
-            new_text = edit.get("new_text")
-            if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
-                raise ValueError(f"Edit {index} needs a non-empty old_text and a string new_text.")
-            occurrences = content.count(old_text)
-            if occurrences != 1:
-                raise ValueError(
-                    f"Edit {index}: old_text occurs {occurrences} times; it must match exactly once. No changes were written."
-                )
-            content = content.replace(old_text, new_text, 1)
-        target.write_text(content, encoding="utf-8")
+        changes = [(edit.get("old_text"), edit.get("new_text")) for edit in edits]
+        text_files.write_atomic(target, text_files.edit(text_files.load(target), changes))
         return f"Patched {_relative(target, root)} ({len(edits)} edit(s))"
 
     def git_add(self, paths: List[str]) -> str:

@@ -1,8 +1,13 @@
+import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import text_files
 import vscode_mcp
 
 
@@ -138,6 +143,45 @@ class VscodeMcpTests(unittest.TestCase):
             (self.workspace / "duplicate.txt").read_text(encoding="utf-8"),
             "new new",
         )
+
+
+    def bytes_of(self, name):
+        return (self.workspace / name).read_bytes()
+
+    def test_changes_keep_line_endings_and_encoding(self):
+        (self.workspace / "run.sh").write_bytes(b"#!/bin/sh\necho a\necho b\n")
+        vscode_mcp.edit_file("run.sh", "echo a", "echo x")
+        self.assertEqual(self.bytes_of("run.sh"), b"#!/bin/sh\necho x\necho b\n")
+        vscode_mcp.apply_patch("run.sh", [{"old_text": "echo x\necho b", "new_text": "echo y"}])
+        self.assertEqual(self.bytes_of("run.sh"), b"#!/bin/sh\necho y\n")
+
+        (self.workspace / "old.txt").write_bytes(b"caf\xe9 x\r\nb\r\n")
+        with patch.object(text_files, "ANSI", "cp1252"):
+            self.assertEqual(vscode_mcp.read_file("old.txt"), "caf\u00e9 x\nb\n")
+            vscode_mcp.edit_file("old.txt", "x\nb", "y\nc")
+            self.assertEqual(self.bytes_of("old.txt"), b"caf\xe9 y\r\nc\r\n")
+            vscode_mcp.write_file("old.txt", "\u00fc\n")
+        self.assertEqual(self.bytes_of("old.txt"), b"\xfc\r\n")
+
+        vscode_mcp.write_file("new.txt", "a\nb\n")
+        self.assertEqual(self.bytes_of("new.txt"), b"a\nb\n")
+
+    def test_write_file_still_replaces_what_is_no_text(self):
+        (self.workspace / "f.bin").write_bytes(b"\0\1\2")
+        vscode_mcp.write_file("f.bin", "text\n")
+        self.assertEqual(self.bytes_of("f.bin"), b"text\n")
+
+    def test_arguments_arrive_as_utf8_whatever_the_code_page(self):
+        """The bridge sends UTF-8; Python on Windows reads a pipe in the ANSI code page."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+        env.update(ZS_WORKSPACE=str(self.workspace), PYTHONIOENCODING="cp1252")
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "create_file", "arguments": {"path": "\u00e9.txt", "content": "caf\u00e9 \u20ac \u2713\n"}}}
+        done = subprocess.run(
+            [sys.executable, vscode_mcp.__file__], env=env, timeout=30, capture_output=True,
+            input=(json.dumps(call, ensure_ascii=False) + "\n").encode("utf-8"))
+        self.assertIn("result", json.loads(done.stdout.decode("utf-8")), done.stderr)
+        self.assertEqual(self.bytes_of("\u00e9.txt"), "caf\u00e9 \u20ac \u2713\n".encode("utf-8"))
 
 
 if __name__ == "__main__":

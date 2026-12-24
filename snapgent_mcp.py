@@ -321,6 +321,9 @@ def handle_rpc(
 
 
 def main() -> None:
+    for stream in (sys.stdin, sys.stdout):  # MCP messages are UTF-8, a Windows pipe is not
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         raw = line.strip()
         if not raw:
