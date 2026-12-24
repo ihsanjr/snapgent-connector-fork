@@ -167,6 +167,20 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
     rule("#zs-queue").background === "var(--zs-surface)" && rule("#zs-queue").color === "var(--zs-fg)");
 }
 
+// ── Saved messages ─────────────────────────────────────────────────────────
+{
+  const at = main.indexOf("function renderSaved(");
+  const fn = at < 0 ? "" : main.slice(at, main.indexOf("function setCollapsed("));
+  ok("saved messages open from the queue panel, as a menu like the others", /addMenu\(\{ el: savedMenu, btn: savedBtn, /.test(main) &&
+    rule("#zs-saved-menu").background === "var(--zs-pop)" && rule("#zs-saved-menu")["z-index"] === rule("#zs-menu")["z-index"] &&
+    /:is\([^)]*#zs-saved-menu[^)]*\) \{\s*pointer-events: auto/.test(bare));
+  ok("... are never markup", /textContent = text/.test(fn) && !/innerHTML = [^;]*\$\{(text|saved)/.test(fn));
+  ok("... and choosing one only fills the field, it does not send", /ZSQueue\.saved\.into\(/.test(fn) && !/submit\(|sendNow\(|q\.add\(/.test(fn));
+  ok("removing one can be undone", /Undo/.test(fn));
+  ok("every tab writes to the list as it is now, not as it was when the menu opened", /const changeSaved = /.test(main) &&
+    /storage\.local\.get\(SAVED_KEY,[\s\S]{0,260}storage\.local\.set\(\{ \[SAVED_KEY\]/.test(main));
+}
+
 // ── Tool cards in the conversation ─────────────────────────────────────────
 {
   ok("tool cards are neutral on every site; colour stays on the state icon",
@@ -318,6 +332,8 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
   ok("... with the way to answer beside Stop, not instead of it", /\(busy && kind !== "review"\) \|\| !kind/.test(say));
   ok("... and room for the words in a narrow window", rule("#zs-bar.zs-bar-narrow.zs-asks :is(.zs-target-wrap, #zs-switch)").display === "none" &&
     /classList\.toggle\("zs-asks", kind === "review"\)/.test(say));
+  ok("... and is a short one in a narrow window", /const narrow = queuePanel\.classList\.contains\("zs-q-narrow"\)/.test(main) &&
+    /narrow \? \(A\.started \? "Message the agent" : "Queue a message"\)/.test(main));
   ok("the hint in the queue's field stays on one line", rule("#zs-q-input::placeholder")["white-space"] === "nowrap");
   const click = main.slice(main.indexOf("function onActionClick("), main.indexOf("// ── Custom prompt (persisted)"));
   ok("a script in the page cannot press Review", /kind === "review"/.test(click) && /ev\.isTrusted/.test(click) && /type: "zs-open-approvals"/.test(click));

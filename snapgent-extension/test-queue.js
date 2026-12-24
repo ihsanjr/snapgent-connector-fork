@@ -55,6 +55,21 @@ const NOTE = "\n\n[Message from the user, sent while you were working. Read it a
   ok("a later sendNow goes behind earlier urgent items", texts(q).join() === "c,b,a" && q.hasUrgent("k"));
   ok("sendNow of an unknown id is null", q.sendNow(9999) === null);
 }
+// Saved messages: a plain list of texts, newest first, no doubles.
+{
+  const S = Q.saved;
+  ok("a saved message is trimmed and goes first", S.add(["old"], "  new \n").join("|") === "new|old");
+  ok("saving one again moves it up instead of keeping it twice", S.add(["a", "b", "c"], "c").join("|") === "c|a|b");
+  ok("nothing to save leaves the list as it is", S.add(["a"], "  ").join("|") === "a");
+  const many = Array.from({ length: S.max }, (_, i) => "m" + i);
+  ok("a full list takes no more, and says so with null", S.add(many, "one more") === null && S.add(many, "m3").length === S.max);
+  ok("a removed message can go back to its place", S.remove(["a", "b", "c"], "b").join("|") === "a|c" &&
+    S.add(["a", "c"], "b", 1).join("|") === "a|b|c");
+  ok("what comes from storage is checked", S.clean({ a: 1 }).length === 0 && S.clean(["a", "", 5, null, "a", " b "]).join("|") === "a|b");
+  ok("a saved message fills an empty field, and takes the place of another saved one",
+    S.into("", "x", ["x"]) === "x" && S.into(" y ", "x", ["x", "y"]) === "x");
+  ok("... but never throws away what the user typed", S.into("my text", "x", ["x"]) === "my text\nx");
+}
 {
   const q = Q.create();
   q.add("from a", "a");

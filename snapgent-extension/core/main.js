@@ -6512,6 +6512,7 @@
         edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
         send: svg('<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>'),
         del: svg('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
+        saved: svg('<path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/>'),
       };
       const el = (tag, cls, attrs = {}) => {
         const n = document.createElement(tag);
@@ -6533,6 +6534,7 @@
       // count as the user leaving an edit (it would save it and re-enter).
       let rendering = false;
       let toggleBtn, countEl, qStateEl, clearBtn, resumeBtn, listEl, inputEl, addBtn, sendBtn, hintEl;
+      let savedBtn, savedMenu, saved = [], removed = null;
 
       function buildPanel() {
         queuePanel = el("div", "", { role: "region", "aria-label": "Message queue" });
@@ -6568,22 +6570,123 @@
         inputEl.addEventListener("keypress", stopKey);
         inputEl.addEventListener("paste", stopKey);
         inputEl.addEventListener("input", () => { autoGrow(); markText(); });
+        savedBtn = iconBtn("zs-q-saved", "Saved messages", ICON.saved);
+        savedBtn.setAttribute("aria-haspopup", "dialog");
+        savedBtn.setAttribute("aria-expanded", "false");
         addBtn = el("button", "zs-q-btn zs-q-add", { type: "button" });
         addBtn.textContent = "Queue";
         addBtn.addEventListener("click", () => submit(false));
         sendBtn = el("button", "zs-q-send", { type: "button" });
         sendBtn.innerHTML = `${ICON.send}<span>Send now</span>`;
         sendBtn.addEventListener("click", () => submit(true));
-        put(row, inputEl, addBtn, sendBtn);
+        put(row, inputEl, savedBtn, addBtn, sendBtn);
 
         hintEl = el("div", "zs-q-hint", { "aria-live": "polite" });
         put(queuePanel, head, listEl, row, hintEl);
         root.appendChild(queuePanel);
+        savedMenu = el("div", "", { role: "dialog", "aria-label": "Saved messages" });
+        savedMenu.id = "zs-saved-menu";
+        savedMenu.hidden = true;
+        root.appendChild(savedMenu);
+        addMenu({ el: savedMenu, btn: savedBtn, render: openSaved, place: () => {
+          if (queuePanel.hidden) { setMenu(savedMenu, false); return; }
+          const b = savedBtn.getBoundingClientRect(), p = queuePanel.getBoundingClientRect();
+          placeMenu(savedMenu, { left: b.left, right: b.right, top: p.top, bottom: p.bottom }, true);
+        } });
         try {
           chrome.storage.local.get(QUEUE_COLLAPSED_KEY, (r) => setCollapsed(!!(r && r[QUEUE_COLLAPSED_KEY]), false));
         } catch { }
         renderList();
         renderState();
+      }
+
+      // ── Saved messages: texts the user sends often, one click from the field ──
+      const SAVED_KEY = "zsSavedMessages";
+      const savedFrom = (r) => ZSQueue.saved.clean(r && r[SAVED_KEY]);
+
+      function openSaved() {
+        removed = null;
+        renderSaved("");
+        try { chrome.storage.local.get(SAVED_KEY, (r) => { saved = savedFrom(r); renderSaved(""); }); } catch { }
+      }
+
+      // Read, change, write: another tab may have changed the list since. `change`
+      // gives the new list, or null when there is no room.
+      const changeSaved = (change, note) => {
+        const say = (words) => renderSaved(words);
+        try {
+          chrome.storage.local.get(SAVED_KEY, (r) => {
+            const next = change(savedFrom(r));
+            if (!next) { say(`Full (${ZSQueue.saved.max}). Remove one first.`); return; }
+            chrome.storage.local.set({ [SAVED_KEY]: next }, () => {
+              if (chrome.runtime.lastError) { say("Could not save this."); return; }
+              saved = next;
+              say(note);
+            });
+          });
+        } catch { say("Reload the page first: Sub-In was updated."); }
+      };
+
+      function renderSaved(note) {
+        if (savedMenu.hidden) return;
+        const inside = savedMenu.contains(document.activeElement);
+        savedMenu.textContent = "";
+        const head = el("div", "zs-steps-head");
+        const title = el("div", "zs-steps-tl");
+        const name = el("span", "zs-menu-logo");
+        name.textContent = "Saved messages";
+        const sub = el("span", "zs-steps-sum", { "aria-live": "polite" });
+        sub.textContent = note || (saved.length ? "Choose one to put it in the field" : "");
+        put(title, name, sub);
+        head.appendChild(title);
+        const quiet = (text, run) => {
+          const b = el("button", "zs-btn zs-btn-quiet", { type: "button" });
+          b.textContent = text;
+          b.addEventListener("click", run);
+          head.appendChild(b);
+        };
+        if (removed) {
+          const { text, at } = removed;
+          quiet("Undo", () => { removed = null; changeSaved((list) => ZSQueue.saved.add(list, text, at), "Back in the list"); });
+        }
+        const typed = inputEl.value.trim();
+        if (typed && !saved.includes(typed)) {
+          quiet("Save what I typed", () => { removed = null; changeSaved((list) => ZSQueue.saved.add(list, typed), "Saved"); });
+        }
+        const list = el("div", "zs-steps-list");
+        for (const text of saved) {
+          const row = el("div", "zs-saved-row");
+          const use = el("button", "zs-saved-use", { type: "button", title: text });
+          const words = el("span", "");
+          words.textContent = text;
+          use.appendChild(words);
+          use.addEventListener("click", () => {
+            inputEl.value = ZSQueue.saved.into(inputEl.value, text, saved);
+            autoGrow();
+            markText();
+            setMenu(savedMenu, false);
+            inputEl.focus({ preventScroll: true });
+            inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+          });
+          const del = el("button", "zs-icon-btn", { type: "button", "aria-label": "Remove from the saved messages", title: "Remove" });
+          del.innerHTML = ICON.del;
+          del.addEventListener("click", () => {
+            removed = { text, at: saved.indexOf(text) };
+            changeSaved((now) => ZSQueue.saved.remove(now, text), "Removed");
+          });
+          put(row, use, del);
+          list.appendChild(row);
+        }
+        if (!saved.length) {
+          const none = el("p", "zs-steps-none");
+          none.textContent = typed ? "Nothing saved yet. Save what you typed to use it again in any chat."
+            : "Nothing saved yet. Type a message in the field below, then open this list to save it.";
+          list.appendChild(none);
+        }
+        put(savedMenu, head, list);
+        // The pressed button is gone: keep a keyboard user inside the menu.
+        const first = inside && savedMenu.querySelector("button");
+        if (first) first.focus({ preventScroll: true });
       }
 
       function setCollapsed(on, persist) {
@@ -6699,7 +6802,9 @@
         const urgent = items.filter((it) => it.urgent).length;
         const paused = q.isPaused();
         queuePanel.classList.toggle("zs-q-empty", !items.length);
-        const prompt = A.started ? "Message the agent. Enter queues, Ctrl+Enter sends now" : "Queue a message for when the agent starts";
+        const narrow = queuePanel.classList.contains("zs-q-narrow");
+        const prompt = narrow ? (A.started ? "Message the agent" : "Queue a message")
+          : A.started ? "Message the agent. Enter queues, Ctrl+Enter sends now" : "Queue a message for when the agent starts";
         if (inputEl.placeholder !== prompt) inputEl.placeholder = prompt;
         countEl.textContent = items.length ? String(items.length) : "";
         countEl.hidden = !items.length;

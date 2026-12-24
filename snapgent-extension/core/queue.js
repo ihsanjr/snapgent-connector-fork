@@ -124,7 +124,34 @@ const ZSQueue = (() => {
     };
   }
 
-  return { create, injectNote };
+  // Saved messages: texts the user sends often. A plain list, newest first and
+  // without doubles, because that is all chrome.storage.local has to keep.
+  const saved = {
+    max: 30,
+    // What comes from storage may be anything.
+    clean(v) {
+      const all = (Array.isArray(v) ? v : []).filter((t) => typeof t === "string").map((t) => t.trim());
+      return all.filter((t, i) => t && all.indexOf(t) === i).slice(0, saved.max);
+    },
+    // null: the list is full.
+    add(list, text, at = 0) {
+      const clean = String(text == null ? "" : text).trim();
+      if (!clean) return list;
+      const rest = list.filter((t) => t !== clean);
+      if (rest.length >= saved.max) return null;
+      rest.splice(at, 0, clean);
+      return rest;
+    },
+    remove: (list, text) => list.filter((t) => t !== text),
+    // The field after choosing one: another saved message gives way, what the
+    // user typed stays and the message goes below it.
+    into(field, text, list) {
+      const typed = field.trim();
+      return !typed || list.includes(typed) ? text : field.trimEnd() + "\n" + text;
+    },
+  };
+
+  return { create, injectNote, saved };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = ZSQueue;

@@ -73,7 +73,7 @@ html.zs-site-qwen-coder { --zs-card-r: 18px; }
    mounted inside a host container that sets pointer-events: none (e.g.
    Gemini's .input-area-container.is-zero-state only restores pointer-events
    for its own Angular _ngcontent-* children). */
-:is(#zs-bar, #zs-unstable, #zs-menu, #zs-target-menu, #zs-steps-menu, #zs-mcp-pop, #zs-setup, .zs-banner, .zs-shot) {
+:is(#zs-bar, #zs-unstable, #zs-menu, #zs-target-menu, #zs-steps-menu, #zs-saved-menu, #zs-mcp-pop, #zs-setup, .zs-banner, .zs-shot) {
   pointer-events: auto;
 }
 .input-area-container.hide-input > #zs-bar {
@@ -369,7 +369,7 @@ html.zs-site-aimode #zs-input-cover {
    One shell, one kind of row, one kind of button for the target menu, the
    Switch AI menu and the settings and skills panels. Text sizes: 13 for what a
    thing is called, 12 for what is said about it. */
-#zs-menu, #zs-target-menu, #zs-steps-menu, .zs-mcp-pop-card, .zs-banner, .zs-toast, #zs-setup, .zs-sa-chip, .zs-shot {
+#zs-menu, #zs-target-menu, #zs-steps-menu, #zs-saved-menu, .zs-mcp-pop-card, .zs-banner, .zs-toast, #zs-setup, .zs-sa-chip, .zs-shot {
   box-sizing: border-box;
   background: var(--zs-pop);
   color: var(--zs-fg);
@@ -386,15 +386,16 @@ html.zs-site-aimode #zs-input-cover {
   scrollbar-width: thin;
   scrollbar-color: var(--zs-line-2) transparent;
 }
-#zs-menu, #zs-target-menu, #zs-steps-menu {
+#zs-menu, #zs-target-menu, #zs-steps-menu, #zs-saved-menu {
   position: fixed; z-index: 2147483647; /* left, top or bottom and max-height are set inline */
   min-width: 0; overflow-y: auto; overscroll-behavior: contain;
   animation: zs-pop 0.14s ease-out;
 }
 #zs-menu { width: min(540px, calc(100vw - 16px)); }
 #zs-target-menu { width: min(270px, calc(100vw - 16px)); }
-#zs-steps-menu { width: min(540px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden; }
-#zs-menu[hidden], #zs-target-menu[hidden], #zs-steps-menu[hidden] { display: none; }
+#zs-steps-menu, #zs-saved-menu { width: min(540px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden; }
+#zs-saved-menu { width: min(420px, calc(100vw - 16px)); }
+#zs-menu[hidden], #zs-target-menu[hidden], #zs-steps-menu[hidden], #zs-saved-menu[hidden] { display: none; }
 @keyframes zs-pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 
 .zs-menu-head {
@@ -447,6 +448,20 @@ html.zs-site-aimode #zs-input-cover {
 .zs-step-why {
   grid-column: 2 / -1; color: var(--zs-fg-2); font-size: 12px; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+/* a saved message: the text is the button, two lines of it at most */
+.zs-saved-row { display: flex; align-items: center; gap: 2px; border-radius: 10px; }
+.zs-saved-row:hover { background: var(--zs-fill); }
+.zs-saved-use {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box;
+  flex: 1; min-width: 0; min-height: 36px; margin: 0; padding: 8px;
+  background: transparent; color: var(--zs-fg); border: 0; border-radius: 10px;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.zs-saved-use:focus-visible { outline: 2px solid var(--zs-focus); outline-offset: -2px; }
+.zs-saved-use span {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere;
 }
 /* the inside of a card, here in the dialog of a step */
 .zs-panel-body .zs-parts { margin: 0 8px 10px; background: var(--zs-fill); border-radius: 10px; }
@@ -578,7 +593,7 @@ pre.zs-field { max-height: 240px; overflow: auto; border-color: var(--zs-line); 
 .zs-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .zs-file input::file-selector-button { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
-  #zs-menu, #zs-target-menu, #zs-steps-menu, .zs-enter .zs-mcp-pop-card { animation: none; }
+  #zs-menu, #zs-target-menu, #zs-steps-menu, #zs-saved-menu, .zs-enter .zs-mcp-pop-card { animation: none; }
   .zs-mcp-toggle, .zs-mcp-toggle::after { transition: none; }
 }
 
@@ -1416,6 +1431,8 @@ html.zs-site-chatgpt.dark .zs-chip:not(.result):not(.zs-chip-whole).err { border
 #zs-q-input::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #zs-queue #zs-q-input { flex: 1; min-width: 0; min-height: 30px; max-height: 112px; }
 #zs-queue .zs-q-add { height: 30px; }
+#zs-queue .zs-q-saved { flex: none; width: 30px; height: 30px; }
+#zs-queue .zs-q-saved[aria-expanded="true"] { background: var(--zs-fill-2); color: var(--zs-fg); }
 #zs-queue .zs-q-send {
   display: inline-flex; align-items: center; gap: 6px;
   height: 30px; padding: 0 12px 0 10px;
