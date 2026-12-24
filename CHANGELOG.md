@@ -75,6 +75,8 @@ All notable changes to snapgentV3 Free are documented here.
   and a second message at the top of the page hid the first.
 - **`run_command` on DeepSeek ended as an unknown command.** The reader of the reply took our own
   card for a part of it. The same is closed on Gemini, ChatGPT and Qwen Coder.
+- **Cards on Qwen Coder blinked without end.** Once the raw command was hidden, the turn read as
+  plain text, so its card was taken away and painted again on every pass.
 - **A chat moved by the browser** no longer counts as the user scrolling up, which hid the Stop
   button and the cover for four seconds.
 - **Roblox's tool count** in the settings was the total of all servers.

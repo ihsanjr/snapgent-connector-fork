@@ -59,21 +59,19 @@ const ZSProvider = (() => {
   };
   // Once our card is in the turn, its label, clock and arguments must stay out:
   // the arguments of run_command hold a key named "command" and would read as a call.
+  // A command that we hid is still part of the text: innerText leaves it out.
   const withoutCard = (n) => n.nodeType === 3 ? n.nodeValue || ""
     : n.nodeType !== 1 || n.classList.contains("zs-chip") ? ""
       : n.tagName === "BR" ? "\n"
         : [...n.childNodes].map(withoutCard).join("") + (/^(DIV|LI|P|PRE)$/.test(n.tagName) ? "\n" : "");
+  const clean = (text) => text.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
   const itemText = (item) => item
-    ? (item.querySelector(".zs-chip") ? withoutCard(item) : item.innerText || item.textContent || "")
-      .replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
+    ? clean(item.querySelector(".zs-chip, .zs-tool-hide") ? withoutCard(item) : item.innerText || item.textContent || "")
     : "";
-  const classifyText = (item, excludeSel) => {
-    if (!item) return "";
-    const clone = item.cloneNode(true);
-    const selectors = [".zs-chip", ".zs-tool-hide", excludeSel].filter(Boolean).join(",");
-    clone.querySelectorAll(selectors).forEach((el) => el.remove());
-    return (clone.innerText || clone.textContent || "").trim();
-  };
+  // What the sweep judges a turn by, so it may not depend on what is shown: without
+  // the hidden command the turn read as plain text, its card was taken away and
+  // painted again on every pass.
+  const classifyText = (item) => item ? clean(withoutCard(item)) : "";
   const ids = new WeakMap();
   let nextId = 0;
   function lastAssistantId() {

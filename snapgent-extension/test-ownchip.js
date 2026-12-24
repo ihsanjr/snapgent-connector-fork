@@ -26,7 +26,7 @@ function E(tag, cls, kids, attrs = {}) {
   n.remove = () => { n.parent.childNodes = n.parent.childNodes.filter((c) => c !== n); };
   const text = () => n.childNodes.map((c) => c.textContent).join("");
   Object.defineProperty(n, "textContent", { get: text });
-  Object.defineProperty(n, "innerText", { get: text });
+  Object.defineProperty(n, "innerText", { get: text, configurable: true });
   Object.defineProperty(n, "children", { get: () => n.childNodes.filter((c) => c.nodeType === 1) });
   Object.defineProperty(n, "parentElement", { get: () => n.parent || null });
   n.childNodes.forEach((c) => { c.parent = n; });
@@ -35,7 +35,9 @@ function E(tag, cls, kids, attrs = {}) {
 const call = JSON.stringify({ command: "run_command", params: { command: "npm test", timeout: 60 } }, null, 1);
 const card = () => E("div", "zs-chip run open", [E("div", "zs-chip-head", ["run_command", "npm test", "3.0s"]),
   E("div", "zs-chip-body", [E("pre", "", [JSON.stringify({ command: "npm test", timeout: 60 }, null, 2)])])]);
-const body = () => [E("p", "", ["I run the tests now."]), card(), E("pre", "zs-tool-hide", [E("code", "", [call])])];
+const said = () => E("p", "", ["I run the tests now."]), sent = () => E("pre", "zs-tool-hide", [E("code", "", [call])]);
+const body = () => [said(), card(), sent()]; // DeepSeek
+const below = () => [said(), sent(), card()]; // every site the core places the card on
 
 function load(file, turns) {
   global.location = { pathname: "/", hostname: "x", href: "https://x/" };
@@ -62,19 +64,42 @@ const runs = (text) => { const c = ZSParse.parseToolCalls(text)[0]; return !!c &
   ok("DeepSeek: the label comes from the call", ZSParse.toolNameFromText(P.itemText(turn)) === "run_command");
 }
 {
-  const turn = E("div", "assistant-message", body());
+  const turn = E("div", "assistant-message", below());
   const P = load("qwen-coder.js", [turn]);
   ok("Qwen Coder: the text of the turn holds the call, not our card", runs(P.itemText(turn)) && !/3\.0s/.test(P.itemText(turn)));
+  // The sweep left out what we hide ourselves, so a turn with a hidden command read
+  // as plain text: its card was taken away, painted again and taken away, forever.
+  ok("Qwen Coder: the sweep still sees a command that we hid", runs(P.classifyText(turn, ".zs-chip")));
+  const bare = E("div", "assistant-message", [said(), sent()]);
+  Object.defineProperty(bare, "innerText", { get: () => "I run the tests now." }); // a browser leaves out what is not shown
+  ok("Qwen Coder: ... also when the site took our card away", runs(P.itemText(bare)) && runs(P.classifyText(bare, ".zs-chip")));
+  const result = E("div", "user-message zs-hidden", [E("div", "", ["Output of 'read_file':\nline one"])]);
+  Object.defineProperty(result, "innerText", { get: () => "" });
+  ok("Qwen Coder: ... and a result that is hidden as a whole", /^Output of 'read_file':\nline one$/.test(P.classifyText(result, ".zs-chip")));
   const plain = E("div", "assistant-message", [E("p", "", ["Hello"])]);
   ok("Qwen Coder: a turn without a card is read as before", P.itemText(plain) === "Hello");
 }
 {
-  const turn = E("model-response", "", [E("message-content", "", body())]);
+  const turn = E("model-response", "", [E("div", "", [E("message-content", "", [said(), sent()]), card()])]);
   const P = load("gemini.js", [turn]);
   ok("Gemini: the text of the turn holds the call, not our card", runs(P.itemText(turn)) && !/3\.0s/.test(P.itemText(turn)));
 }
 {
-  const turn = E("div", "", [E("div", "markdown", body())], { "data-message-author-role": "assistant" });
+  const turn = E("div", "", [E("div", "markdown", [said(), sent()]), card()], { "data-message-author-role": "assistant" });
   const P = load("chatgpt.js", [turn]);
   ok("ChatGPT: the text of the turn holds the call, not our card", runs(P.itemText(turn)) && !/3\.0s/.test(P.itemText(turn)));
+}
+for (const [name, file, cls, attrs, kids] of [
+  ["Claude", "claude.js", "", { "data-testid": "assistant-message" }, below],
+  ["Grok", "grok.js", "", { "data-message-author-role": "assistant" }, below],
+  ["Mistral", "mistral.js", "", { "data-message-author-role": "assistant" }, below],
+  ["Ptero", "ptero.js", "chat-msg assistant", {}, () => [E("div", "chat-msg-text", [said(), sent()]), card()]],
+  ["Ptero, card in the text", "ptero.js", "chat-msg assistant", {}, () => [E("div", "chat-msg-text", below())]],
+  ["Google AI Mode", "aimode.js", "", { "data-scope-id": "turn" }, () => [E("div", "", [E("div", "pWvJNd", [said(), sent()]), card()])]],
+  ["Google AI Mode, card in the text", "aimode.js", "", { "data-scope-id": "turn" }, () => [E("div", "", [E("div", "pWvJNd", below())])]],
+]) {
+  const turn = E("div", cls, kids(), attrs), P = load(file, [turn]);
+  for (const [how, text] of [["text", P.itemText(turn)], ["sweep", P.classifyText(turn, ".zs-chip")]]) {
+    ok(`${name}: the ${how} of the turn holds the call, not our card`, runs(text) && !/3\.0s/.test(text));
+  }
 }
