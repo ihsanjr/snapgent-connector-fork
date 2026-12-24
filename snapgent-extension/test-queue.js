@@ -202,8 +202,10 @@ const css = fs.readFileSync(path.join(__dirname, "overlay.css"), "utf8");
     /top - h - 6/.test(body));
   ok("placeBar places the queue every frame", /if \(!bar\) return;\s*\n\s*placeQueue\(\);/.test(fnBody("placeBar")));
 }
-ok("overlay.css styles #zs-queue with a light variant",
-  /\n#zs-queue \{/.test(css) && /html\.zs-light #zs-queue \{/.test(css));
+// Both themes come from the --zs-* tokens (their contrast: test-inpage.js).
+ok("overlay.css styles #zs-queue with tokens that have a light variant",
+  /\n#zs-queue \{[^}]*background: var\(--zs-surface\);[^}]*color: var\(--zs-fg\);/.test(css) &&
+  /html\.zs-light \{[^}]*--zs-fg: #/.test(css));
 ok("the list scrolls after a few items",
   /#zs-queue \.zs-q-list \{[^}]*max-height:[^}]*overflow-y: auto/.test(css));
 ok("collapsed panel shows its header only",
@@ -225,6 +227,7 @@ ok("collapsed panel shows its header only",
 }
 ok("collapsed panel hides Clear, so nothing unseen gets wiped",
   /#zs-queue\.zs-q-collapsed \.zs-q-clear \{ display: none; \}/.test(css));
-ok("Send now uses the mint accent with dark text", /#zs-queue \.zs-q-send \{[^}]*background: #34d399;[^}]*color: #04120c;/.test(css));
+ok("Send now uses the mint accent with dark text", /#zs-queue \.zs-q-send \{[^}]*background: var\(--zs-accent\);[^}]*color: var\(--zs-accent-ink\);/.test(css) &&
+  /\nhtml \{[^}]*--zs-accent: #34d399;[^}]*--zs-accent-ink: #04120c;/.test(css));
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

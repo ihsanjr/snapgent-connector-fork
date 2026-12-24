@@ -1519,22 +1519,21 @@ html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).err,
 html.zs-site-chatgpt.dark .zs-chip:not(.result).err { border-color: rgba(239, 68, 68, 0.45); }
 
 /* ── Message queue panel ───────────────────────────────────────────────────
-   Placed by placeQueue() right above the status bar, at its left edge and
-   width, on every site. Mint-on-ink like the rest of Sub-In Connect, with a
-   light variant below. Every property a host page might restyle on bare
-   buttons/textareas is set explicitly. */
+   Placed by placeQueue() right above the composer card, at its left edge and
+   width, on every site. Always on screen, so while it holds nothing it is one
+   row; the header line appears with the first queued message. Every property a
+   host page might restyle on bare buttons/textareas is set explicitly. */
 #zs-queue {
   position: fixed; z-index: 2147483599;
   box-sizing: border-box;
   display: flex; flex-direction: column;
   max-width: calc(100vw - 16px);
-  background: rgba(11, 16, 32, 0.97);
-  color: #e8eef9;
-  border: 1px solid rgba(52, 211, 153, 0.28);
-  border-radius: 12px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(10px);
-  font: 12px/1.4 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--zs-surface);
+  color: var(--zs-fg);
+  border: 1px solid var(--zs-line);
+  border-radius: var(--zs-card-r);
+  box-shadow: var(--zs-shadow);
+  font: 13px/1.4 var(--zs-font, ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif);
   letter-spacing: normal; text-transform: none; text-align: left;
 }
 #zs-queue[hidden] { display: none; }
@@ -1545,107 +1544,114 @@ html.zs-site-chatgpt.dark .zs-chip:not(.result).err { border-color: rgba(239, 68
 }
 #zs-queue button:disabled { cursor: not-allowed; }
 #zs-queue button:focus-visible,
-#zs-queue textarea:focus-visible { outline: 2px solid #34d399; outline-offset: 1px; }
+#zs-queue textarea:focus-visible { outline: 2px solid var(--zs-focus); outline-offset: 1px; }
 #zs-queue [hidden] { display: none !important; }
 #zs-queue svg { display: block; flex: none; }
 
 #zs-queue .zs-q-head {
   display: flex; align-items: center; gap: 6px;
-  padding: 5px 7px 3px 6px;
+  padding: 6px 6px 2px;
 }
 #zs-queue .zs-q-toggle {
   display: inline-flex; align-items: center; gap: 6px;
-  min-height: 26px; padding: 2px 8px 2px 4px;
+  min-width: 28px; height: 28px; padding: 0 8px 0 7px;
   margin-right: auto;
-  background: transparent; color: inherit; border: 0; border-radius: 8px;
-  font-weight: 700;
+  background: transparent; color: var(--zs-fg-2); border: 0; border-radius: var(--zs-ctl-r);
+  font-weight: 600;
 }
-#zs-queue .zs-q-toggle:hover { background: rgba(255, 255, 255, 0.07); }
-#zs-queue .zs-q-chev { display: inline-flex; color: #94a3bf; transition: transform 0.15s ease; }
+#zs-queue .zs-q-toggle:hover { background: var(--zs-fill); color: var(--zs-fg); }
+#zs-queue .zs-q-chev { display: inline-flex; color: var(--zs-fg-3); transition: transform 0.15s ease; }
 #zs-queue.zs-q-collapsed .zs-q-chev { transform: rotate(-90deg); }
 #zs-queue .zs-q-count {
-  min-width: 18px; padding: 1px 6px;
+  min-width: 20px; padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(52, 211, 153, 0.16); color: #34d399;
-  font-size: 11px; font-weight: 700; text-align: center;
+  background: var(--zs-fill-2); color: var(--zs-fg);
+  font-size: 12px; font-weight: 600; text-align: center;
   font-variant-numeric: tabular-nums;
 }
-#zs-queue .zs-q-state { color: #94a3bf; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#zs-queue .zs-q-state { color: var(--zs-fg-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #zs-queue .zs-q-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  height: 26px; padding: 0 10px;
-  background: transparent; color: #e8eef9;
-  border: 1px solid rgba(148, 163, 191, 0.35); border-radius: 8px;
-  font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  height: 28px; padding: 0 11px;
+  background: transparent; color: var(--zs-fg-2);
+  border: 0; border-radius: var(--zs-ctl-r);
+  font-size: 13px; font-weight: 500; white-space: nowrap;
 }
-#zs-queue .zs-q-btn:hover { border-color: #34d399; }
+#zs-queue .zs-q-btn:hover { background: var(--zs-fill-2); color: var(--zs-fg); }
+#zs-queue .zs-q-resume { background: var(--zs-accent); color: var(--zs-accent-ink); font-weight: 600; }
+#zs-queue .zs-q-resume:hover { background: var(--zs-accent-hover); color: var(--zs-accent-ink); }
 
 #zs-queue .zs-q-list {
-  display: flex; flex-direction: column; gap: 4px;
-  max-height: 150px; overflow-y: auto;
-  padding: 2px 7px 0;
-  scrollbar-width: thin;
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 168px; overflow-y: auto;
+  padding: 0 6px;
+  scrollbar-width: thin; scrollbar-color: var(--zs-line-2) transparent;
 }
 #zs-queue .zs-q-list:empty { display: none; }
 #zs-queue .zs-q-item {
-  display: flex; align-items: center; gap: 4px;
-  min-height: 32px; padding: 3px 4px 3px 8px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex; align-items: center; gap: 2px;
+  min-height: 34px; padding: 3px 3px 3px 10px;
+  background: var(--zs-fill);
   border-radius: 9px;
 }
-#zs-queue .zs-q-item.zs-q-is-urgent {
-  background: rgba(52, 211, 153, 0.08);
-  border-color: rgba(52, 211, 153, 0.5);
-}
-#zs-queue .zs-q-num { min-width: 14px; color: #94a3bf; font-variant-numeric: tabular-nums; }
+#zs-queue .zs-q-item.zs-q-is-urgent { background: var(--zs-accent-soft); }
+#zs-queue .zs-q-num { min-width: 18px; color: var(--zs-fg-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 #zs-queue .zs-q-text {
   flex: 1; min-width: 0; cursor: text;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-#zs-queue .zs-q-urgent { color: #34d399; font-size: 11px; white-space: nowrap; }
+#zs-queue .zs-q-urgent { color: var(--zs-accent); font-size: 12px; white-space: nowrap; padding: 0 6px; }
 #zs-queue .zs-q-icon {
   display: inline-flex; align-items: center; justify-content: center;
   width: 28px; height: 28px; padding: 0;
-  background: transparent; color: #94a3bf; border: 0; border-radius: 7px;
+  background: transparent; color: var(--zs-fg-3); border: 0; border-radius: var(--zs-ctl-r);
 }
-#zs-queue .zs-q-icon:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: #e8eef9; }
-#zs-queue .zs-q-now:hover:not(:disabled) { color: #34d399; }
-#zs-queue .zs-q-del:hover:not(:disabled) { color: #fb7185; }
+#zs-queue .zs-q-icon:hover:not(:disabled) { background: var(--zs-fill-2); color: var(--zs-fg); }
+#zs-queue .zs-q-now:hover:not(:disabled) { color: var(--zs-accent); }
+#zs-queue .zs-q-del:hover:not(:disabled) { color: var(--zs-bad); }
 #zs-queue .zs-q-icon:disabled { opacity: 0.35; }
 
 #zs-queue textarea {
   display: block; margin: 0;
   resize: none; overflow-y: auto;
-  padding: 6px 10px;
-  background: rgba(255, 255, 255, 0.04); color: #e8eef9;
-  border: 1px solid rgba(148, 163, 191, 0.3); border-radius: 9px;
-  font: inherit; font-size: 12.5px; line-height: 1.4;
+  padding: 5px 12px;
+  background: var(--zs-fill); color: var(--zs-fg);
+  border: 1px solid transparent; border-radius: min(var(--zs-ctl-r), 15px);
+  font: inherit; line-height: 18px;
   box-shadow: none;
 }
-#zs-queue textarea::placeholder { color: #94a3bf; opacity: 1; }
-#zs-queue textarea:focus { border-color: #34d399; outline: none; }
+#zs-queue textarea::placeholder { color: var(--zs-fg-3); opacity: 1; }
+#zs-queue textarea:focus { border-color: var(--zs-accent); outline: none; }
 #zs-queue .zs-q-editbox { flex: 1; min-width: 0; min-height: 30px; max-height: 96px; }
 
 #zs-queue .zs-q-row {
-  display: flex; align-items: flex-end; gap: 6px;
-  padding: 6px 7px 7px;
+  display: flex; align-items: flex-end; gap: 4px;
+  padding: 6px;
 }
-#zs-queue #zs-q-input { flex: 1; min-width: 0; min-height: 32px; max-height: 112px; }
-#zs-queue .zs-q-add {
-  height: 32px; color: #34d399; border-color: rgba(52, 211, 153, 0.55);
-}
+#zs-queue #zs-q-input { flex: 1; min-width: 0; min-height: 30px; max-height: 112px; }
+#zs-queue .zs-q-add { height: 30px; }
 #zs-queue .zs-q-send {
-  display: inline-flex; align-items: center; gap: 5px;
-  height: 32px; padding: 0 12px;
-  background: #34d399; color: #04120c;
-  border: 0; border-radius: 8px;
-  font-size: 11.5px; font-weight: 700; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 12px 0 10px;
+  background: var(--zs-accent); color: var(--zs-accent-ink);
+  border: 0; border-radius: var(--zs-ctl-r);
+  font-size: 13px; font-weight: 600; white-space: nowrap;
 }
-#zs-queue .zs-q-send:hover:not(:disabled) { background: #10b981; }
-#zs-queue .zs-q-send:disabled { background: rgba(255, 255, 255, 0.08); color: rgba(232, 238, 249, 0.45); }
-#zs-queue .zs-q-hint { padding: 0 10px 7px; color: #94a3bf; font-size: 11px; }
+#zs-queue .zs-q-send:hover:not(:disabled) { background: var(--zs-accent-hover); }
+/* Nothing typed: the button waits in grey. No agent yet: there is no "now". */
+#zs-queue:not(.zs-q-has-text) .zs-q-send { background: var(--zs-fill-2); color: var(--zs-fg-2); }
+#zs-queue .zs-q-send:disabled { display: none; }
+#zs-queue .zs-q-hint { padding: 0 14px 8px; color: var(--zs-fg-3); font-size: 12px; }
 #zs-queue .zs-q-hint:empty { display: none; }
+
+/* Empty: header and input share one row. */
+#zs-queue.zs-q-empty:not(.zs-q-collapsed):not([hidden]) {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end;
+}
+#zs-queue.zs-q-empty:not(.zs-q-collapsed) .zs-q-head { padding: 7px 0 7px 6px; }
+#zs-queue.zs-q-empty:not(.zs-q-collapsed) .zs-q-toggle { padding: 0 7px; }
+#zs-queue.zs-q-empty:not(.zs-q-collapsed) .zs-q-title { display: none; }
+#zs-queue.zs-q-empty .zs-q-hint { grid-column: 1 / -1; }
 
 /* Hidden: the panel shrinks to its header pill (count, paused/urgent state). */
 #zs-queue.zs-q-collapsed .zs-q-list,
@@ -1653,35 +1659,10 @@ html.zs-site-chatgpt.dark .zs-chip:not(.result).err { border-color: rgba(239, 68
 #zs-queue.zs-q-collapsed .zs-q-hint {
   display: none;
 }
-#zs-queue.zs-q-collapsed .zs-q-head { padding: 3px 5px; }
+#zs-queue.zs-q-collapsed .zs-q-head { padding: 2px; }
 #zs-queue.zs-q-collapsed .zs-q-clear { display: none; }
 
-html.zs-light #zs-queue {
-  background: rgba(255, 255, 255, 0.98); color: #0b1020;
-  border-color: rgba(4, 120, 87, 0.35);
-  box-shadow: 0 8px 30px rgba(15, 23, 42, 0.16);
-}
-html.zs-light #zs-queue .zs-q-toggle:hover { background: rgba(0, 0, 0, 0.05); }
-html.zs-light #zs-queue .zs-q-chev,
-html.zs-light #zs-queue .zs-q-state,
-html.zs-light #zs-queue .zs-q-num,
-html.zs-light #zs-queue .zs-q-hint,
-html.zs-light #zs-queue .zs-q-icon { color: #45506a; }
-html.zs-light #zs-queue .zs-q-count { background: rgba(4, 120, 87, 0.12); color: #047857; }
-html.zs-light #zs-queue .zs-q-btn { color: #0b1020; border-color: rgba(0, 0, 0, 0.18); }
-html.zs-light #zs-queue .zs-q-btn:hover { border-color: #047857; }
-html.zs-light #zs-queue .zs-q-item { background: rgba(0, 0, 0, 0.035); border-color: rgba(0, 0, 0, 0.08); }
-html.zs-light #zs-queue .zs-q-item.zs-q-is-urgent { background: rgba(4, 120, 87, 0.07); border-color: rgba(4, 120, 87, 0.45); }
-html.zs-light #zs-queue .zs-q-urgent { color: #047857; }
-html.zs-light #zs-queue .zs-q-icon:hover:not(:disabled) { background: rgba(0, 0, 0, 0.06); color: #0b1020; }
-html.zs-light #zs-queue .zs-q-now:hover:not(:disabled) { color: #047857; }
-html.zs-light #zs-queue .zs-q-del:hover:not(:disabled) { color: #be123c; }
-html.zs-light #zs-queue textarea { background: #ffffff; color: #0b1020; border-color: rgba(0, 0, 0, 0.18); }
-html.zs-light #zs-queue textarea::placeholder { color: #6b7590; }
-html.zs-light #zs-queue textarea:focus { border-color: #047857; }
-html.zs-light #zs-queue button:focus-visible,
-html.zs-light #zs-queue textarea:focus-visible { outline-color: #047857; }
-html.zs-light #zs-queue .zs-q-add { color: #047857; border-color: rgba(4, 120, 87, 0.55); }
-html.zs-light #zs-queue .zs-q-send { background: #047857; color: #ffffff; }
-html.zs-light #zs-queue .zs-q-send:hover:not(:disabled) { background: #065f46; }
-html.zs-light #zs-queue .zs-q-send:disabled { background: rgba(0, 0, 0, 0.06); color: rgba(11, 16, 32, 0.4); }
+/* Narrow composer: the labels give way to the text box. */
+#zs-queue.zs-q-narrow .zs-q-send span,
+#zs-queue.zs-q-narrow .zs-q-urgent { display: none; }
+#zs-queue.zs-q-narrow .zs-q-send { padding: 0 8px; }

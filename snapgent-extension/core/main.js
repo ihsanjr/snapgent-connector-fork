@@ -5351,6 +5351,7 @@
       const h = qp.offsetHeight;
       qp.style.left = Math.round(left) + "px";
       qp.style.width = qp.classList.contains("zs-q-collapsed") ? "" : Math.round(width) + "px";
+      qp.classList.toggle("zs-q-narrow", width < 520);
       qp.style.top = Math.max(4, Math.round(top - h - 6)) + "px";
     }
 
@@ -6004,8 +6005,7 @@
         listEl = el("div", "zs-q-list", { role: "list" });
 
         const row = el("div", "zs-q-row");
-        inputEl = el("textarea", "", { rows: "1", "aria-label": "Message for the agent",
-          placeholder: "Message for the agent · Enter queue · Ctrl+Enter send now" });
+        inputEl = el("textarea", "", { rows: "1", "aria-label": "Message for the agent" });
         inputEl.id = "zs-q-input";
         inputEl.addEventListener("keydown", (e) => {
           e.stopPropagation();
@@ -6016,7 +6016,7 @@
         inputEl.addEventListener("keyup", stopKey);
         inputEl.addEventListener("keypress", stopKey);
         inputEl.addEventListener("paste", stopKey);
-        inputEl.addEventListener("input", autoGrow);
+        inputEl.addEventListener("input", () => { autoGrow(); markText(); });
         addBtn = el("button", "zs-q-btn zs-q-add", { type: "button" });
         addBtn.textContent = "Queue";
         addBtn.addEventListener("click", () => submit(false));
@@ -6039,8 +6039,14 @@
         collapsed = !!on;
         queuePanel.classList.toggle("zs-q-collapsed", collapsed);
         toggleBtn.setAttribute("aria-expanded", String(!collapsed));
+        toggleBtn.setAttribute("aria-label", collapsed ? "Show the message queue" : "Hide the message queue");
         toggleBtn.title = collapsed ? "Show the queue" : "Hide the queue";
         if (persist) { try { chrome.storage.local.set({ [QUEUE_COLLAPSED_KEY]: collapsed }); } catch { } }
+      }
+
+      // Colour points at the send button only when there is something to send.
+      function markText() {
+        queuePanel.classList.toggle("zs-q-has-text", !!inputEl.value.trim());
       }
 
       function autoGrow() {
@@ -6062,6 +6068,7 @@
         if (!it) { hint(`The queue is full (${q.max}).`); return; }
         inputEl.value = "";
         autoGrow();
+        markText();
         // Idle session: nothing will end a loop to flush it, so go now (the
         // flush still honours a pause after Stop or an error).
         if (now) sendNow(it.id);
@@ -6140,6 +6147,9 @@
         const items = q.list();
         const urgent = items.filter((it) => it.urgent).length;
         const paused = q.isPaused();
+        queuePanel.classList.toggle("zs-q-empty", !items.length);
+        const prompt = A.started ? "Message the agent. Enter queues, Ctrl+Enter sends now" : "Queue a message for when the agent starts";
+        if (inputEl.placeholder !== prompt) inputEl.placeholder = prompt;
         countEl.textContent = items.length ? String(items.length) : "";
         countEl.hidden = !items.length;
         qStateEl.textContent = paused && items.length ? "Paused"

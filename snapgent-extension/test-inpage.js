@@ -149,5 +149,22 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
     /Connecting…/.test(main) && /statusKnown/.test(main));
 }
 
+// ── The queue panel ────────────────────────────────────────────────────────
+//     Always on screen by the user's own choice (2026-12-02), so it has to be
+//     small while it holds nothing: one row, not a header plus a row.
+{
+  const slim = "#zs-queue.zs-q-empty:not(.zs-q-collapsed):not([hidden])";
+  ok("an empty queue is a single row", rule(slim).display === "grid" &&
+    /classList\.toggle\("zs-q-empty", !items\.length\)/.test(main));
+  ok("the slim row never beats [hidden]",
+    ![...bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)].some((m) => /display:\s*(grid|flex)/.test(m[2]) &&
+      m[1].split(",").some((s) => /^\s*#zs-queue\.[\w.:()-]+\s*$/.test(s) && !/:not\(\[hidden\]\)/.test(s))));
+  ok("Send now is mint only when there is something to send",
+    rule("#zs-queue:not(.zs-q-has-text) .zs-q-send").background === "var(--zs-fill-2)" &&
+    /classList\.toggle\("zs-q-has-text"/.test(main));
+  ok("the queue panel is drawn with the shared tokens",
+    rule("#zs-queue").background === "var(--zs-surface)" && rule("#zs-queue").color === "var(--zs-fg)");
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
