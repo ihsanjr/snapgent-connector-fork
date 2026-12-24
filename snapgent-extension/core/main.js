@@ -1716,6 +1716,8 @@
     return `ERROR calling '${name}': ${r.error}\nRead the error carefully, fix the call or try a different approach.`;
   }
 
+  // What the agent did in this page, for the bar and the cards (core/steps.js).
+  const steps = ZSSteps.create();
   // What a call is about ("src/core/parser.ts"), for its card.
   const argSummary = (call) => ZSSteps.target(call);
 
@@ -2084,6 +2086,8 @@
           }
           // Loading chip with the real args (loop owns this item from here).
           decorate.toolBox(res.item, call.tool, "run", argSummary(call), true, callBody(call), category);
+          const stepId = steps.open({ key: P.conversationKey(), turn: turnKey(res.item), name: call.tool,
+            target: argSummary(call), sent: callBody(call), category });
           A.toolSettle = null; // a fresh call: no settled outcome yet
           A.toolRunning = true;
           A.toolStart = Date.now();
@@ -2117,6 +2121,7 @@
             // stopped call still going green a moment later).
             if (res.item) { res.item.dataset.zStopped = "1"; rememberHalted(res.item); }
             decorate.toolBox(res.item, call.tool, "err", "stopped", true, "", category);
+            steps.settle(stepId, { phase: "stopped", ms: A.toolMs });
             break;
           }
           const isErr = feedbackIsError(feedback);
@@ -2147,6 +2152,8 @@
           const runStats = ZSGuard.formatRunStats({ chars: A.toolChars, ms: A.toolMs, tokIn: A.toolTokIn });
           const doneSummary = settledDetail(call, feedback);
           const doneDetail = runStats ? (doneSummary ? `${doneSummary} · ${runStats}` : runStats) : doneSummary;
+          steps.settle(stepId, { phase: isErr ? "err" : "done", detail: doneSummary, returned: outBody,
+            tokIn: A.toolTokIn, tokOut: ZSGuard.tokensFromChars(A.toolChars), ms: A.toolMs });
           decorate.toolBox(res.item, call.tool, isErr ? "err" : "done", doneDetail,
             true, outBody, resultCat);
           // Snapshot the settled outcome. If the site swaps this turn's DOM node
@@ -2207,6 +2214,7 @@
       ui.banner("warn", "Internal loop error", String((e && e.message) || e));
     } finally {
       clearPendingTurnObserver();
+      steps.closeOpen("stopped"); // an error or a chat left behind: nothing runs any more
       A.queueClean = !A.stop && !A.userStopped && !A.lastError && !A.subagent; A.running = false;
       A.stop = false;
       // Keep the "Stopping…" state while the site's stream is still draining
@@ -3109,12 +3117,14 @@
     gear: SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.82 1.17V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15H4.5a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 6 8a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 11 4.6h.09A1.65 1.65 0 0 0 12 3.09 2 2 0 0 1 16 3v.09A1.65 1.65 0 0 0 19 4.6l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21.4 11h.1a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.5 1z"/>'),
   };
   const SPIN = '<span class="zs-spin"></span>';
+  const STOPPED_ICON = SVG('<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>');
   const TICK_ICON = SVG('<polyline points="20 6 9 17 4 12"/>');
   const OUT_ICON = SVG('<path d="M7 17 17 7"/><path d="M9 7h8v8"/>');
   const SKILL_ICON = SVG('<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>');
   const TUNE_ICON = SVG('<path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/>');
   const INFO_ICON = SVG('<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8v.1"/>');
   const GROW_ICON = SVG('<path d="M14 4h6v6"/><path d="M20 4l-7 7"/><path d="M10 20H4v-6"/><path d="M4 20l7-7"/>');
+  const STEPS_ICON = SVG('<path d="M10 6h10"/><path d="M10 12h10"/><path d="M10 18h10"/><path d="m3.5 6 1.2 1.2L7 5"/><path d="m3.5 12 1.2 1.2L7 11"/><path d="M4.5 18h1"/>');
   const COPY_ICON = SVG('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>');
 
   function iconFor(category, phase) {
@@ -4044,7 +4054,7 @@
     let root, bar, stateEl, actionBtn, stopBtn, targetSelect, switchBtn, menuEl, unstableEl, hideBtn, dotBtn;
     let hudHidden = false; // collapsed status card → round button (persisted)
     let queuePanel = null; // #zs-queue, built by queueApi, placed by placeQueue()
-    let targetBtn, targetMenuEl;
+    let targetBtn, targetMenuEl, stepsBtn, stepsMenuEl;
     let cover, coverRaf, barRaf;
     let openMenuFn = null; // set by build(); lets the popup force the panel open via runtime message
     let bridgeOk = false, workspaceReady = false, workspaceProbePending = false, workspaceProbeAt = 0;
@@ -4052,27 +4062,32 @@
     let studioDown = false, placeDown = false, appDown = false, addonOk = false, studioProcUp = false;
     let wasConnected = false, bridgeBannerEl = null;
 
-    function positionMenu(anchor) {
-      if (!menuEl || menuEl.hidden) return;
-      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-      const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
-      const menuWidth = Math.min(menuEl.offsetWidth || 274, viewportWidth - 16);
-      const left = Math.max(8, Math.min(anchor.right - menuWidth, viewportWidth - menuWidth - 8));
-      const spaceAbove = anchor.top - 16;
-      if (menuSpot(menuEl.scrollHeight + 2, spaceAbove, viewportHeight - anchor.bottom - 14) === "above") {
-        menuEl.style.left = `${Math.round(left)}px`;
-        menuEl.style.right = "auto";
-        menuEl.style.top = "auto";
-        menuEl.style.bottom = `${Math.round(viewportHeight - anchor.top + 6)}px`;
-        menuEl.style.maxHeight = `${Math.max(100, Math.min(spaceAbove, viewportHeight - 16))}px`;
+    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    // Puts a menu above what opened it, or below it (see menuSpot), lined up with
+    // its left edge or, with `toRight`, its right one, and always on the screen.
+    function placeMenu(el, a, toRight) {
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const vh = document.documentElement.clientHeight || window.innerHeight;
+      const w = Math.min(el.offsetWidth || 270, vw - 16);
+      const left = Math.max(8, Math.min(toRight ? a.right - w : a.left, vw - w - 8));
+      const above = a.top - 16;
+      el.style.left = `${Math.round(left)}px`;
+      el.style.right = "auto";
+      if (menuSpot(el.scrollHeight + 2, above, vh - a.bottom - 14) === "above") {
+        el.style.top = "auto";
+        el.style.bottom = `${Math.round(vh - a.top + 6)}px`;
+        el.style.maxHeight = `${Math.max(100, Math.min(above, vh - 16))}px`;
       } else {
-        const top = Math.min(viewportHeight - 108, anchor.bottom + 6);
-        menuEl.style.left = `${Math.round(left)}px`;
-        menuEl.style.right = "auto";
-        menuEl.style.top = `${Math.round(top)}px`;
-        menuEl.style.bottom = "auto";
-        menuEl.style.maxHeight = `${Math.max(100, viewportHeight - top - 8)}px`;
+        const top = Math.min(vh - 108, a.bottom + 6);
+        el.style.top = `${Math.round(top)}px`;
+        el.style.bottom = "auto";
+        el.style.maxHeight = `${Math.max(100, vh - top - 8)}px`;
       }
+    }
+    // The Switch AI menu lines up with the bar; placeBar() calls this every frame.
+    function positionMenu(anchor) {
+      if (menuEl && !menuEl.hidden) placeMenu(menuEl, anchor, true);
     }
 
     // Which item an arrow key goes to, by where the items are on screen, so a
@@ -4096,12 +4111,39 @@
       return best;
     }
 
+    // The menus of the bar: { el, btn, also } with `also` a second thing that
+    // opens it. One is open at a time.
+    const menus = [];
     // The one place that opens and closes a bar menu, so its button always says
     // whether it is open. Runs every frame while the bar is hidden: no needless writes.
     function setMenu(el, open) {
       if (!el || el.hidden === !open) return;
       el.hidden = !open;
-      (el === menuEl ? switchBtn : targetBtn).setAttribute("aria-expanded", String(!!open));
+      const m = menus.find((x) => x.el === el);
+      if (m) m.btn.setAttribute("aria-expanded", String(!!open));
+    }
+    function closeMenus(but) {
+      for (const m of menus) if (m.el !== but) setMenu(m.el, false);
+    }
+    // Gives a menu its button. `render` fills it on opening; `place` positions it
+    // every frame while it is open (the Switch AI menu is placed by placeBar).
+    function addMenu({ el, btn, also, render, place }) {
+      menus.push({ el, btn, also });
+      const tick = () => { if (!el.hidden) { place(); requestAnimationFrame(tick); } };
+      const toggle = (e) => {
+        if (e) e.stopPropagation();
+        closeMenus(el);
+        setMenu(el, el.hidden);
+        if (el.hidden) return;
+        render();
+        if (place) tick();
+      };
+      btn.addEventListener("click", toggle);
+      document.addEventListener("click", (e) => {
+        if (!el.hidden && ![el, btn, also].some((x) => x && x.contains(e.target))) setMenu(el, false);
+      }, true);
+      wireMenu(el, btn);
+      return toggle;
     }
 
     // Above the bar when the menu fits there, else wherever there is more room.
@@ -4150,6 +4192,7 @@
       root.innerHTML = `
         <div id="zs-bar" role="group" aria-label="Sub-In Connect">
           <span id="zs-state" role="status"></span>
+          <button id="zs-steps" type="button" hidden aria-haspopup="dialog" aria-expanded="false">${STEPS_ICON}<span class="zs-steps-n"></span></button>
           ${P.unstableWarning ? `<button id="zs-unstable" type="button" aria-label="This site may be unstable. Show why" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12 17.4v.1"/></svg></button>` : ""}
           <div class="zs-target-wrap" title="Choose which MCP server receives commands">
             <select id="zs-target" aria-label="MCP target" hidden tabindex="-1">
@@ -4167,6 +4210,7 @@
         <button id="zs-dot" type="button" hidden aria-label="Show Sub-In Connect status" title="Show Sub-In Connect status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
         <div id="zs-menu" role="dialog" aria-label="Switch AI and options" hidden></div>
         <div id="zs-target-menu" role="menu" aria-label="MCP target" hidden></div>
+        <div id="zs-steps-menu" role="dialog" aria-label="Steps of the agent in this chat" hidden></div>
       `;
       document.documentElement.appendChild(root);
       bar = root.querySelector("#zs-bar");
@@ -4176,6 +4220,8 @@
       targetSelect = root.querySelector("#zs-target");
       targetBtn = root.querySelector("#zs-target-btn");
       targetMenuEl = root.querySelector("#zs-target-menu");
+      stepsBtn = root.querySelector("#zs-steps");
+      stepsMenuEl = root.querySelector("#zs-steps-menu");
       switchBtn = root.querySelector("#zs-switch");
       hideBtn = root.querySelector("#zs-bar-hide");
       dotBtn = root.querySelector("#zs-dot");
@@ -4185,8 +4231,7 @@
           bar.style.display = hudHidden ? "none" : "flex";
         }
         if (dotBtn) dotBtn.hidden = !hudHidden;
-        if (hudHidden) setMenu(menuEl, false);
-        if (hudHidden) setMenu(targetMenuEl, false);
+        if (hudHidden) closeMenus();
       };
       const persistHud = () => {
         try { chrome.storage.local.set({ [HUD_HIDDEN_KEY]: hudHidden }); } catch {}
@@ -4234,25 +4279,13 @@
       menuEl = root.querySelector("#zs-menu");
       // Custom MCP target dropdown (same look as the Switch AI menu). The hidden
       // <select> stays the data source so the existing change handler is reused.
-      const targetTick = () => {
-        if (targetMenuEl.hidden) return;
-        positionTargetMenu();
-        requestAnimationFrame(targetTick);
-      };
-      targetBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        setMenu(menuEl, false);
-        setMenu(targetMenuEl, targetMenuEl.hidden);
-        if (!targetMenuEl.hidden) {
-          renderTargetMenu();
-          positionTargetMenu();
-          requestAnimationFrame(targetTick);
-        }
-      });
-      document.addEventListener("click", (e) => {
-        if (targetMenuEl.hidden) return;
-        if (!targetMenuEl.contains(e.target) && !targetBtn.contains(e.target)) setMenu(targetMenuEl, false);
-      }, true);
+      addMenu({ el: targetMenuEl, btn: targetBtn, render: renderTargetMenu,
+        place: () => placeMenu(targetMenuEl, targetBtn.getBoundingClientRect()) });
+      const toggleSteps = addMenu({ el: stepsMenuEl, btn: stepsBtn, also: stateEl, render: openSteps,
+        place: () => placeMenu(stepsMenuEl, bar.getBoundingClientRect()) });
+      // The state is a status line, not a button; a click on it is a shortcut.
+      stateEl.addEventListener("click", (e) => { if (!stepsBtn.hidden) toggleSteps(e); });
+      steps.onChange(() => { updateStepsBtn(true); renderSteps(); });
       bar.classList.add(`zs-prov-${P.id}`); // lets CSS tune per-site (e.g. font)
       // Provider hook on <html> so overlay.css can tune site-specific CHIP layout
       // (not just the bar). Meta's turn root is full-width with the reply in a
@@ -4283,9 +4316,8 @@
       buildMenu();
       // Both bar controls open the same panel; the heart lands on the Support
       // section (last), the model button opens at the top with Switch AI.
-      const toggleMenu = (toSupport) => {
-        setMenu(menuEl, menuEl.hidden);
-        if (!menuEl.hidden) {
+      let toSupport = false;
+      const toggleMenu = addMenu({ el: menuEl, btn: switchBtn, render: () => {
           // Rebuild on every open, not just once at page load: the initial
           // buildMenu() call runs before the bridge status (server list/health)
           // has arrived, so the very first render always shows an empty/stale
@@ -4301,18 +4333,10 @@
           // scroll room by the time we set scrollTop.
           requestAnimationFrame(() => {
             if (!menuEl.hidden) menuEl.scrollTop = toSupport ? menuEl.scrollHeight : 0;
+            toSupport = false;
           });
-        }
-      };
-      switchBtn.addEventListener("click", (e) => { e.stopPropagation(); setMenu(targetMenuEl, false); toggleMenu(false); });
-      wireMenu(menuEl, switchBtn);
-      wireMenu(targetMenuEl, targetBtn);
-      openMenuFn = (toSupport) => { if (menuEl.hidden) toggleMenu(toSupport); };
-      document.addEventListener("click", (e) => {
-        if (menuEl.hidden) return;
-        if (!menuEl.contains(e.target) && !switchBtn.contains(e.target))
-          setMenu(menuEl, false);
-      }, true);
+      } });
+      openMenuFn = (support) => { if (menuEl.hidden) { toSupport = !!support; toggleMenu(); } };
 
       applyTheme();
       setInterval(applyTheme, 2000); // follow the host page toggling its theme
@@ -4436,7 +4460,6 @@
 
     function renderTargetMenu() {
       if (!targetMenuEl || !targetSelect) return;
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       // Skip the rewrite when nothing changed: periodic status updates call
       // setTarget() -> renderTargetMenu() and would otherwise destroy the buttons
       // between mouse-down and mouse-up, so the click never fires.
@@ -4471,28 +4494,144 @@
         }));
     }
 
-    function positionTargetMenu() {
-      if (!targetMenuEl || targetMenuEl.hidden || !targetBtn) return;
-      const a = targetBtn.getBoundingClientRect();
-      const vw = document.documentElement.clientWidth || window.innerWidth;
-      const vh = document.documentElement.clientHeight || window.innerHeight;
-      const w = Math.min(targetMenuEl.offsetWidth || 220, vw - 16);
-      const left = Math.max(8, Math.min(a.left, vw - w - 8));
-      const spaceAbove = a.top - 16;
-      const spot = menuSpot(targetMenuEl.scrollHeight + 2, spaceAbove, vh - a.bottom - 14);
-      targetMenuEl.style.left = `${Math.round(left)}px`;
-      targetMenuEl.style.right = "auto";
-      if (spot === "above") {
-        targetMenuEl.style.top = "auto";
-        targetMenuEl.style.bottom = `${Math.round(vh - a.top + 6)}px`;
-        targetMenuEl.style.maxHeight = `${Math.max(100, Math.min(spaceAbove, vh - 16))}px`;
-      } else {
-        const top = Math.min(vh - 108, a.bottom + 6);
-        targetMenuEl.style.top = `${Math.round(top)}px`;
-        targetMenuEl.style.bottom = "auto";
-        targetMenuEl.style.maxHeight = `${Math.max(100, vh - top - 8)}px`;
+    // ── The steps of the agent in this chat ─────────────────────────────────
+    let stepsCountAt = 0, stepsFailedOnly = false;
+
+    // What this page ran, and before that what only the chat itself still shows:
+    // a reload empties the record, the cards stay.
+    function chatSteps() {
+      try {
+        const own = steps.list(P.conversationKey());
+        const known = new Set(own.map((s) => s.turn));
+        const older = [];
+        const items = P.allItems();
+        const set = new Set(items);
+        for (const item of items) {
+          const phase = item.dataset && item.dataset.zphase;
+          if ((phase !== "done" && phase !== "err") || !P.isAssistantItem(item)) continue;
+          const turn = turnKey(item);
+          if (known.has(turn)) break;
+          const chip = ownChip(item, set);
+          const text = (sel) => ((chip && chip.querySelector(sel)) || {}).textContent || "";
+          const name = text(".zs-chip-tx");
+          if (!name || name === "Loading commands") continue;
+          const detail = text(".zs-chip-main");
+          older.push({ id: 0, turn, name, target: "", detail, phase: detail === "stopped" ? "stopped" : phase, ms: 0, tokOut: 0, sent: "", returned: "" });
+        }
+        return [...older, ...own];
+      } catch { return []; }
+    }
+
+    // The button in the bar: how many steps, and a red mark when one failed.
+    // renderBar() runs on every page change, the count once a second will do.
+    function updateStepsBtn(now) {
+      if (!stepsBtn || (!now && Date.now() - stepsCountAt < 1000)) return;
+      stepsCountAt = Date.now();
+      const sum = ZSSteps.summary(chatSteps());
+      if (stepsBtn.hidden !== !sum.total) stepsBtn.hidden = !sum.total;
+      if (!sum.total) { setMenu(stepsMenuEl, false); return; }
+      const words = `${sum.total} step${sum.total === 1 ? "" : "s"}${sum.failed ? `, ${sum.failed} failed` : ""}`;
+      if (stepsBtn.title === words) return;
+      stepsBtn.title = words;
+      stepsBtn.setAttribute("aria-label", `${words}. Show the list`);
+      stepsBtn.dataset.failed = sum.failed ? "1" : "";
+      stepsBtn.querySelector(".zs-steps-n").textContent = sum.total;
+    }
+
+    function openSteps() {
+      stepsMenuEl.dataset.sig = "";
+      stepsFailedOnly = false;
+      renderSteps();
+      const beat = setInterval(() => {
+        if (stepsMenuEl.hidden) clearInterval(beat);
+        else renderSteps();
+      }, 500);
+    }
+
+    function renderSteps() {
+      if (!stepsMenuEl || stepsMenuEl.hidden) return;
+      const all = chatSteps();
+      const sum = ZSSteps.summary(all);
+      if (!sum.failed) stepsFailedOnly = false;
+      const list = stepsFailedOnly ? all.filter((s) => s.phase === "err") : all;
+      const sig = `${stepsFailedOnly}|${sum.failed}|` + list.map((s) => `${s.turn}:${s.id}:${s.phase}`).join(",");
+      if (stepsMenuEl.dataset.sig === sig) {
+        // Nothing but the clock moved: write only the numbers.
+        const put = (el, text) => { if (el && el.textContent !== text) el.textContent = text; };
+        put(stepsMenuEl.querySelector(".zs-steps-sum"), ZSSteps.summaryLine(sum));
+        const live = list.find((s) => s.phase === "run");
+        if (live) put(stepsMenuEl.querySelector(".zs-step.run .zs-step-ms"), ZSSteps.duration(live.ms));
+        return;
+      }
+      const old = stepsMenuEl.querySelector(".zs-steps-list");
+      const atEnd = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 24;
+      const from = old ? old.scrollTop : 0;
+      const active = document.activeElement;
+      const at = active && stepsMenuEl.contains(active) ? [...stepsMenuEl.querySelectorAll("button")].indexOf(active) : -1;
+      stepsMenuEl.dataset.sig = sig;
+      const rows = list.map((s, i) => {
+        const failed = s.phase === "err";
+        const about = failed ? s.target : (s.phase === "done" && s.detail) || s.target;
+        const word = { run: "Running", done: "Done", err: "Failed", stopped: "Stopped" }[s.phase];
+        return `<button type="button" class="zs-step ${s.phase}" data-i="${i}"><span class="zs-step-ic" role="img" aria-label="${word}">${s.phase === "stopped" ? STOPPED_ICON : iconFor("", s.phase)}</span>` +
+          `<span class="zs-step-name">${esc(s.name)}</span><span class="zs-step-what">${esc(about || (failed ? "" : s.detail))}</span>` +
+          `<span class="zs-step-ms">${s.ms ? ZSSteps.duration(s.ms) : ""}</span>` +
+          `${failed && s.detail ? `<span class="zs-step-why">${esc(s.detail)}</span>` : ""}</button>`;
+      }).join("");
+      stepsMenuEl.innerHTML =
+        `<div class="zs-steps-head"><div class="zs-steps-tl"><span class="zs-menu-logo">Steps</span><span class="zs-steps-sum">${esc(ZSSteps.summaryLine(sum))}</span></div>` +
+        `${sum.failed ? `<button type="button" class="zs-btn zs-btn-quiet" id="zs-steps-failed" aria-pressed="${stepsFailedOnly}">Failed only</button>` : ""}` +
+        `<button type="button" class="zs-btn zs-btn-quiet" id="zs-steps-copy" ${sum.total ? "" : "disabled"}>${COPY_ICON}<span>Copy log</span></button></div>` +
+        `<div class="zs-steps-list">${rows || `<p class="zs-steps-none">No steps in this chat yet. Every command the agent runs shows up here.</p>`}</div>`;
+      const box = stepsMenuEl.querySelector(".zs-steps-list");
+      box.scrollTop = atEnd ? box.scrollHeight : from;
+      box.querySelectorAll(".zs-step").forEach((b) => b.addEventListener("click", () => showStep(list[+b.dataset.i])));
+      const only = stepsMenuEl.querySelector("#zs-steps-failed");
+      if (only) only.addEventListener("click", () => { stepsFailedOnly = !stepsFailedOnly; renderSteps(); });
+      const copy = stepsMenuEl.querySelector("#zs-steps-copy");
+      copy.addEventListener("click", () => {
+        const say = (words) => {
+          const tx = copy.querySelector("span");
+          tx.textContent = words;
+          setTimeout(() => { tx.textContent = "Copy log"; }, 1600);
+        };
+        navigator.clipboard.writeText(ZSSteps.log(chatSteps(), P.displayName || P.id)).then(() => say("Copied"), () => say("Copy failed"));
+      });
+      if (at >= 0) {
+        const all2 = stepsMenuEl.querySelectorAll("button");
+        const to = all2[Math.min(at, all2.length - 1)];
+        if (to) to.focus({ preventScroll: true });
       }
     }
+
+    // To the card of a step, opened; when the site no longer shows that part of
+    // the chat, what the step held.
+    function showStep(step) {
+      setMenu(stepsMenuEl, false);
+      const item = P.allItems().find((it) => P.isAssistantItem(it) && turnKey(it) === step.turn);
+      const chip = item && ownChip(item);
+      const head = chip && chip.querySelector(".zs-chip-head");
+      // Some sites number a turn by its place, and places move: check the name too.
+      if (head && head.querySelector(".zs-chip-tx").textContent === step.name) {
+        if (head.getAttribute("role") && !chip.classList.contains("open")) head.click();
+        const calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        chip.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+        head.focus({ preventScroll: true });
+        chip.dataset.zping = "1";
+        setTimeout(() => { delete chip.dataset.zping; }, 1800);
+      } else openStep(step);
+    }
+
+    function openStep(step) {
+      const { show } = openPanel();
+      const part = (label, text) => (text ? `<div class="zs-sec-label">${label}</div><pre class="zs-step-pre">${esc(text)}</pre>` : "");
+      show(esc(step.name),
+        `<div class="zs-panel-body">` +
+        `<div class="zs-mcp-pop-note">${esc([step.target || step.detail, step.phase === "err" ? step.detail : "", step.ms ? ZSSteps.duration(step.ms) : ""].filter((x, i, a) => x && a.indexOf(x) === i).join(" · "))}</div>` +
+        (part("Sent", step.sent) + part("Returned", step.returned) || `<div class="zs-mcp-pop-note">This page was reloaded since, so what it sent and got back is only in the chat.</div>`) +
+        `</div>`);
+    }
+
     // ── The "more" menu (⋯) ─────────────────────────────────────────────────
     // One popover holding every secondary control. Opens above the bar.
     // ── MCP settings popup (toggle which servers are enabled) ───────────────
@@ -4576,7 +4715,6 @@
     }
 
     function openMcpSettings() {
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       const rows = allMcpOptions()
         .map((o) => toggleRow(esc(o.name), esc(serverMeta(o.id)), `data-id="${esc(o.id)}"`, isMcpEnabled(o.id))).join("");
       const { pop, show } = openPanel(() => {
@@ -4627,7 +4765,6 @@
 
     // ── Skills settings popup (toggle which workspace skills are listed) ────
     function openSkillsSettings() {
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       const { pop, show } = openPanel();
       let mode = "list"; // "list" | "paste" | "review"
       let draft = "";
@@ -4745,7 +4882,6 @@
     // this only needs to be right when the menu is built.
     const SKILLS_NOTE = "A change counts from the next chat.";
     function skillsSectionHtml() {
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       const bundled = antislopNames();
       const wsOk = selectedTargetId === "vscode" || selectedTargetId === "antigravity";
       const row = (attrs, name, meta, checked, dim) =>
@@ -4898,6 +5034,7 @@
     function renderBar() {
       if (!bar) return;
       setTarget(selectedTargetId);
+      updateStepsBtn();
       // indicator = an optional leading spinner; msg = the wrappable text.
       let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false, hint = "";
       const toolCount = (n) => (n ? `<span class="zs-state-more"> · ${n} tools</span>` : "");
@@ -5576,8 +5713,7 @@
         bar.style.display = "none";
         clearAnchorPad();
         setRoom(null);
-        setMenu(menuEl, false);
-        setMenu(targetMenuEl, false);
+        closeMenus();
         placeDot();
         return;
       }
@@ -5596,7 +5732,7 @@
         bar.style.display = "none";
         clearAnchorPad();
         setRoom(null);
-        setMenu(menuEl, false);
+        closeMenus();
         return;
       }
 
@@ -5638,7 +5774,7 @@
         bar.classList.add("zs-bar-anchored");
         if (root && bar.parentElement !== root) root.appendChild(bar);
         const r = anchorEl.getBoundingClientRect();
-        if (!r.width) { bar.style.display = "none"; clearAnchorPad(); setRoom(null); setMenu(menuEl, false); return; }
+        if (!r.width) { bar.style.display = "none"; clearAnchorPad(); setRoom(null); closeMenus(); return; }
         bar.style.display = "flex";
         const bh = bar.offsetHeight || 34;
         // P.barDock says how the bar sits on the anchor:
@@ -5682,7 +5818,7 @@
         if (root && bar.parentElement !== root) root.appendChild(bar);
       }
       const f = (P.getEditor && P.getEditor()) || (P.composerFrame && P.composerFrame());
-      if (!f) { bar.style.display = "none"; setMenu(menuEl, false); return; }
+      if (!f) { bar.style.display = "none"; closeMenus(); return; }
       bar.style.display = "flex";
       const r = f.getBoundingClientRect();
       if (!r.width) { bar.style.display = "none"; return; }

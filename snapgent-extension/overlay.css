@@ -73,7 +73,7 @@ html.zs-site-qwen-coder { --zs-card-r: 18px; }
    mounted inside a host container that sets pointer-events: none (e.g.
    Gemini's .input-area-container.is-zero-state only restores pointer-events
    for its own Angular _ngcontent-* children). */
-:is(#zs-bar, #zs-unstable, #zs-menu, #zs-target-menu, #zs-mcp-pop, #zs-setup, .zs-banner, .zs-shot) {
+:is(#zs-bar, #zs-unstable, #zs-menu, #zs-target-menu, #zs-steps-menu, #zs-mcp-pop, #zs-setup, .zs-banner, .zs-shot) {
   pointer-events: auto;
 }
 .input-area-container.hide-input > #zs-bar {
@@ -328,16 +328,24 @@ html.zs-site-aimode #zs-input-cover {
 /* The two selectors: which tools the agent gets, and which AI this is. Quiet
    until hovered, so the main action stands out. */
 .zs-target-wrap { flex: none; position: relative; display: inline-flex; min-width: 0; }
-#zs-target-btn, #zs-switch {
+#zs-target-btn, #zs-switch, #zs-steps {
   flex: none; display: inline-flex; align-items: center; gap: 6px;
   height: 30px; max-width: 170px; min-width: 0; padding: 0 8px;
   background: transparent; color: var(--zs-fg-2);
   border: 0; border-radius: var(--zs-ctl-r);
   font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer;
 }
-#zs-target-btn:hover, #zs-switch:hover,
-#zs-target-btn[aria-expanded="true"], #zs-switch[aria-expanded="true"] {
+#zs-target-btn:hover, #zs-switch:hover, #zs-steps:hover,
+#zs-target-btn[aria-expanded="true"], #zs-switch[aria-expanded="true"], #zs-steps[aria-expanded="true"] {
   background: var(--zs-fill); color: var(--zs-fg);
+}
+/* How many steps the agent took. The red dot: one of them failed. */
+#zs-steps { position: relative; font-variant-numeric: tabular-nums; }
+#zs-steps[hidden] { display: none; }
+#zs-steps svg { width: 16px; height: 16px; color: var(--zs-fg-3); }
+#zs-steps[data-failed="1"]::after {
+  content: ""; position: absolute; left: 20px; top: 5px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--zs-bad); box-shadow: 0 0 0 2px var(--zs-host);
 }
 #zs-target-name, #zs-switch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #zs-bar .zs-pill-ic { width: 15px; height: 15px; color: var(--zs-fg-3); }
@@ -355,7 +363,7 @@ html.zs-site-aimode #zs-input-cover {
    One shell, one kind of row, one kind of button for the target menu, the
    Switch AI menu and the settings and skills panels. Text sizes: 13 for what a
    thing is called, 12 for what is said about it. */
-#zs-menu, #zs-target-menu, .zs-mcp-pop-card, .zs-banner, .zs-toast, #zs-setup, .zs-sa-chip, .zs-shot {
+#zs-menu, #zs-target-menu, #zs-steps-menu, .zs-mcp-pop-card, .zs-banner, .zs-toast, #zs-setup, .zs-sa-chip, .zs-shot {
   box-sizing: border-box;
   background: var(--zs-pop);
   color: var(--zs-fg);
@@ -372,14 +380,15 @@ html.zs-site-aimode #zs-input-cover {
   scrollbar-width: thin;
   scrollbar-color: var(--zs-line-2) transparent;
 }
-#zs-menu, #zs-target-menu {
+#zs-menu, #zs-target-menu, #zs-steps-menu {
   position: fixed; z-index: 2147483647; /* left, top or bottom and max-height are set inline */
   min-width: 0; overflow-y: auto; overscroll-behavior: contain;
   animation: zs-pop 0.14s ease-out;
 }
 #zs-menu { width: min(540px, calc(100vw - 16px)); }
 #zs-target-menu { width: min(270px, calc(100vw - 16px)); }
-#zs-menu[hidden], #zs-target-menu[hidden] { display: none; }
+#zs-steps-menu { width: min(540px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden; }
+#zs-menu[hidden], #zs-target-menu[hidden], #zs-steps-menu[hidden] { display: none; }
 @keyframes zs-pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 
 .zs-menu-head {
@@ -397,6 +406,46 @@ html.zs-site-aimode #zs-input-cover {
   padding: 6px 8px 6px 16px;
   background: var(--zs-pop); border-top: 1px solid var(--zs-line);
   font-size: 12px; color: var(--zs-fg-3);
+}
+
+/* the steps of the agent: a head with the sums, then one line per step */
+.zs-steps-head {
+  flex: none; display: flex; align-items: center; gap: 2px;
+  padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--zs-line);
+}
+.zs-steps-tl { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.zs-steps-sum { font-size: 12px; color: var(--zs-fg-3); font-variant-numeric: tabular-nums; }
+.zs-steps-head .zs-btn[aria-pressed="true"] { background: var(--zs-fill-2); color: var(--zs-fg); }
+.zs-steps-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 8px; }
+.zs-steps-none { margin: 0; padding: 14px 8px; color: var(--zs-fg-2); }
+.zs-step {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box;
+  display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; align-items: center; column-gap: 9px;
+  width: 100%; min-height: 34px; margin: 0; padding: 6px 8px;
+  background: transparent; color: var(--zs-fg); border: 0; border-radius: 10px;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.zs-step:hover { background: var(--zs-fill); }
+.zs-step:focus-visible { outline: 2px solid var(--zs-focus); outline-offset: -2px; }
+.zs-step-ic { display: inline-flex; color: var(--zs-fg-3); }
+.zs-step-ic svg { width: 16px; height: 16px; }
+.zs-step-ic .zs-spin { width: 12px; height: 12px; margin: 2px; }
+.zs-step.done .zs-step-ic { color: var(--zs-accent); }
+.zs-step.err .zs-step-ic { color: var(--zs-bad); }
+.zs-step-name { max-width: 200px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zs-step-what {
+  color: var(--zs-fg-2); font: 12px/1.4 ui-monospace, "Cascadia Code", "Cascadia Mono", monospace;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.zs-step-ms { color: var(--zs-fg-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.zs-step-why {
+  grid-column: 2 / -1; color: var(--zs-fg-2); font-size: 12px; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.zs-step-pre {
+  margin: 0 8px 10px; padding: 10px 12px; max-height: 260px; overflow: auto;
+  background: var(--zs-fill); color: var(--zs-fg); border: 0; border-radius: 10px;
+  font: 12px/1.55 ui-monospace, "Cascadia Code", monospace; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
 /* a place to go: an AI site or an MCP target */
@@ -526,7 +575,7 @@ pre.zs-field { max-height: 240px; overflow: auto; border-color: var(--zs-line); 
 .zs-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .zs-file input::file-selector-button { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
-  #zs-menu, #zs-target-menu, .zs-enter .zs-mcp-pop-card { animation: none; }
+  #zs-menu, #zs-target-menu, #zs-steps-menu, .zs-enter .zs-mcp-pop-card { animation: none; }
   .zs-mcp-toggle, .zs-mcp-toggle::after { transition: none; }
 }
 
@@ -861,6 +910,8 @@ ol.flex-col-reverse > div.w-full:not(.mx-auto) > .zs-chip {
   overflow: hidden;
 }
 .zs-chip:hover { border-color: var(--zs-line-2); }
+/* The card a step in the list led to. */
+.zs-chip[data-zping] { outline: 2px solid var(--zs-focus); outline-offset: 2px; }
 
 /* ChatGPT wraps an injected turn in its own bubble. The card inside already has
    a surface (the blue one for a result), so the wrapper must not add a second.

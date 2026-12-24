@@ -67,5 +67,68 @@ ok("a very long reason is cut", S.reason("ERROR: " + "y".repeat(900)).length <= 
   ok("the loop and a reloaded chat use the same words", (main.match(/settledDetail\(/g) || []).length >= 3);
 }
 
+// ── 5. The record ──────────────────────────────────────────────────────────
+{
+  let now = 1000;
+  const r = S.create({ max: 5, bodyMax: 40, now: () => now });
+  let changes = 0;
+  r.onChange(() => { changes++; });
+  const a = r.open({ key: "/c/1", turn: "k1", name: "read_file", target: "a.ts", sent: '{"path":"a.ts"}' });
+  ok("an open step is running, and the listeners hear of it", r.list("/c/1")[0].phase === "run" && changes === 1);
+  eq("the elapsed time of a running step is live", (now = 1400, r.list("/c/1")[0].ms), 400);
+  r.settle(a, { phase: "done", detail: "a.ts · 6 lines", returned: "x".repeat(90), tokIn: 9, tokOut: 50, ms: 313 });
+  const one = r.list("/c/1")[0];
+  ok("a settled step keeps its words, its numbers and what came back", one.phase === "done" && one.detail === "a.ts · 6 lines" && one.ms === 313 && one.tokOut === 50);
+  ok("a long body is cut, and says so", one.returned.length < 90 && /50 more characters/.test(one.returned));
+  r.settle(a, { phase: "err", detail: "late" });
+  eq("a step settles once", r.list("/c/1")[0].phase, "done");
+
+  r.open({ key: "/c/1", turn: "k2", name: "grep_search", target: "x" });
+  r.open({ key: "/c/1", turn: "k3", name: "get_errors", target: "" });
+  eq("two steps never run at once: the one left behind was stopped", r.list("/c/1")[1].phase, "stopped");
+  r.closeOpen("stopped");
+  ok("the end of a run leaves nothing running", r.list("/c/1").every((s) => s.phase !== "run"));
+  ok("another chat has its own list", r.list("/c/2").length === 0);
+  ok("a caller cannot change the record", (() => { r.list("/c/1")[0].name = "zz"; return r.list("/c/1")[0].name === "read_file"; })());
+  eq("found by its turn, the latest call of that turn", r.byTurn("/c/1", "k2").name, "grep_search");
+  ok("no such turn", r.byTurn("/c/1", "k9") === null && r.byTurn("/c/2", "k1") === null);
+
+  // A new chat has no address until the site gives it one, in the middle of a run.
+  const fresh = S.create({ now: () => now });
+  fresh.settle(fresh.open({ key: "", turn: "k1", name: "one" }), { phase: "done", ms: 5 });
+  fresh.settle(fresh.open({ key: "/c/9", turn: "k2", name: "two" }), { phase: "err", detail: "no", ms: 7 });
+  eq("steps taken before the chat had an address stay with it", fresh.list("/c/9").map((s) => s.name).join(), "one,two");
+  eq("... and the next new chat starts empty", fresh.list("").length, 0);
+
+  for (let i = 0; i < 9; i++) r.settle(r.open({ key: "/c/1", turn: "m" + i, name: "n" + i }), { phase: "done", ms: 1 });
+  ok("the record has an end: the oldest steps go first", r.list("/c/1").length === 5 && r.list("/c/1")[4].name === "n8");
+
+  const sum = S.summary([
+    { phase: "done", ms: 61000, tokIn: 10, tokOut: 1000 }, { phase: "err", ms: 19000, tokIn: 5, tokOut: 200 },
+    { phase: "stopped", ms: 0 }, { phase: "run", ms: 3000 }]);
+  ok("the summary counts steps, failures and time", sum.total === 4 && sum.failed === 1 && sum.ms === 83000 && sum.running === true);
+  eq("... in words", S.summaryLine(sum), "4 steps, 1 failed · 1m 23s of tool time · ~1.2k tokens returned");
+  eq("... for one step", S.summaryLine(S.summary([{ phase: "done", ms: 313 }])), "1 step · 313ms of tool time");
+  eq("... for none", S.summaryLine(S.summary([])), "No steps yet");
+  eq("times", [0, 313, 1400, 59900, 60000, 3725000].map(S.duration).join("|"), "0ms|313ms|1.4s|59.9s|1m 0s|1h 2m");
+
+  const log = S.log([
+    { name: "read_file", phase: "done", detail: "a.ts · 6 lines", ms: 313 },
+    { name: "grep_search", phase: "err", target: "x in src", detail: "no such folder", ms: 320 },
+    { name: "run_command", phase: "stopped", target: "npm test", ms: 2000 }], "Claude");
+  ok("the log reads without the page", log.startsWith("Sub-In Connect, Claude\n3 steps, 1 failed") &&
+    /\n1\. read_file: a\.ts · 6 lines \(313ms\)/.test(log) && /\n2\. grep_search: x in src\n   failed: no such folder \(320ms\)/.test(log) &&
+    /\n3\. run_command: npm test\n   stopped \(2\.0s\)/.test(log));
+}
+
+// ── 6. The loop writes the record ──────────────────────────────────────────
+{
+  const loop = main.slice(main.indexOf("async function agentLoop("), main.indexOf("const halted = new Map()"));
+  ok("the loop opens a step before the call and settles it after", loop.indexOf("steps.open(") > 0 && loop.indexOf("steps.open(") < loop.indexOf("await runTool(") &&
+    loop.indexOf("steps.settle(", loop.indexOf("await runTool(")) > 0);
+  ok("a loop that ends for any reason leaves no step running", /finally \{[\s\S]*steps\.closeOpen\(/.test(loop));
+  ok("the record stays in memory", !/storage[^;]*steps\./.test(main));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

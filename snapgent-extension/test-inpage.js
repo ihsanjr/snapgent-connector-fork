@@ -242,10 +242,12 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
     step(at, 7, "ArrowDown") === 7 && step(at, 0, "ArrowLeft") === 0 && step(at, 7, "ArrowRight") === 7 &&
     step(at, 3, "Home") === 0 && step(at, 3, "End") === 7 && step(at, -1, "ArrowDown") === 0 &&
     step(at, -1, "ArrowUp") === 7 && step([], -1, "ArrowDown") === -1);
-  ok("both bar buttons say whether their menu is open, and Escape closes it",
-    /wireMenu\(menuEl, switchBtn\)/.test(main) && /wireMenu\(targetMenuEl, targetBtn\)/.test(main) &&
-    /function setMenu\(el, open\) \{[\s\S]{0,260}setAttribute\("aria-expanded"/.test(main) && !/(menuEl|targetMenuEl)\.hidden = /.test(main) &&
+  ok("every bar button says whether its menu is open, and Escape closes it",
+    ["menuEl", "targetMenuEl", "stepsMenuEl"].every((m) => new RegExp(`addMenu\\(\\{ el: ${m}, btn: `).test(main)) &&
+    /function setMenu\(el, open\) \{[\s\S]{0,320}setAttribute\("aria-expanded"/.test(main) && !/(menuEl|targetMenuEl|stepsMenuEl)\.hidden = /.test(main) &&
     /e\.key === "Escape"/.test(main));
+  const put = main.slice(main.indexOf("function placeBar()"), main.indexOf("function updateStartGate()"));
+  ok("a bar that goes away takes all of its menus with it", !/setMenu\(/.test(put) && (put.match(/closeMenus\(\)/g) || []).length >= 4);
   ok("an open menu is never under the queue panel", Number(rule("#zs-menu")["z-index"]) > Number(rule("#zs-queue")["z-index"] || 0) &&
     rule("#zs-menu")["z-index"] === rule("#zs-target-menu")["z-index"]);
   {
@@ -268,6 +270,23 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
     /toggleRow\([^\n]*id="zs-bg-sessions"/.test(main));
   ok("the panels carry no inline styles", !/style="/.test(main.slice(main.indexOf("function openMcpSettings"), main.indexOf("function buildMenu"))));
   ok("no entity glyphs stand in for icons", !/&#(9733|9881|10005);|&rarr;/.test(main));
+}
+
+// ── The steps of the session ───────────────────────────────────────────────
+{
+  ok("the bar has a button for the steps, beside the state and not instead of it",
+    /<span id="zs-state" role="status"><\/span>/.test(main) && /<button id="zs-steps" type="button" hidden aria-haspopup="dialog" aria-expanded="false"/.test(main));
+  ok("its panel is a menu like the others", rule("#zs-steps-menu").background === "var(--zs-pop)" &&
+    rule("#zs-steps-menu")["z-index"] === rule("#zs-menu")["z-index"] && /:is\([^)]*#zs-steps-menu[^)]*\) \{\s*pointer-events: auto/.test(bare));
+  const fn = main.slice(main.indexOf("function renderSteps("), main.indexOf("function openStep("));
+  ok("the list is rebuilt when a step changes, not on every beat, so a click lands",
+    /dataset\.sig === sig/.test(fn) && /textContent !== /.test(fn));
+  ok("... keeps its place at the newest step", /scrollTop = /.test(fn) && /scrollHeight/.test(fn));
+  ok("a step leads to its card, or shows what it held when the card is gone",
+    /scrollIntoView\(/.test(main) && /else openStep\(step\)/.test(main));
+  ok("page text never becomes markup in the panel", /esc\(s\.name\)/.test(fn) && /\besc\(/.test(main.slice(main.indexOf("function openStep("), main.indexOf("function openStep(") + 1500)));
+  ok("a failed step gives its reason in the list", /zs-step-why/.test(fn) && rule(".zs-step-why").color === "var(--zs-fg-2)");
+  ok("the log can be copied, with an answer", /ZSSteps\.log\(/.test(main));
 }
 
 // ── Messages, the setup card, the subagent list, the capture preview ───────

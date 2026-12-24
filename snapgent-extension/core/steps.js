@@ -83,7 +83,98 @@ const ZSSteps = (() => {
     return words.join(" ");
   }
 
-  return { target, reason, splitDetail, numbers };
+  // ── The record of a run ──────────────────────────────────────────────────
+  // One step per command the agent ran, in this page's memory only: arguments
+  // and results can hold private text, so they are never written to storage.
+  // A step is { id, key, turn, name, target, category, phase, detail, sent,
+  // returned, tokIn, tokOut, ms }. `key` is the chat, `turn` the reply that held
+  // the command, phase is run, done, err or stopped.
+  function create({ max = 300, bodyMax = 20000, now = Date.now } = {}) {
+    let steps = [];
+    let nextId = 1;
+    const listeners = [];
+    const changed = () => { for (const fn of listeners) { try { fn(); } catch { } } };
+    const body = (v) => {
+      const text = String(v == null ? "" : v);
+      const rest = text.length - bodyMax;
+      return rest > 0 ? `${text.slice(0, bodyMax)}\n… and ${rest} more characters` : text;
+    };
+    const copy = ({ at, ...step }) => ({ ...step, ms: step.phase === "run" ? Math.max(0, now() - at) : step.ms });
+
+    function settle(id, { phase = "done", detail = "", returned = "", tokIn = 0, tokOut = 0, ms = null } = {}) {
+      const step = steps.find((s) => s.id === id);
+      if (!step || step.phase !== "run") return false;
+      Object.assign(step, { phase, detail, returned: body(returned), tokIn, tokOut, ms: ms == null ? Math.max(0, now() - step.at) : ms });
+      changed();
+      return true;
+    }
+    // The loop runs one command at a time, so whatever still runs was left behind.
+    function closeOpen(phase = "stopped", detail = "") {
+      for (const s of steps.filter((x) => x.phase === "run")) settle(s.id, { phase, detail });
+    }
+    function open({ key = "", turn = "", name = "", target: about = "", category = "", sent = "" } = {}) {
+      closeOpen();
+      // A new chat gets its address in the middle of its first run.
+      if (key) for (const s of steps) if (!s.key) s.key = key;
+      const step = { id: nextId++, key: key || "", turn, name, target: about, category, phase: "run",
+        detail: "", sent: body(sent), returned: "", tokIn: 0, tokOut: 0, ms: 0, at: now() };
+      steps.push(step);
+      if (steps.length > max) steps = steps.slice(-max);
+      changed();
+      return step.id;
+    }
+    const of = (key) => steps.filter((s) => s.key === (key || ""));
+    return {
+      open, settle, closeOpen,
+      list: (key) => of(key).map(copy),
+      byTurn(key, turn) {
+        const hit = of(key).filter((s) => s.turn === turn).pop();
+        return hit ? copy(hit) : null;
+      },
+      onChange(fn) { if (typeof fn === "function") listeners.push(fn); },
+    };
+  }
+
+  function duration(ms) {
+    const s = Math.max(0, Number(ms) || 0) / 1000;
+    if (s < 1) return `${Math.round(s * 1000)}ms`;
+    if (s < 60) return `${s.toFixed(1)}s`;
+    const m = Math.floor(s / 60);
+    return m < 60 ? `${m}m ${Math.floor(s % 60)}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
+  const count = (n) => (n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k`);
+
+  function summary(list) {
+    const sum = (k) => list.reduce((n, s) => n + (Number(s[k]) || 0), 0);
+    return {
+      total: list.length, failed: list.filter((s) => s.phase === "err").length,
+      running: list.some((s) => s.phase === "run"), ms: sum("ms"), tokIn: sum("tokIn"), tokOut: sum("tokOut"),
+    };
+  }
+  function summaryLine(sum) {
+    if (!sum.total) return "No steps yet";
+    return [
+      `${sum.total} step${sum.total === 1 ? "" : "s"}${sum.failed ? `, ${sum.failed} failed` : ""}`,
+      sum.ms ? `${duration(sum.ms)} of tool time` : "",
+      sum.tokOut ? `~${count(sum.tokOut)} tokens returned` : "",
+    ].filter(Boolean).join(" · ");
+  }
+  // The steps as text, to paste somewhere else.
+  function log(list, site) {
+    const lines = list.map((s, i) => {
+      const time = s.ms ? ` (${duration(s.ms)})` : "";
+      const head = `${i + 1}. ${s.name}`;
+      if (s.phase === "done" || s.phase === "run") {
+        const said = (s.phase === "done" && s.detail) || s.target;
+        return `${head}${said ? `: ${said}` : ""}${s.phase === "run" ? " (running)" : time}`;
+      }
+      const why = s.phase === "err" ? `failed: ${s.detail || "no reason given"}` : "stopped";
+      return `${head}${s.target ? `: ${s.target}` : ""}\n   ${why}${time}`;
+    });
+    return [`Sub-In Connect${site ? `, ${site}` : ""}`, summaryLine(summary(list)), "", ...lines].join("\n") + "\n";
+  }
+
+  return { target, reason, splitDetail, numbers, create, duration, summary, summaryLine, log };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = ZSSteps;
