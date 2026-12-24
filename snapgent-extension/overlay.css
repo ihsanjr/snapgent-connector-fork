@@ -161,18 +161,12 @@ html.zs-site-qwen-coder { --zs-card-r: 18px; }
 html.zs-site-aimode div[data-xid="aim-mars-turn-root"] {
   padding-bottom: 64px;
 }
-html.zs-site-aimode .zs-banner {
+html.zs-site-aimode .zs-stack {
   top: 68px;
 }
 html.zs-site-aimode #zs-input-cover {
   padding-left: 20px;
-  border: 1px solid rgba(78, 80, 89, 0.9);
-  color: rgba(232, 234, 242, 0.65);
-  font-family: "Google Sans Text", "Google Sans", Roboto, ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
-}
-html.zs-light.zs-site-aimode #zs-input-cover {
-  border-color: rgba(0, 0, 0, 0.14);
-  color: rgba(31, 36, 48, 0.65);
+  border: 1px solid var(--zs-line);
 }
 .zs-cmd-mask .aiModeUiCodeBlock__Container { display: none !important; }
 
@@ -359,7 +353,7 @@ html.zs-light.zs-site-aimode #zs-input-cover {
    One shell, one kind of row, one kind of button for the target menu, the
    Switch AI menu and the settings and skills panels. Text sizes: 13 for what a
    thing is called, 12 for what is said about it. */
-#zs-menu, #zs-target-menu, .zs-mcp-pop-card {
+#zs-menu, #zs-target-menu, .zs-mcp-pop-card, .zs-banner, .zs-toast, #zs-setup, .zs-sa-chip, .zs-shot {
   box-sizing: border-box;
   background: var(--zs-pop);
   color: var(--zs-fg);
@@ -549,8 +543,8 @@ pre.zs-field { max-height: 240px; overflow: auto; border-color: var(--zs-line); 
   box-sizing: border-box; padding-left: 16px;
   border-radius: 14px;
   background: transparent;
-  color: rgba(140, 140, 150, 0.9);
-  font-size: 12px; font-family: ui-sans-serif, "Segoe UI", sans-serif;
+  color: var(--zs-fg-2);
+  font-size: 13px; font-family: var(--zs-font, ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif);
   white-space: nowrap; overflow: hidden;
   /* Capture pointer events: the cover sits over the composer while the agent
      works, so eating clicks/focus stops the user from clicking THROUGH it into
@@ -565,13 +559,13 @@ pre.zs-field { max-height: 240px; overflow: auto; border-color: var(--zs-line); 
    the 200ms meter (<command> · in ~140 tok · 2.1s). The metric line is dimmer
    and tabular so the number does not jitter in width as it counts. */
 #zs-input-cover .zs-cover-main {
-  font-weight: 600;
+  font-weight: 500;
   flex: 0 0 auto;
 }
 #zs-input-cover .zs-cover-sub {
   font-variant-numeric: tabular-nums;
-  color: rgba(150, 150, 162, 0.9);
-  border-left: 1px solid rgba(150, 150, 162, 0.45);
+  color: var(--zs-fg-3);
+  border-left: 1px solid var(--zs-line-2);
   padding-left: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -583,8 +577,8 @@ pre.zs-field { max-height: 240px; overflow: auto; border-color: var(--zs-line); 
    stalled while it was actually working. */
 #zs-input-cover .zs-cover-spin {
   width: 13px; height: 13px; flex: none; border-radius: 50%;
-  border: 2px solid rgba(150, 150, 162, 0.25);
-  border-top-color: #8b8b93;
+  border: 2px solid var(--zs-line-2);
+  border-top-color: var(--zs-fg-2);
   animation: zs-cover-spin 0.7s linear infinite;
 }
 @keyframes zs-cover-spin { to { transform: rotate(360deg); } }
@@ -1064,229 +1058,100 @@ html.zs-site-chatgpt.dark .zs-chip.result .zs-chip-body pre { color: #f6fafe; }
   .zs-spin { animation-duration: 2.4s; }
 }
 
-/* ── toast ─────────────────────────────────────────────────── */
+/* ── messages at the top: one column, newest last ──────────── */
+.zs-stack {
+  position: fixed; left: 50%; top: 16px; z-index: 2147483601; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  width: min(400px, calc(100vw - 24px)); max-height: calc(100vh - 32px);
+  pointer-events: none;
+}
+.zs-banner {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%;
+  padding: 12px 8px 14px 14px;
+  animation: zs-drop 0.18s ease-out;
+}
+@keyframes zs-drop { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+.zs-banner-ic { flex: none; margin-top: 2px; color: var(--zs-fg-2); }
+.zs-banner.warn .zs-banner-ic { color: var(--zs-warn); }
+.zs-banner-ic svg { display: block; width: 17px; height: 17px; }
+.zs-banner-b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.zs-banner-t { font-size: 14px; font-weight: 600; }
+.zs-banner-m { margin-top: 2px; color: var(--zs-fg-2); max-height: 30vh; overflow-y: auto; }
+.zs-banner-m:empty { display: none; }
+.zs-banner-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.zs-banner-acts .zs-btn { font-variant-numeric: tabular-nums; }
+.zs-banner-x { margin: -4px 0; }
 .zs-toast {
-  position: fixed; right: 18px; top: 80px;
-  max-width: 300px; padding: 9px 13px;
-  background: rgba(30, 30, 36, 0.96); color: #e8e8ec;
-  border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px;
-  font-size: 12px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
-  opacity: 0; transform: translateY(8px); transition: all 0.25s ease;
+  max-width: 100%; padding: 9px 14px;
+  opacity: 0; transform: translateY(-6px); transition: opacity 0.2s ease, transform 0.2s ease;
 }
 .zs-toast.show { opacity: 1; transform: translateY(0); }
 
-/* ── subagent live progress tray ───────────────────────────── */
+/* ── subagents at work (bottom right) ──────────────────────── */
 .zs-sa-tray {
-  position: fixed; right: 18px; bottom: 18px;
+  position: fixed; right: 16px; bottom: 16px; z-index: 2147483599;
   display: flex; flex-direction: column; gap: 6px;
-  max-width: 320px; z-index: 2147483599;
+  width: min(320px, calc(100vw - 32px));
   pointer-events: none;
 }
 .zs-sa-chip {
   pointer-events: auto;
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 11px; border-radius: 10px;
-  background: rgba(24, 24, 30, 0.96); color: #ececee;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.42);
-  font-size: 11.5px; line-height: 1.35;
-  transition: opacity 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+  display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px;
+  transition: opacity 0.2s ease, transform 0.2s ease;
 }
-.zs-sa-chip.done { border-color: rgba(34, 197, 94, 0.45); }
-.zs-sa-chip.error { border-color: rgba(239, 68, 68, 0.55); }
-.zs-sa-chip.failover { border-color: rgba(52, 211, 153, 0.55); }
-.zs-sa-chip.cancelled { border-color: rgba(148, 163, 184, 0.45); }
 .zs-sa-chip.fade { opacity: 0; transform: translateY(4px); }
-.zs-sa-dot {
-  width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;
-  background: #38bdf8;
+.zs-sa-dot { flex: none; width: 8px; height: 8px; margin: 0 2px; border-radius: 50%; background: var(--zs-fg-3); }
+.zs-sa-chip.running .zs-sa-dot, .zs-sa-chip:not(.running) .zs-spin { display: none; }
+.zs-sa-chip.done .zs-sa-dot { background: var(--zs-accent); }
+.zs-sa-chip.error .zs-sa-dot { background: var(--zs-bad); }
+.zs-sa-chip.failover .zs-sa-dot { background: var(--zs-warn); }
+.zs-sa-body { flex: 1; min-width: 0; min-height: 32px; display: flex; flex-direction: column; justify-content: center; }
+.zs-sa-top { display: flex; align-items: baseline; gap: 8px; }
+.zs-sa-prov { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zs-sa-meta { flex: none; font-size: 12px; color: var(--zs-fg-3); font-variant-numeric: tabular-nums; }
+.zs-sa-stage { font-size: 12px; color: var(--zs-fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zs-sa-chip.error .zs-sa-stage {
+  color: var(--zs-bad); white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
 }
-.zs-sa-chip.running .zs-sa-dot { background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.8); }
-.zs-sa-chip.done .zs-sa-dot { background: #22c55e; }
-.zs-sa-chip.error .zs-sa-dot { background: #ef4444; }
-.zs-sa-chip.failover .zs-sa-dot { background: #f59e0b; }
-.zs-sa-chip.cancelled .zs-sa-dot { background: #94a3b8; }
-.zs-sa-body { min-width: 0; flex: 1; }
-.zs-sa-top { display: flex; align-items: center; gap: 6px; font-weight: 600; }
-.zs-sa-prov { color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.zs-sa-meta { color: #9ca3af; font-size: 10.5px; margin-left: auto; flex: 0 0 auto; }
-.zs-sa-stage { color: #cbd5e1; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.zs-sa-acts { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
-.zs-sa-btn {
-  border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.06);
-  color: #e5e7eb; border-radius: 6px; padding: 2px 6px;
-  font-size: 10.5px; cursor: pointer; line-height: 1.4;
-}
-.zs-sa-btn:hover { background: rgba(255, 255, 255, 0.14); }
-.zs-sa-btn.stop { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
-.zs-sa-btn.stop:hover { background: rgba(239, 68, 68, 0.18); }
-html.zs-light .zs-sa-chip {
-  background: rgba(255, 255, 255, 0.97); color: #1f2937;
-  border-color: rgba(15, 23, 42, 0.12); box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
-}
-html.zs-light .zs-sa-prov { color: #0f172a; }
-html.zs-light .zs-sa-meta { color: #64748b; }
-html.zs-light .zs-sa-stage { color: #475569; }
-html.zs-light .zs-sa-btn {
-  background: rgba(15, 23, 42, 0.05); color: #334155;
-  border-color: rgba(15, 23, 42, 0.14);
-}
-html.zs-light .zs-sa-btn.stop { color: #b91c1c; border-color: rgba(220, 38, 38, 0.3); }
+.zs-sa-acts { flex: none; display: flex; align-items: center; gap: 2px; }
 
-/* ── banner (errors / limits) ──────────────────────────────── */
-.zs-banner {
-  position: fixed; left: 50%; top: 18px; transform: translateX(-50%);
-  width: min(360px, calc(100vw - 24px)); box-sizing: border-box;
-  padding: 16px 18px; border-radius: 14px;
-  background: #0b0b0c; color: #ececee;
-  border: 1px solid rgba(52, 211, 153, 0.75);
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(52, 211, 153, 0.12);
-  font-size: 13px; z-index: 2147483601;
-  animation: zs-banner-in 0.2s ease-out;
-}
-@keyframes zs-banner-in {
-  from { opacity: 0; transform: translate(-50%, -8px); }
-  to { opacity: 1; transform: translate(-50%, 0); }
-}
-.zs-banner.limit, .zs-banner.warn { border-left: 1px solid rgba(52, 211, 153, 0.75); }
-.zs-banner-t { font-weight: 700; color: #34d399; margin-bottom: 6px; font-size: 13.5px; }
-.zs-banner-m { color: #b4b4bc; line-height: 1.5; margin-bottom: 14px; }
-.zs-banner-acts { display: flex; gap: 8px; }
-.zs-banner-acts button {
-  flex: 1; height: 34px; padding: 0 12px; border: 1px solid rgba(52, 211, 153, 0.75); border-radius: 18px;
-  cursor: pointer; font-size: 12px; font-weight: 700;
-  background: #34d399; color: #000; transition: background 0.14s ease;
-}
-.zs-banner-acts button:hover { background: #6ee7b7; }
-.zs-banner-acts .zs-banner-x { background: transparent; color: #34d399; }
-.zs-banner-acts .zs-banner-x:hover { background: rgba(52, 211, 153, 0.12); }
-html.zs-light .zs-banner {
-  background: #ecfdf5; color: #1f2937; border-color: #34d399;
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.18);
-}
-html.zs-light .zs-banner-t { color: #047857; }
-html.zs-light .zs-banner-m { color: #4b5563; }
-html.zs-light .zs-banner-acts .zs-banner-x { color: #047857; }
-/* ── first-time onboarding card (bridge missing; pinned top-right) ───────── */
+/* ── first run: the bridge has never answered (top right) ──── */
 #zs-setup {
-  position: fixed;
-  top: 18px; right: 18px;
-  width: 288px;
-  padding: 0 0 14px;
-  background: #161618;
-  color: #ececee;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
-  font-size: 12px;
-  z-index: 2147483600;
-  animation: zs-pop 0.2s ease-out;
+  position: fixed; top: 16px; right: 16px; z-index: 2147483600;
+  width: min(340px, calc(100vw - 32px));
+  animation: zs-drop 0.2s ease-out;
 }
-#zs-setup-head {
-  display: flex; align-items: baseline; gap: 7px;
-  padding: 12px 15px 11px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-}
-#zs-setup-logo { font-weight: 700; font-size: 13px; letter-spacing: -0.1px; color: #f4f4f6; }
-#zs-setup-tag { font-size: 10.5px; font-weight: 500; color: #7a7a82; }
-#zs-setup-sub { color: #9a9aa2; font-size: 11.5px; line-height: 1.5; margin: 12px 15px 12px; }
+#zs-setup .zs-mcp-pop-head { padding: 12px 16px; }
+#zs-setup-sub { padding: 12px 16px 6px; color: var(--zs-fg-2); }
 /* the steps ARE a real sequence, so numbered markers earn their place here */
-#zs-setup-steps {
-  list-style: none; margin: 0 15px 13px; padding: 0;
-  counter-reset: zs-step; font-size: 11.5px; line-height: 1.4;
-}
-#zs-setup-steps li {
-  counter-increment: zs-step;
-  display: flex; align-items: flex-start; gap: 10px;
-  padding: 6px 0; color: #cacacf;
-}
-#zs-setup-steps li + li { border-top: 1px solid rgba(255, 255, 255, 0.05); }
-#zs-setup-steps li::before {
-  content: counter(zs-step);
-  flex: none; font-size: 11px; font-weight: 600; color: #7a7a82;
-  min-width: 14px;
-}
+#zs-setup-steps { list-style: none; margin: 0; padding: 0 16px 12px; counter-reset: zs-step; }
+#zs-setup-steps li { counter-increment: zs-step; display: block; position: relative; margin: 0; padding: 5px 0 5px 24px; }
+#zs-setup-steps li::before { content: counter(zs-step); position: absolute; left: 2px; font-weight: 600; color: var(--zs-fg-3); }
 #zs-setup-steps code {
-  background: rgba(255, 255, 255, 0.08); padding: 0 4px; border-radius: 4px;
-  font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 10.5px;
+  padding: 1px 5px; border-radius: 5px; background: var(--zs-fill-2); color: inherit;
+  font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
-.zs-setup-copy-row { display: flex; gap: 6px; margin: 0 15px 10px; }
-.zs-setup-copy-row input {
-  flex: 1; min-width: 0;
-  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 7px; color: #b8b8bf; font-size: 10px;
-  padding: 6px 8px; font-family: ui-monospace, "Cascadia Mono", monospace;
-  outline: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-#zs-setup-copy {
-  background: rgba(255, 255, 255, 0.09); color: #ededf0;
-  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 7px;
-  padding: 6px 11px; font-size: 11px; font-weight: 600; cursor: pointer;
-  white-space: nowrap; transition: background 0.13s ease;
-}
-#zs-setup-copy:hover { background: rgba(255, 255, 255, 0.15); }
-#zs-setup-dismiss {
-  display: block; width: calc(100% - 30px); margin: 0 15px; padding: 8px;
-  border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1);
-  background: transparent; color: #a0a0a8;
-  font-size: 11px; font-weight: 600; cursor: pointer;
-  transition: background 0.13s ease;
-}
-#zs-setup-dismiss:hover { background: rgba(255, 255, 255, 0.06); }
+#zs-setup .zs-panel-foot { padding: 10px 12px; }
 
-/* ── capture preview popup (left-hand, snapgentV3 style) ─────── */
+/* ── latest capture (top left) ─────────────────────────────── */
 .zs-shot {
-  position: fixed; left: 18px; top: 72px; width: 300px; max-width: 32vw;
-  background: #161618; color: #ececee;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
-  z-index: 2147483601; overflow: hidden;
+  position: fixed; left: 16px; top: 72px; z-index: 2147483601;
+  width: 320px; max-width: calc(100vw - 32px); overflow: hidden;
 }
-.zs-shot-hdr {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-}
-.zs-shot-ttl {
-  font-size: 12px; font-weight: 600; color: #ececee;
-  font-family: ui-monospace, "Cascadia Code", monospace;
-}
-.zs-shot-x {
-  background: none; border: none; color: #8b8b93; cursor: pointer;
-  font-size: 13px; line-height: 1; padding: 2px 4px;
-}
-.zs-shot-x:hover { color: #ececee; }
+.zs-shot.zs-shot-big { width: min(1200px, calc(100vw - 32px)); top: 16px; }
+.zs-shot-hdr { display: flex; align-items: center; padding: 6px 6px 6px 14px; border-bottom: 1px solid var(--zs-line); }
+.zs-shot-ttl { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zs-shot-body {
-  padding: 10px; max-height: 70vh; overflow-y: auto;
   display: flex; flex-direction: column; gap: 8px;
+  max-height: 60vh; padding: 10px; overflow-y: auto; overscroll-behavior: contain;
 }
-.zs-shot-img { display: block; width: 100%; height: auto; border-radius: 8px; background: rgba(0, 0, 0, 0.25); }
-html.zs-light .zs-shot { background: #ffffff; color: #1d232e; border-color: rgba(0,0,0,0.1); }
-html.zs-light .zs-shot-hdr { border-bottom-color: rgba(0,0,0,0.08); }
-html.zs-light .zs-shot-ttl { color: #1d232e; }
-
-/* ══════════════════════════════════════════════════════════════
-   LIGHT MODE
-   Toggled by core/main.js adding `.zs-light` to <html> when the host
-   page's effective background is light. Dark mode (the default) is
-   untouched.
-   ══════════════════════════════════════════════════════════════ */
-/* setup card */
-html.zs-light #zs-setup {
-  background: rgba(249, 250, 253, 0.99);
-  color: #1f2430;
-  border-color: rgba(99, 102, 241, 0.30);
-  box-shadow: 0 12px 40px rgba(15, 23, 42, 0.18);
+.zs-shot-big .zs-shot-body { max-height: calc(100vh - 88px); }
+.zs-shot-img { display: block; width: 100%; height: auto; border-radius: 8px; background: var(--zs-fill); }
+@media (prefers-reduced-motion: reduce) {
+  .zs-banner, #zs-setup { animation: none; }
+  .zs-toast, .zs-sa-chip { transition: none; }
 }
-html.zs-light #zs-setup-head { border-bottom-color: rgba(0, 0, 0, 0.08); }
-html.zs-light #zs-setup-logo { color: #1f2430; }
-html.zs-light #zs-setup-tag { color: #8a8a92; }
-html.zs-light #zs-setup-sub { color: #4b5563; }
-html.zs-light #zs-setup-steps li { color: #374151; }
-html.zs-light #zs-setup-steps li + li { border-top-color: rgba(0, 0, 0, 0.06); }
-html.zs-light #zs-setup-steps li::before { color: #8a8a92; }
-html.zs-light #zs-setup-steps code { background: rgba(0, 0, 0, 0.06); }
-html.zs-light #zs-setup-dismiss { border-color: rgba(0, 0, 0, 0.12); color: #4b5563; }
-html.zs-light #zs-setup-dismiss:hover { background: rgba(0, 0, 0, 0.05); }
 
 /* ── ChatGPT tool card: readable in BOTH themes (2026-11-18) ───────────────
    The generic chip theme is amber-on-black, tuned for the dark bars other

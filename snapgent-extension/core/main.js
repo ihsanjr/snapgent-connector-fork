@@ -3113,6 +3113,8 @@
   const OUT_ICON = SVG('<path d="M7 17 17 7"/><path d="M9 7h8v8"/>');
   const SKILL_ICON = SVG('<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>');
   const TUNE_ICON = SVG('<path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/>');
+  const INFO_ICON = SVG('<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8v.1"/>');
+  const GROW_ICON = SVG('<path d="M14 4h6v6"/><path d="M20 4l-7 7"/><path d="M10 20H4v-6"/><path d="M4 20l7-7"/>');
   const COPY_ICON = SVG('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>');
 
   function iconFor(category, phase) {
@@ -4811,29 +4813,35 @@
       setupCard = document.createElement("div");
       setupCard.id = "zs-setup";
       setupCard.hidden = true;
+      setupCard.setAttribute("role", "region");
+      setupCard.setAttribute("aria-label", "Set up Sub-In Connect");
       setupCard.innerHTML =
-        `<div id="zs-setup-head"><span id="zs-setup-logo">Sub-In Connect</span><span id="zs-setup-tag">Setup</span></div>` +
-        `<div id="zs-setup-sub">3 quick steps.</div>` +
+        `<div class="zs-mcp-pop-head"><span>Set up Sub-In Connect</span></div>` +
+        `<div id="zs-setup-sub">The bridge on your computer is not running. It gives this chat its tools.</div>` +
         `<ol id="zs-setup-steps">` +
-        `<li>Open <b>Settings</b></li>` +
-        `<li>Run <code>start.bat</code></li>` +
-        `<li>Press <b>Start</b></li>` +
+        `<li>Download the project from GitHub, if you have not yet</li>` +
+        `<li>Run <code>start.bat</code> and keep it open</li>` +
+        `<li>Come back here and press <b>Start</b></li>` +
         `</ol>` +
-        `<div class="zs-setup-copy-row">` +
-        `<input type="text" id="zs-setup-link" readonly value="${GITHUB_URL}">` +
-        `<button id="zs-setup-copy">Copy</button>` +
-        `</div>` +
-        `<button id="zs-setup-dismiss">OK</button>`;
+        `<div class="zs-panel-foot">` +
+        `<button type="button" class="zs-btn zs-btn-quiet" id="zs-setup-dismiss">Got it</button>` +
+        `<button type="button" class="zs-btn" id="zs-setup-copy">Copy link</button>` +
+        `<button type="button" class="zs-btn zs-btn-main" id="zs-setup-open">Open GitHub</button>` +
+        `</div>`;
       document.documentElement.appendChild(setupCard);
 
+      setupCard.querySelector("#zs-setup-open").addEventListener("click", () => {
+        try { window.open(GITHUB_URL, "_blank", "noopener"); } catch { }
+      });
       setupCard.querySelector("#zs-setup-copy").addEventListener("click", () => {
-        try { navigator.clipboard.writeText(GITHUB_URL); } catch {
-          const inp = setupCard.querySelector("#zs-setup-link");
-          inp.select(); try { document.execCommand("copy"); } catch { }
-        }
         const btn = setupCard.querySelector("#zs-setup-copy");
-        btn.textContent = "Copied!";
-        setTimeout(() => { btn.textContent = "Copy"; }, 1600);
+        const say = (text) => {
+          btn.textContent = text;
+          setTimeout(() => { btn.textContent = "Copy link"; }, 1600);
+        };
+        try {
+          navigator.clipboard.writeText(GITHUB_URL).then(() => say("Copied"), () => say("Copy failed"));
+        } catch { say("Copy failed"); }
       });
 
       setupCard.querySelector("#zs-setup-dismiss").addEventListener("click", () => {
@@ -5303,13 +5311,8 @@
       renderBar();
       if (bridgeBannerEl) { bridgeBannerEl.remove(); bridgeBannerEl = null; }
       if (root.querySelector(".zs-banner.zs-stale")) return;
-      const b = document.createElement("div");
-      b.className = "zs-banner limit zs-stale";
-      b.innerHTML = `<div class="zs-banner-t">Reload this page</div>
-        <div class="zs-banner-m">Sub-In Connect was updated. Reload this page to continue.</div>
-        <div class="zs-banner-acts"><button class="zs-banner-reload">Reload page</button></div>`;
-      b.querySelector(".zs-banner-reload").addEventListener("click", () => location.reload());
-      root.appendChild(b);
+      const b = message("warn zs-stale", "Reload this page", "Sub-In Connect was updated. This page still runs the old version.",
+        [{ label: "Reload page", main: true, run: () => location.reload() }]);
       bridgeBannerEl = b;
     }
 
@@ -5320,13 +5323,8 @@
         return;
       }
       if (bridgeBannerEl) return; // already shown
-      const b = document.createElement("div");
-      b.className = "zs-banner limit";
-      b.innerHTML = `<div class="zs-banner-t">Sub-In Connect disconnected</div>
-        <div class="zs-banner-m">Bridge stopped. Run start.bat and keep the selected target app open.</div>
-        <div class="zs-banner-acts"><button class="zs-banner-x">Close</button></div>`;
-      b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (bridgeBannerEl === b) bridgeBannerEl = null; });
-      root.appendChild(b);
+      const b = message("warn", "Sub-In Connect disconnected", "The bridge stopped. Run start.bat and keep the target app open.",
+        null, () => { if (bridgeBannerEl === b) bridgeBannerEl = null; });
       bridgeBannerEl = b;
     }
 
@@ -5941,13 +5939,58 @@
       place();
     }
 
+    // Messages share one column at the top of the page, so a second one stands
+    // below the first instead of covering it.
+    let stackEl = null;
+    function stack() {
+      if (!stackEl || !stackEl.isConnected) {
+        stackEl = document.createElement("div");
+        stackEl.className = "zs-stack";
+        root.appendChild(stackEl);
+      }
+      return stackEl;
+    }
+
+    // One message with a title. `actions` = [{ label, main, run }] makes buttons;
+    // without them it gets a Close button. kind "warn" is a problem (amber icon),
+    // "limit" is news about the session.
+    function message(kind, title, msg, actions, onClose) {
+      const b = document.createElement("div");
+      b.className = `zs-banner ${kind}`;
+      b.setAttribute("role", "alert");
+      b.innerHTML = `<span class="zs-banner-ic" aria-hidden="true">${/\bwarn\b/.test(kind) ? ICONS.error : INFO_ICON}</span>` +
+        `<div class="zs-banner-b"><div class="zs-banner-t"></div><div class="zs-banner-m"></div>${actions ? `<div class="zs-banner-acts"></div>` : ""}</div>` +
+        `${actions ? "" : `<button type="button" class="zs-icon-btn zs-banner-x" aria-label="Close" title="Close">${CLOSE_ICON}</button>`}`;
+      b.querySelector(".zs-banner-t").textContent = title;
+      b.querySelector(".zs-banner-m").textContent = msg;
+      if (actions) {
+        const acts = b.querySelector(".zs-banner-acts");
+        for (const a of actions) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `zs-btn${a.main ? " zs-btn-main" : ""}`;
+          btn.textContent = a.label;
+          btn.addEventListener("click", a.run);
+          a.btn = btn;
+          acts.appendChild(btn);
+        }
+      } else {
+        b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (onClose) onClose(); });
+      }
+      stack().appendChild(b);
+      return b;
+    }
+
     function toast(msg) {
       const t = document.createElement("div");
       t.className = "zs-toast";
+      t.setAttribute("role", "status");
       t.textContent = msg;
-      root.appendChild(t);
+      stack().appendChild(t);
       setTimeout(() => t.classList.add("show"), 10);
-      setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 3500);
+      // Long enough to read: some of these are two sentences.
+      const ms = Math.min(9000, 2600 + String(msg).length * 45);
+      setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, ms);
     }
 
     // Live "what it is doing right now" line under the cover label, fed by the
@@ -5970,14 +6013,7 @@
     // pressed, or `timeoutAction` when the countdown runs out (null = no timer).
     function actionBanner(kind, title, msg, actions, timeoutMs, timeoutAction) {
       return new Promise((resolve) => {
-        const b = document.createElement("div");
-        b.className = `zs-banner ${kind}`;
-        b.innerHTML = `<div class="zs-banner-t"></div><div class="zs-banner-m"></div><div class="zs-banner-acts"></div>`;
-        b.querySelector(".zs-banner-t").textContent = title;
-        const m = b.querySelector(".zs-banner-m");
-        m.textContent = msg;
-        const acts = b.querySelector(".zs-banner-acts");
-        let timer = null, tick = null, done = false;
+        let b = null, timer = null, tick = null, done = false;
         const finish = (value) => {
           if (done) return;
           done = true;
@@ -5986,35 +6022,29 @@
           b.remove();
           resolve(value);
         };
-        for (const label of actions || []) {
-          const btn = document.createElement("button");
-          btn.className = "zs-banner-x";
-          btn.textContent = label;
-          btn.addEventListener("click", () => finish(label));
-          acts.appendChild(btn);
-        }
+        const list = (actions || []).map((label, i) => ({ label, main: i === 0, run: () => finish(label) }));
+        b = message(kind, title, msg, list);
         if (timeoutMs > 0) {
           const end = Date.now() + timeoutMs;
-          const paint = () => { m.textContent = `${msg} (${Math.max(0, Math.ceil((end - Date.now()) / 1000))}s)`; };
+          // The seconds stand on the button that will press itself.
+          const auto = list.find(({ label }) => label === timeoutAction);
+          const paint = () => {
+            if (auto) auto.btn.textContent = `${auto.label} (${Math.max(0, Math.ceil((end - Date.now()) / 1000))}s)`;
+          };
           paint();
           tick = setInterval(paint, 500);
           timer = setTimeout(() => finish(timeoutAction), timeoutMs);
         }
-        root.appendChild(b);
       });
     }
 
+    const openBanners = new Map(); // title + text → element
     function banner(kind, title, msg) {
-      const b = document.createElement("div");
-      b.className = `zs-banner ${kind}`;
-      b.innerHTML = `<div class="zs-banner-t"></div><div class="zs-banner-m"></div>
-        <div class="zs-banner-acts">
-          <button class="zs-banner-x">Close</button>
-        </div>`;
-      b.querySelector(".zs-banner-t").textContent = title;
-      b.querySelector(".zs-banner-m").textContent = msg;
-      b.querySelector(".zs-banner-x").addEventListener("click", () => b.remove());
-      root.appendChild(b);
+      // The same message again replaces the first one instead of piling up.
+      const key = `${title}\n${msg}`;
+      const old = openBanners.get(key);
+      if (old) old.remove();
+      openBanners.set(key, message(kind, title, msg, null, () => openBanners.delete(key)));
     }
 
     // Left-hand snapgentV3 popup showing the latest screen_capture. Fed from the
@@ -6031,10 +6061,23 @@
       ttl.className = "zs-shot-ttl";
       ttl.textContent = `${toolName} · ${images.length} image${images.length > 1 ? "s" : ""}`;
       const close = document.createElement("button");
-      close.className = "zs-shot-x";
+      close.type = "button";
+      close.className = "zs-icon-btn";
       close.innerHTML = CLOSE_ICON;
+      close.setAttribute("aria-label", "Close");
+      close.title = "Close";
       close.addEventListener("click", () => wrap.remove());
+      const grow = document.createElement("button");
+      grow.type = "button";
+      grow.className = "zs-icon-btn";
+      grow.innerHTML = GROW_ICON;
+      grow.title = "Larger or smaller";
+      grow.setAttribute("aria-label", "Larger");
+      grow.setAttribute("aria-pressed", "false");
+      grow.addEventListener("click", () =>
+        grow.setAttribute("aria-pressed", String(wrap.classList.toggle("zs-shot-big"))));
       hdr.appendChild(ttl);
+      hdr.appendChild(grow);
       hdr.appendChild(close);
       wrap.appendChild(hdr);
       const body = document.createElement("div");
@@ -6042,6 +6085,7 @@
       for (const img of images) {
         const el = document.createElement("img");
         el.className = "zs-shot-img";
+        el.alt = `Screenshot from ${toolName}`;
         el.src = `data:${img.mimeType || "image/jpeg"};base64,${img.data}`;
         body.appendChild(el);
       }
@@ -6052,12 +6096,12 @@
     const subagentChips = new Map();
     let subagentTray = null;
     const STAGE_LABELS = {
-      creating_tab: "Opening tab...",
-      loading_tab: "Loading page...",
-      handshaking_content_script: "Connecting...",
-      running_task: "Running task...",
-      gateway_request: "API request...",
-      failover: "Failing over...",
+      creating_tab: "Opening a tab…",
+      loading_tab: "Loading the page…",
+      handshaking_content_script: "Connecting…",
+      running_task: "Working on the task…",
+      gateway_request: "Waiting for the API…",
+      failover: "Moving to the next AI…",
       done: "Done",
       cancelled: "Cancelled",
       failed: "Failed",
@@ -6094,7 +6138,7 @@
       if (!entry) {
         const el = document.createElement("div");
         el.className = "zs-sa-chip running";
-        el.innerHTML = `<span class="zs-sa-dot"></span>
+        el.innerHTML = `<span class="zs-sa-dot"></span><span class="zs-spin" aria-hidden="true"></span>
           <div class="zs-sa-body">
             <div class="zs-sa-top"><span class="zs-sa-prov"></span><span class="zs-sa-meta"></span></div>
             <div class="zs-sa-stage"></div>
@@ -6117,26 +6161,36 @@
       entry.el.querySelector(".zs-sa-meta").textContent = sec ? `${viaLabel} · ${sec}` : viaLabel;
       const baseStage = STAGE_LABELS[ev.stage] || ev.stage || status;
       const extra = ev.error || ev.detail || "";
-      entry.el.querySelector(".zs-sa-stage").textContent = extra ? `${baseStage} ${extra}` : baseStage;
+      const stageEl = entry.el.querySelector(".zs-sa-stage");
+      stageEl.textContent = extra ? `${baseStage.replace(/…$/, "")}: ${extra}` : baseStage;
+      stageEl.title = stageEl.textContent; // the whole reason when it is cut short
 
+      // Progress arrives several times a second. Rebuilding the buttons each time
+      // took them away between press and release, and the click was lost.
       const acts = entry.el.querySelector(".zs-sa-acts");
-      acts.textContent = "";
-      if (status === "running" && ev.via !== "gateway") {
+      const canStop = status === "running" && ev.via !== "gateway";
+      const sig = canStop ? `stop|${typeof ev.childTabId === "number"}` : "none";
+      if (acts.dataset.sig !== sig) acts.textContent = "";
+      if (canStop && acts.dataset.sig !== sig) {
         if (typeof ev.childTabId === "number") {
           const focusBtn = document.createElement("button");
-          focusBtn.className = "zs-sa-btn";
-          focusBtn.textContent = "Tab";
-          focusBtn.title = "Focus subagent tab";
+          focusBtn.type = "button";
+          focusBtn.className = "zs-btn";
+          focusBtn.textContent = "Open tab";
+          focusBtn.title = "Go to the tab of this subagent";
           focusBtn.addEventListener("click", () => bg({ type: "focus_subagent_tab", subagentId: id }));
           acts.appendChild(focusBtn);
         }
         const stopBtn = document.createElement("button");
-        stopBtn.className = "zs-sa-btn stop";
+        stopBtn.type = "button";
+        stopBtn.className = "zs-icon-btn";
         stopBtn.innerHTML = CLOSE_ICON;
-        stopBtn.title = "Cancel subagent";
+        stopBtn.title = "Cancel this subagent";
+        stopBtn.setAttribute("aria-label", "Cancel this subagent");
         stopBtn.addEventListener("click", () => bg({ type: "cancel_subagent", subagentId: id }));
         acts.appendChild(stopBtn);
       }
+      acts.dataset.sig = sig;
 
       if (status !== "running") {
         const delay = status === "error" ? 6000 : 3500;

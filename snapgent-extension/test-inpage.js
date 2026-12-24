@@ -265,5 +265,29 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   ok("no entity glyphs stand in for icons", !/&#(9733|9881|10005);|&rarr;/.test(main));
 }
 
+// ── Messages, the setup card, the subagent list, the capture preview ───────
+{
+  ok("messages and cards share the shell of the menus",
+    [".zs-banner", ".zs-toast", "#zs-setup", ".zs-sa-chip", ".zs-shot"].every((s) =>
+      rule(s).background === "var(--zs-pop)" && rule(s).color === "var(--zs-fg)" && rule(s).border === "1px solid var(--zs-line)"));
+  const part = css.slice(css.indexOf("/* ── messages at the top"), css.indexOf("/* ── ChatGPT tool card: readable in BOTH"));
+  ok("... with no colour of their own", part.length > 500 &&
+    !/(color|background|border[\w-]*): [^;]*(#[0-9a-f]{3,8}\b|rgba?\()/i.test(part));
+  ok("two messages at once stand below each other", rule(".zs-stack").position === "fixed" &&
+    rule(".zs-stack")["flex-direction"] === "column" && !rule(".zs-banner").position && !rule(".zs-toast").position);
+  ok("a screen reader hears them", /setAttribute\("role", "alert"\)/.test(main) && /setAttribute\("role", "status"\)/.test(main));
+  const action = main.slice(main.indexOf("function actionBanner("), main.indexOf("function banner("));
+  ok("the countdown sits on the button it will press, not in the message",
+    /label === timeoutAction/.test(action) && !/\.textContent = `\$\{msg\}/.test(action) && /finish\(label\)/.test(action));
+  const tray = main.slice(main.indexOf("function updateSubagentProgress("), main.indexOf("    build();\n"));
+  ok("subagent buttons survive a progress update, so a click lands", /acts\.dataset\.sig !== sig/.test(tray));
+  ok("subagent progress reads: a spinner while it runs, a reason in full when it fails",
+    /zs-spin/.test(tray) && /\.title = /.test(tray));
+  ok("the setup card copies with an answer, and opens the page",
+    /writeText\(GITHUB_URL\)\.then\(/.test(main) && /window\.open\(GITHUB_URL/.test(main));
+  ok("the lock text over the message box reads on every composer",
+    rule("#zs-input-cover").color === "var(--zs-fg-2)" && rule("#zs-input-cover .zs-cover-sub").color === "var(--zs-fg-3)");
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
