@@ -19,8 +19,8 @@ The core never touches a site's DOM directly; each AI site has one provider file
 manifest.json          content scripts per site, host permissions, pinned key
 background.js          service worker: bridge WebSocket (tokens over Sec-WebSocket-Protocol),
                        subagent tabs, Context Relay orchestration, Native Messaging pairing
-popup.html / popup.js  three tabs: Home (approvals, approval mode, chat actions, what shows in
-                       the page, subagents, bridge controls), Workers (worker preset, Context Relay order),
+popup.html / popup.js  three tabs: Home (approvals, approval mode, file changes with undo, chat actions,
+                       what shows in the page, subagents, bridge controls), Workers (worker preset, Context Relay order),
                        Bridge (servers, AI gateway, traffic, status report); light and dark;
                        the same page docks as Chrome's side panel or Firefox's sidebar
 overlay.css            the bar, queue, tool cards, menus and messages (one set of tokens that takes the site's colours)
@@ -66,6 +66,7 @@ for f in snapgent-extension/test-*.js; do node "$f" || exit 1; done
 | `test-inpage.js` | in-page UI: site colours and contrast, bar states, menus, queue panel, saved messages, show and hide |
 | `test-ownchip.js` | our own card is never read back as the model's reply |
 | `test-cardspot.js` | the card stands below its sentence, above the site's buttons, and stays there |
+| `test-files.js` | the target My files: its name and place, the rules it gives the AI, the card File changes |
 | `test-config-session.js` | system prompt and session detection |
 | `test-chatgpt.js`, `test-gemini.js`, `test-gemini-reminder.js`, `test-meta.js`, `test-aimode.js` | provider reply reading against stub DOMs |
 | `test-gemini-idle.js` | idle callbacks of a hidden Gemini page |

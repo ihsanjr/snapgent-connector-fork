@@ -54,6 +54,16 @@ All notable changes to snapgentV3 Free are documented here.
   card opens the project page.
 
 ### Added
+- **My files: the whole computer, with no editor open.** A new target lets the AI list, search,
+  read, create, change, move, copy and delete files on every drive. It needs no VS Code, no open
+  folder and no workspace; the launcher registers it at every start. Reading, creating, editing and
+  moving run at once. Deleting, replacing a whole file, files with secrets, program data and files
+  that run by themselves wait for your approval. System folders can only be read, and the keys and
+  the folder of Sub-In Connect are closed. It has no terminal. See `docs/FILES.md`.
+- **Undo for every file change.** What a change replaces is kept for 30 days. The popup's Home tab
+  shows the card **File changes** with an Undo button on each row, and the agent can undo in the chat.
+- **Protected places.** Paths in `~/.snapgent/protected-paths.txt` stay closed to **My files**, also
+  after an approval.
 - **List of steps.** A button in the bar opens every command the agent ran in this chat, with its
   state and time. Choose a step to jump to its card, show only the failed ones, or copy the log.
   The list is kept in memory only.
@@ -78,6 +88,11 @@ All notable changes to snapgentV3 Free are documented here.
   page fits a panel down to 280 px.
 
 ### Fixed
+- **A file change in the editor targets keeps the rest of the file.** On Windows `edit_file` and
+  `apply_patch` turned Unix line endings into Windows ones and destroyed the letters beyond ASCII of
+  a file in an old Windows encoding, `write_file` could not write a Unix line ending, and "é" in a
+  command arrived as "Ã©". Line endings, encoding and byte order mark now stay as they are.
+- **A long path stays inside the approval card** of the popup.
 - **Long chats are smooth again.** Every pass over the chat searched the whole page once for each
   turn, so the cost grew with the square of the chat. With 60 commands in it a page fell to 4 to 10
   frames per second while an answer was written, and ChatGPT took 8 seconds of script to open. The

@@ -25,7 +25,7 @@
 Sub-In Connect is a browser extension plus a small bridge that runs on your computer. You chat with ChatGPT, Claude, Gemini, DeepSeek, Qwen or nine other AI sites as usual. When the AI writes a command, the extension runs it on your machine through [MCP](https://modelcontextprotocol.io/) and puts the result back into the chat.
 
 - **No API key, no subscription.** It uses the AI site you are already signed in to.
-- **Real tools.** Edit code in VS Code or Antigravity IDE, write Word documents, drive Roblox Studio, FigCraft or EffectCraft, and **control an Android phone**, by USB or over the internet.
+- **Real tools.** Work on [any file of your computer](docs/FILES.md) with no editor open, edit code in VS Code or Antigravity IDE, write Word documents, drive Roblox Studio, FigCraft or EffectCraft, and **control an Android phone**, by USB or over the internet.
 - **Sub-in, not sit out.** When the AI hits a usage cap, a rate limit or a full context, **Context Relay** moves the task to the next AI in a new tab, with the transcript and the same target.
 - **You stay in charge.** Risky actions wait for your approval outside the chat page. The bridge only listens on your own machine.
 
@@ -66,8 +66,8 @@ Captured from a real session: logged-out ChatGPT, a small demo project, the brid
 
 ```
 ┌────────────┐  commands  ┌──────────────────┐  WebSocket  ┌──────────────┐  MCP (stdio)  ┌──────────────────────┐
-│  AI chat   │ ─────────▶ │ Sub-In Connect   │ ──────────▶ │ bridge.py    │ ────────────▶ │ VS Code / Antigravity│
-│ (browser)  │ ◀───────── │ extension        │ ◀────────── │ 127.0.0.1    │ ◀──────────── │ Word / Roblox / ...  │
+│  AI chat   │ ─────────▶ │ Sub-In Connect   │ ──────────▶ │ bridge.py    │ ────────────▶ │ My files / VS Code   │
+│ (browser)  │ ◀───────── │ extension        │ ◀────────── │ 127.0.0.1    │ ◀──────────── │ Antigravity / Word ..│
 └────────────┘  results   └──────────────────┘   :17613    └──────────────┘               │ Android (adb/remote) │
        ▲                          │  Context Relay                │ :17614 AI gateway     └──────────────────────┘
        └──── next AI tab ◀────────┘                               │ :17615 live view
@@ -89,7 +89,7 @@ Captured from a real session: logged-out ChatGPT, a small demo project, the brid
 - Chrome, Edge, Brave or another Chromium browser, or Firefox 128+.
 - Python 3.9+ with `websockets` (required), `aiohttp` (live view, relay) and `cryptography` (Sub-In Remote):
   `python -m pip install --user websockets aiohttp cryptography`
-- VS Code, VSCodium, Code - OSS or Antigravity IDE for the code targets.
+- Optional: VS Code, VSCodium, Code - OSS or Antigravity IDE for the code targets. **My files** needs none of them.
 - Optional: `uv` for the Word target; Android platform-tools (`adb`) for the phone target.
 
 **1. Load the extension**
@@ -106,16 +106,17 @@ Captured from a real session: logged-out ChatGPT, a small demo project, the brid
 | macOS | double-click `MacOS_Start.command` |
 | Linux | `bash Linux_Start.sh` |
 
-The launcher writes the machine-specific `config.json` (not tracked by git), registers every MCP target it finds (VS Code, Antigravity, Word, Roblox, FigCraft, EffectCraft, Android), pairs the extension through Native Messaging so nothing is copied by hand, and starts the bridge. Keep its window open.
+The launcher writes the machine-specific `config.json` (not tracked by git), registers every MCP target it finds (My files, VS Code, Antigravity, Word, Roblox, FigCraft, EffectCraft, Android), pairs the extension through Native Messaging so nothing is copied by hand, and starts the bridge. Keep its window open.
 
 **3. Start a session**
 
 1. Open a new chat on a supported AI site.
 2. In the Sub-In Connect bar, choose an **MCP target**. Fresh installs start on **None**, so nothing runs until you pick one.
+   **My files** works on any file of this computer, with no editor and no open folder.
 3. For VS Code or Antigravity, open the project folder in the editor first.
 4. Press **Start**, then describe what you want.
 
-> **Ringkas (Bahasa Indonesia):** pasang extension dari folder `snapgent-extension`, jalankan `start.bat`, buka chat baru di ChatGPT, Claude atau Gemini, pilih target MCP di bar Sub-In Connect, tekan **Start**, lalu tulis tugasnya. Kalau AI kena limit, Context Relay memindahkan tugas ke AI berikutnya secara otomatis. HP Android bisa dikendalikan lewat USB (target **android**) atau lewat internet dengan aplikasi **Sub-In Remote** dan relay milikmu sendiri, mirip RustDesk. Detail: [docs/ANDROID.md](docs/ANDROID.md), [docs/REMOTE.md](docs/REMOTE.md), [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md).
+> **Ringkas (Bahasa Indonesia):** pasang extension dari folder `snapgent-extension`, jalankan `start.bat`, buka chat baru di ChatGPT, Claude atau Gemini, pilih target MCP di bar Sub-In Connect, tekan **Start**, lalu tulis tugasnya. Target **My files** membaca dan mengubah file di seluruh komputer tanpa membuka VS Code; hapus dan timpa menunggu izinmu, dan semua perubahan bisa dibatalkan (detail: [docs/FILES.md](docs/FILES.md)). Kalau AI kena limit, Context Relay memindahkan tugas ke AI berikutnya secara otomatis. HP Android bisa dikendalikan lewat USB (target **android**) atau lewat internet dengan aplikasi **Sub-In Remote** dan relay milikmu sendiri, mirip RustDesk. Detail: [docs/ANDROID.md](docs/ANDROID.md), [docs/REMOTE.md](docs/REMOTE.md), [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md).
 
 ---
 
@@ -174,7 +175,7 @@ Sessions use P-256 ECDH and AES-256-GCM end to end; the relay only forwards ciph
 | Phone | — | **Android** over USB/LAN (`android_mcp.py`) and over the internet (**Sub-In Remote** app + your own relay) |
 | Bridge auth | Origin check | Loopback `Host` check, pinned extension ID, separate caller and approver tokens, Native Messaging pairing |
 | Risky tools | Run when the AI asks | Approval queue outside the chat page, sensitive-path guard, secret redaction, approval modes (Ask / Auto-edit / Turbo), emergency stop |
-| Targets | VS Code, Word, Roblox, FigCraft, EffectCraft | + **Antigravity IDE**, + **Android** |
+| Targets | VS Code, Word, Roblox, FigCraft, EffectCraft | + **My files** (the whole computer, no editor, with undo), + **Antigravity IDE**, + **Android** |
 | AI sites | 13 | 14: + **Google AI Mode** |
 | Delegation | — | `spawn_subagent` / `spawn_subagents` across tabs and providers |
 | API access | — | OpenAI-compatible gateway on `:17614`, `snapgent_mcp.py` |
@@ -211,6 +212,7 @@ The same scripts run inside the **Sub-In Connect desktop app** (`snapgent-app/`)
 
 | Target | Server | Set up by | Notes |
 |---|---|---|---|
+| My files | `files_mcp.py` | always | Any file on any drive, no editor and no workspace; files only, no terminal. [Rules and undo](docs/FILES.md) |
 | VS Code / VSCodium / Insiders | `vscode_mcp.py` | always | Uses the folder open in the editor |
 | Antigravity IDE | `antigravity_mcp.py` | when Antigravity is installed | Same tool set as VS Code (`ide_mcp.py`) |
 | Android phone | `android_mcp.py` | when `adb` is found | USB/LAN via adb, or the internet via Sub-In Remote |
@@ -231,6 +233,7 @@ The bridge can read and write files and run commands, so it trusts very little:
 - **Pinned extension.** The extension has a fixed ID (`hachhoppoapibmblfedbhgnmjoehcjih`). Other extensions and web pages are rejected at the handshake with HTTP 403.
 - **Tokens.** A caller token (`~/.snapgent/auth-token`) and a separate approver token (`~/.snapgent/approver-token`) travel in `Sec-WebSocket-Protocol`, never in a URL. Native Messaging delivers them to the extension. Rotate both with `python bridge.py --rotate-tokens`.
 - **Approvals outside the chat page.** Destructive tools, every phone-changing Android tool, writes to execution-capable paths (`.git/hooks`, `.vscode`, `package.json`, workflows, `~/.snapgent`) and reads of secrets (`.env*`, SSH keys, tokens) wait in a queue on the bridge. Only the popup, the VS Code companion or the desktop app can approve. Modes: **Ask** (default), **Auto-accept edits**, **Turbo**. The mode resets to Ask on restart and on emergency stop.
+- **My files.** The whole computer is open to read, system folders only to read. Deleting, replacing a whole file, files with secrets, program data and files that run by themselves wait for your approval; the keys and the folder of Sub-In Connect are closed. Every change can be undone for 30 days. Places in `~/.snapgent/protected-paths.txt` stay closed to everyone. See [docs/FILES.md](docs/FILES.md).
 - **Redaction.** Common secrets are masked before results leave the bridge.
 - **Remote commands** (adopting commands written on another device) are **off** by default.
 
@@ -287,6 +290,9 @@ snapgent-connector-fork/
 ├── ai_gateway.py            # OpenAI-compatible gateway
 ├── snapgent_security.py     # tokens, origin/host checks, tool classification
 ├── ide_mcp.py               # shared VS Code / Antigravity MCP server
+├── files_mcp.py             # My files: files of this computer without an editor
+├── files_policy.py          # what My files may touch, ask about, or never touch
+├── files_history.py         # its undo journal (files_walk.py, text_files.py beside it)
 ├── android_mcp.py           # Android MCP server (adb + Sub-In Remote)
 ├── remote_protocol.py       # Sub-In Remote end-to-end protocol (reference)
 ├── snapgent_relay.py        # Sub-In Remote relay
@@ -308,6 +314,8 @@ File and module names still say `snapgent`, on purpose: renaming them would brea
 | Bar says **Run start.bat** | Bridge not running | Start the launcher and keep it open |
 | Popup shows a pairing / 401 error | Extension reloaded with another ID, or tokens rotated | Run the launcher once (it re-registers Native Messaging), reload the extension |
 | **Start** is disabled, "No MCP target selected" | Fresh installs start on None | Pick a target in the bar |
+| **My files** is not in the target menu | The bridge was set up before the target existed | Run the launcher again, reload the extension |
+| "Nothing can approve this command" | The extension is not paired as approver | Open the popup and press **Auto pair** |
 | VS Code target unavailable | No folder open in the editor | Open the project folder, wait for **Ready.** |
 | AI answers without using tools | The model drifted | Say "use the snapgentV3 commands", or start a new chat |
 | Handoff says "No other AI is available" | Every provider was tried or is cooling down | Wait a minute, or add providers to the handoff order |
@@ -324,6 +332,7 @@ File and module names still say `snapgent`, on purpose: renaming them would brea
 | [CHANGELOG.md](CHANGELOG.md) | Every release, upstream and fork |
 | [docs/HANDOFF.md](docs/HANDOFF.md) | State of the project for the next maintainer or agent |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Done, next, out of scope |
+| [docs/FILES.md](docs/FILES.md) | My files: what it may touch, approvals, undo, limits |
 | [docs/CONTEXT-RELAY.md](docs/CONTEXT-RELAY.md) | How the automatic AI handoff works |
 | [docs/ANDROID.md](docs/ANDROID.md) | Phone setup, tools, wireless debugging, root |
 | [docs/REMOTE.md](docs/REMOTE.md) | Sub-In Remote: app, relay, pairing, security |
