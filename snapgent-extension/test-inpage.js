@@ -198,5 +198,72 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   ok("a failed call's result names the tool", /ERROR calling '\(\[\^'\]\+\)'/.test(main));
 }
 
+// ── Menus and panels ───────────────────────────────────────────────────────
+{
+  const shell = ["#zs-menu", "#zs-target-menu", ".zs-mcp-pop-card"];
+  ok("the menus and the panels share one shell on the site's own colours",
+    shell.every((s) => rule(s).background === "var(--zs-pop)" && rule(s).color === "var(--zs-fg)" &&
+      rule(s)["border-radius"] === "min(var(--zs-card-r), 16px)"));
+  // --zs-pop is the composer colour, mixed with white or not. Small grey text has
+  // to read on it, and on the tint a row takes under the pointer.
+  const over = ([r, g, b, a], base) => base.map((v, i) => [r, g, b][i] * a + v * (1 - a));
+  const rgba = (s) => (s.match(/[\d.]+/g) || []).map(Number);
+  const range = (main.match(/const HOST_TONE = \{ dark: \[(\d+), (\d+)\], light: \[(\d+), (\d+)\] \}/) || []).slice(1).map(Number);
+  const dark = rule("html"), light = { ...dark, ...rule("html.zs-light") };
+  for (const [name, set, tones] of [["dark", dark, range.slice(0, 2)], ["light", light, range.slice(2)]]) {
+    const mix = (set["--zs-pop"].match(/var\(--zs-host\) (\d+)%/) || [0, 100])[1] / 100;
+    const pops = tones.map((t) => { const v = t * mix + 255 * (1 - mix); return [v, v, v]; });
+    const rest = Math.min(...pops.map((p) => contrast(hex(set["--zs-fg-3"]), p)));
+    const hover = Math.min(...pops.map((p) => contrast(hex(set["--zs-fg-2"]), over(rgba(set["--zs-fill"]), p))));
+    const here = Math.min(...pops.map((p) => contrast(hex(set["--zs-fg-2"]), over(rgba(set["--zs-accent-soft"]), p))));
+    ok(`${name}: the small text in a menu reads at rest (${rest.toFixed(2)}), under the pointer (${hover.toFixed(2)}) and on the current row (${here.toFixed(2)})`,
+      rest >= 4.5 && hover >= 4.5 && here >= 4.5);
+  }
+  ok("... because a hovered or current row takes the stronger grey",
+    [".zs-site-opt:hover .zs-site-host", ".zs-mcp-row:hover .zs-mcp-row-meta", ".zs-site-here .zs-site-host", ".zs-target-cur .zs-site-host"]
+      .every((s) => rule(s).color === "var(--zs-fg-2)"));
+  ok("no colour is left written out in the menus",
+    !/#[0-9a-f]{3,8}\b|rgba?\(/i.test(css.slice(css.indexOf("/* ── menus and panels"), css.indexOf("/* ── composer mode enforcement")).replace(/\/\*[\s\S]*?\*\/|--[\w-]+: [^;]+;|box-shadow: [^;]+;|(#zs-mcp-pop \{[^}]*)background: [^;]+;|#zs-[\w-]+/g, "")));
+
+  const src = (main.match(/function stepItem\(rects, at, key\) \{[\s\S]*?\n    \}/) || [])[0];
+  const step = src ? new Function(src + "; return stepItem;")() : () => NaN;
+  const cell = (c, r, w = 100) => ({ left: c * 104, right: c * 104 + w, top: r * 44, bottom: r * 44 + 40 });
+  // Two buttons on top, a grid of 3 + 2 cells, one full-width row below.
+  const at = [cell(1, 0), cell(2, 0), cell(0, 1), cell(1, 1), cell(2, 1), cell(0, 2), cell(1, 2), cell(0, 3, 308)];
+  ok("arrow keys walk the grid by column and row",
+    step(at, 2, "ArrowRight") === 3 && step(at, 2, "ArrowDown") === 5 && step(at, 4, "ArrowDown") === 6 &&
+    step(at, 5, "ArrowDown") === 7 && step(at, 7, "ArrowUp") === 6 && step(at, 3, "ArrowUp") === 0);
+  ok("... stop at the ends, and know Home, End and a menu nobody has entered yet",
+    step(at, 7, "ArrowDown") === 7 && step(at, 0, "ArrowLeft") === 0 && step(at, 7, "ArrowRight") === 7 &&
+    step(at, 3, "Home") === 0 && step(at, 3, "End") === 7 && step(at, -1, "ArrowDown") === 0 &&
+    step(at, -1, "ArrowUp") === 7 && step([], -1, "ArrowDown") === -1);
+  ok("both bar buttons say whether their menu is open, and Escape closes it",
+    /wireMenu\(menuEl, switchBtn\)/.test(main) && /wireMenu\(targetMenuEl, targetBtn\)/.test(main) &&
+    /function setMenu\(el, open\) \{[\s\S]{0,260}setAttribute\("aria-expanded"/.test(main) && !/(menuEl|targetMenuEl)\.hidden = /.test(main) &&
+    /e\.key === "Escape"/.test(main));
+  ok("an open menu is never under the queue panel", Number(rule("#zs-menu")["z-index"]) > Number(rule("#zs-queue")["z-index"] || 0) &&
+    rule("#zs-menu")["z-index"] === rule("#zs-target-menu")["z-index"]);
+  {
+    const place = (main.match(/function menuSpot\(want, above, below\) \{[\s\S]*?\n    \}/) || [])[0];
+    const spot = place ? new Function(place + "; return menuSpot;")() : () => null;
+    ok("a menu opens above the bar when it fits there, else on the roomier side",
+      spot(300, 340, 600) === "above" && spot(450, 340, 420) === "below" && spot(450, 340, 200) === "above");
+  }
+  {
+    const fn = (main.match(/function serverMeta\(id\) \{[\s\S]*?\n    \}/) || [])[0];
+    const meta = fn ? new Function("A", fn + "; return serverMeta;")({ bridge: { tools: 33, servers: [
+      { id: "vscode", alive: true, tools: 12 }, { id: "roblox", alive: false, tools: 0 }, { id: "one", alive: true, tools: 1 }] } }) : () => null;
+    ok("each target shows its own tools, not the total of all servers",
+      meta("vscode") === "12 tools" && meta("roblox") === "Offline" && meta("one") === "1 tool" && meta("effectcraft") === "" && meta("none") === "No tools");
+  }
+  ok("a panel is a modal dialog that keeps Tab inside and gives the focus back",
+    /role="dialog" aria-modal="true"/.test(main) && /e\.key !== "Tab"/.test(main) && /switchBtn\.focus\(/.test(main));
+  ok("every option in the panels is a switch of the same kind",
+    /id="zs-bg-sessions" class="zs-mcp-check"|class="zs-mcp-check" id="zs-bg-sessions"/.test(main.replace(/\$\{[^}]*\}/g, "")) ||
+    /toggleRow\([^\n]*id="zs-bg-sessions"/.test(main));
+  ok("the panels carry no inline styles", !/style="/.test(main.slice(main.indexOf("function openMcpSettings"), main.indexOf("function buildMenu"))));
+  ok("no entity glyphs stand in for icons", !/&#(9733|9881|10005);|&rarr;/.test(main));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -611,15 +611,5 @@ ok("the chosen mode stays readable while the mode control is disabled",
   /fieldset\.seg:disabled \.seg-opt:hover input:not\(:checked\) \+ span \{/.test(html) &&
   !/fieldset\.seg:disabled \.seg-opt:hover span \{/.test(html));
 ok("tags on the amber approvals card sit on an opaque surface", /\.card\.attention \.tag \{[^}]*background: var\(--surface\)/.test(html));
-{
-  const css = fs.readFileSync(__dirname + "/overlay.css", "utf8");
-  const m = css.match(/html\.zs-light \.zs-mcp-row-meta, html\.zs-light \.zs-site-host \{ color: (#[0-9a-f]{6}); \}/i);
-  const host = m && rgbOf(m[1]);
-  const cream = rgbOf("#fffaf0");
-  const hover = overColor([52, 211, 153, 0.16], cream);
-  ok("the in-page menu's light site hosts keep 4.5:1, on hover too",
-    !!host && ratio(host, cream) >= 4.5 && ratio(host, hover) >= 4.5);
-}
-
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

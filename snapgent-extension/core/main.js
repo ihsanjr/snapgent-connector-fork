@@ -3109,6 +3109,10 @@
     gear: SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.82 1.17V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15H4.5a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 6 8a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 11 4.6h.09A1.65 1.65 0 0 0 12 3.09 2 2 0 0 1 16 3v.09A1.65 1.65 0 0 0 19 4.6l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21.4 11h.1a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.5 1z"/>'),
   };
   const SPIN = '<span class="zs-spin"></span>';
+  const TICK_ICON = SVG('<polyline points="20 6 9 17 4 12"/>');
+  const OUT_ICON = SVG('<path d="M7 17 17 7"/><path d="M9 7h8v8"/>');
+  const SKILL_ICON = SVG('<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>');
+  const TUNE_ICON = SVG('<path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/>');
   const COPY_ICON = SVG('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>');
 
   function iconFor(category, phase) {
@@ -4053,7 +4057,7 @@
       const menuWidth = Math.min(menuEl.offsetWidth || 274, viewportWidth - 16);
       const left = Math.max(8, Math.min(anchor.right - menuWidth, viewportWidth - menuWidth - 8));
       const spaceAbove = anchor.top - 16;
-      if (spaceAbove >= 180 || spaceAbove >= viewportHeight - anchor.bottom - 16) {
+      if (menuSpot(menuEl.scrollHeight + 2, spaceAbove, viewportHeight - anchor.bottom - 14) === "above") {
         menuEl.style.left = `${Math.round(left)}px`;
         menuEl.style.right = "auto";
         menuEl.style.top = "auto";
@@ -4067,6 +4071,70 @@
         menuEl.style.bottom = "auto";
         menuEl.style.maxHeight = `${Math.max(100, viewportHeight - top - 8)}px`;
       }
+    }
+
+    // Which item an arrow key goes to, by where the items are on screen, so a
+    // list and a three-column grid need no code of their own.
+    function stepItem(rects, at, key) {
+      const last = rects.length - 1;
+      if (last < 0) return -1;
+      if (key === "Home") return 0;
+      if (key === "End") return last;
+      if (at < 0) return key === "ArrowUp" ? last : 0;
+      if (key === "ArrowRight") return Math.min(last, at + 1);
+      if (key === "ArrowLeft") return Math.max(0, at - 1);
+      const from = rects[at];
+      let best = at, score = Infinity;
+      rects.forEach((r, i) => {
+        const gap = key === "ArrowDown" ? r.top - from.bottom : from.top - r.bottom;
+        if (i === at || gap < -4) return;
+        const s = gap * 10 + Math.abs(r.left + r.right - from.left - from.right) / 2;
+        if (s < score) { score = s; best = i; }
+      });
+      return best;
+    }
+
+    // The one place that opens and closes a bar menu, so its button always says
+    // whether it is open. Runs every frame while the bar is hidden: no needless writes.
+    function setMenu(el, open) {
+      if (!el || el.hidden === !open) return;
+      el.hidden = !open;
+      (el === menuEl ? switchBtn : targetBtn).setAttribute("aria-expanded", String(!!open));
+    }
+
+    // Above the bar when the menu fits there, else wherever there is more room.
+    function menuSpot(want, above, below) {
+      return above >= want || above >= below ? "above" : "below";
+    }
+
+    // The keys of both bar menus: Escape closes and gives the focus back, arrow
+    // keys walk through the items.
+    // The keys are taken on the window, before the site: on several sites Escape
+    // also stops the answer that is being written.
+    function wireMenu(el, btn) {
+      const items = () => [...el.querySelectorAll("button, input")].filter((x) => !x.disabled);
+      const focusCurrent = () => {
+        const all = items();
+        const first = all.find((x) => x.getAttribute("aria-checked") === "true") || all[0];
+        if (first) first.focus({ preventScroll: true });
+      };
+      // detail 0 = opened from the keyboard: go straight to the items.
+      btn.addEventListener("click", (e) => { if (e.detail === 0 && !el.hidden) focusCurrent(); });
+      window.addEventListener("keydown", (e) => {
+        if (el.hidden) return;
+        const inside = el.contains(document.activeElement);
+        if (e.key === "Escape") {
+          setMenu(el, false);
+          if (inside) btn.focus({ preventScroll: true });
+        } else if (/^(Arrow(Up|Down|Left|Right)|Home|End)$/.test(e.key) && (inside || document.activeElement === btn)) {
+          const all = items();
+          const to = stepItem(all.map((x) => (x.closest(".zs-mcp-row") || x).getBoundingClientRect()),
+            all.indexOf(document.activeElement), e.key);
+          if (all[to]) all[to].focus();
+        } else return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
     }
 
     function build() {
@@ -4089,14 +4157,14 @@
             </select>
             <button id="zs-target-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Choose MCP target"><svg class="zs-pill-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span id="zs-target-name"></span><svg class="zs-pill-cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
           </div>
-          <button id="zs-switch" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Switch AI and options" title="Switch AI and options"><svg class="zs-pill-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H10l-4.5 4v-4H4z"/></svg><span id="zs-switch-name"></span><svg class="zs-pill-cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
+          <button id="zs-switch" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Switch AI and options" title="Switch AI and options"><svg class="zs-pill-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H10l-4.5 4v-4H4z"/></svg><span id="zs-switch-name"></span><svg class="zs-pill-cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
           <button id="zs-action" type="button"><svg class="zs-btn-ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.6v14.8a.8.8 0 0 0 1.2.7l12-7.4a.8.8 0 0 0 0-1.4l-12-7.4a.8.8 0 0 0-1.2.7z"/></svg><span class="zs-btn-tx"></span></button>
           <button id="zs-stop" type="button" hidden><svg class="zs-btn-ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg><span class="zs-btn-tx">Stop</span></button>
           <button id="zs-bar-hide" type="button" aria-label="Hide status card" title="Hide status card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
         </div>
         <button id="zs-dot" type="button" hidden aria-label="Show Sub-In Connect status" title="Show Sub-In Connect status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
-        <div id="zs-menu" hidden></div>
-        <div id="zs-target-menu" hidden></div>
+        <div id="zs-menu" role="dialog" aria-label="Switch AI and options" hidden></div>
+        <div id="zs-target-menu" role="menu" aria-label="MCP target" hidden></div>
       `;
       document.documentElement.appendChild(root);
       bar = root.querySelector("#zs-bar");
@@ -4115,8 +4183,8 @@
           bar.style.display = hudHidden ? "none" : "flex";
         }
         if (dotBtn) dotBtn.hidden = !hudHidden;
-        if (hudHidden && menuEl) menuEl.hidden = true;
-        if (hudHidden && targetMenuEl) targetMenuEl.hidden = true;
+        if (hudHidden) setMenu(menuEl, false);
+        if (hudHidden) setMenu(targetMenuEl, false);
       };
       const persistHud = () => {
         try { chrome.storage.local.set({ [HUD_HIDDEN_KEY]: hudHidden }); } catch {}
@@ -4171,8 +4239,8 @@
       };
       targetBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (menuEl) menuEl.hidden = true;
-        targetMenuEl.hidden = !targetMenuEl.hidden;
+        setMenu(menuEl, false);
+        setMenu(targetMenuEl, targetMenuEl.hidden);
         if (!targetMenuEl.hidden) {
           renderTargetMenu();
           positionTargetMenu();
@@ -4181,7 +4249,7 @@
       });
       document.addEventListener("click", (e) => {
         if (targetMenuEl.hidden) return;
-        if (!targetMenuEl.contains(e.target) && !targetBtn.contains(e.target)) targetMenuEl.hidden = true;
+        if (!targetMenuEl.contains(e.target) && !targetBtn.contains(e.target)) setMenu(targetMenuEl, false);
       }, true);
       bar.classList.add(`zs-prov-${P.id}`); // lets CSS tune per-site (e.g. font)
       // Provider hook on <html> so overlay.css can tune site-specific CHIP layout
@@ -4214,7 +4282,7 @@
       // Both bar controls open the same panel; the heart lands on the Support
       // section (last), the model button opens at the top with Switch AI.
       const toggleMenu = (toSupport) => {
-        menuEl.hidden = !menuEl.hidden;
+        setMenu(menuEl, menuEl.hidden);
         if (!menuEl.hidden) {
           // Rebuild on every open, not just once at page load: the initial
           // buildMenu() call runs before the bridge status (server list/health)
@@ -4234,12 +4302,14 @@
           });
         }
       };
-      switchBtn.addEventListener("click", (e) => { e.stopPropagation(); if (targetMenuEl) targetMenuEl.hidden = true; toggleMenu(false); });
+      switchBtn.addEventListener("click", (e) => { e.stopPropagation(); setMenu(targetMenuEl, false); toggleMenu(false); });
+      wireMenu(menuEl, switchBtn);
+      wireMenu(targetMenuEl, targetBtn);
       openMenuFn = (toSupport) => { if (menuEl.hidden) toggleMenu(toSupport); };
       document.addEventListener("click", (e) => {
         if (menuEl.hidden) return;
         if (!menuEl.contains(e.target) && !switchBtn.contains(e.target))
-          menuEl.hidden = true;
+          setMenu(menuEl, false);
       }, true);
 
       applyTheme();
@@ -4368,18 +4438,31 @@
       // Skip the rewrite when nothing changed: periodic status updates call
       // setTarget() -> renderTargetMenu() and would otherwise destroy the buttons
       // between mouse-down and mouse-up, so the click never fires.
-      const menuKey = selectedTargetId + "|" + [...targetSelect.options].map((o) => `${o.value}:${o.textContent}`).join("|");
+      const menuKey = selectedTargetId + "|" + [...targetSelect.options].map((o) => `${o.value}:${o.textContent}:${serverMeta(o.value)}`).join("|");
       if (targetMenuEl.dataset.menuKey === menuKey && targetMenuEl.childElementCount) return;
       targetMenuEl.dataset.menuKey = menuKey;
       const rows = [...targetSelect.options].map((o) => {
         const cur = o.value === selectedTargetId;
-        return `<button type="button" class="zs-site-opt zs-target-opt${cur ? " zs-target-cur" : ""}" data-id="${esc(o.value)}"><span class="zs-site-name"><span>${esc(o.textContent)}</span></span>${cur ? `<span class="zs-site-badge">active</span>` : ""}</button>`;
+        const meta = serverMeta(o.value);
+        return `<button type="button" role="menuitemradio" aria-checked="${cur}" class="zs-site-opt zs-target-opt${cur ? " zs-target-cur" : ""}" data-id="${esc(o.value)}"><span class="zs-site-name"><span>${esc(o.textContent)}</span>${meta ? `<span class="zs-site-host">${esc(meta)}</span>` : ""}</span>${cur ? TICK_ICON : ""}</button>`;
       }).join("");
+      const active = document.activeElement;
+      const focused = (active && active.closest && active.closest("#zs-target-menu") && active.dataset.id) || null;
       targetMenuEl.innerHTML =
-        `<section class="zs-menu-sec"><div class="zs-sec-label"><span>MCP target</span></div>${rows}</section>`;
+        `<div class="zs-menu-sec"><div class="zs-sec-label">Where the tools run</div>${rows}</div>` +
+        `<div class="zs-menu-foot"><span>Reloads the page</span><button type="button" role="menuitem" class="zs-btn zs-btn-quiet" id="zs-target-manage">${TUNE_ICON}Manage</button></div>`;
+      if (focused !== null) {
+        const again = [...targetMenuEl.querySelectorAll(".zs-target-opt")].find((b) => b.dataset.id === focused);
+        if (again) again.focus({ preventScroll: true });
+      }
+      targetMenuEl.querySelector("#zs-target-manage").addEventListener("click", (e) => {
+        e.stopPropagation();
+        setMenu(targetMenuEl, false);
+        openMcpSettings();
+      });
       targetMenuEl.querySelectorAll(".zs-target-opt").forEach((b) =>
         b.addEventListener("click", () => {
-          targetMenuEl.hidden = true;
+          setMenu(targetMenuEl, false);
           if (b.dataset.id === selectedTargetId) return;
           targetSelect.value = b.dataset.id;
           targetSelect.dispatchEvent(new Event("change"));
@@ -4394,9 +4477,10 @@
       const w = Math.min(targetMenuEl.offsetWidth || 220, vw - 16);
       const left = Math.max(8, Math.min(a.left, vw - w - 8));
       const spaceAbove = a.top - 16;
+      const spot = menuSpot(targetMenuEl.scrollHeight + 2, spaceAbove, vh - a.bottom - 14);
       targetMenuEl.style.left = `${Math.round(left)}px`;
       targetMenuEl.style.right = "auto";
-      if (spaceAbove >= 160 || spaceAbove >= vh - a.bottom - 16) {
+      if (spot === "above") {
         targetMenuEl.style.top = "auto";
         targetMenuEl.style.bottom = `${Math.round(vh - a.top + 6)}px`;
         targetMenuEl.style.maxHeight = `${Math.max(100, Math.min(spaceAbove, vh - 16))}px`;
@@ -4423,33 +4507,77 @@
       return [...base, ...extra];
     }
 
-    function openMcpSettings() {
+    // What a target brings, in a few words, for the target menu and the settings.
+    function serverMeta(id) {
+      if (id === "none") return "No tools";
+      // A.bridge.tools is the total of all servers, so it says nothing about one.
+      const sv = ((A.bridge && A.bridge.servers) || []).find((s) => s.id === id);
+      if (sv && sv.alive === false) return "Offline";
+      const tools = (sv && sv.tools) || 0;
+      return tools ? `${tools} tool${tools === 1 ? "" : "s"}` : "";
+    }
+
+    // One labelled switch. `attrs` goes on the checkbox: its id or its data.
+    // All text arrives escaped.
+    function toggleRow(name, meta, attrs, on, { cls = "", off = false } = {}) {
+      return `<label class="zs-mcp-row${cls}"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${name}</span>` +
+        `${meta ? `<span class="zs-mcp-row-meta">${meta}</span>` : ""}</span>` +
+        `<input type="checkbox" role="switch" class="zs-mcp-check" ${attrs} ${on ? "checked" : ""} ${off ? "disabled" : ""}><span class="zs-mcp-toggle" aria-hidden="true"></span></label>`;
+    }
+
+    // The shell of the panels over the page (settings, skills): a dialog that
+    // keeps the focus and the keys to itself, so the site's shortcuts stay quiet
+    // while the user types in it. Returns { pop, show(title, body, focus), close }.
+    function openPanel(onClose) {
       const old = document.getElementById("zs-mcp-pop");
       if (old) old.remove();
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-      const servers = mergedMcpServers();
-      const rows = allMcpOptions().map((o) => {
-        const sv = servers.find((s) => s.id === o.id);
-        const toolCount = (sv && sv.tools) || (o.id === "roblox" && A.bridge && A.bridge.tools) || 0;
-        const meta = toolCount ? `${toolCount} tools` : "";
-        return `<label class="zs-mcp-row"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(o.name)}</span><span class="zs-mcp-row-meta">${esc(meta)}</span></span><input type="checkbox" class="zs-mcp-check" data-id="${esc(o.id)}" ${isMcpEnabled(o.id) ? "checked" : ""}><span class="zs-mcp-toggle"></span></label>`;
-      }).join("");
       const pop = document.createElement("div");
       pop.id = "zs-mcp-pop";
-      pop.innerHTML =
-        `<div class="zs-mcp-pop-card" role="dialog" aria-label="MCP settings">` +
-        `<div class="zs-mcp-pop-head"><span>MCP servers</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-        `<div class="zs-mcp-pop-note">Only enabled servers appear in the dropdown and are read by the AI. Disabled servers cost no tokens.</div>` +
-        `<div class="zs-mcp-pop-list">${rows}</div>` +
-        `<div class="zs-mcp-pop-head" style="border-top:1px solid rgba(128,128,128,.25);margin-top:4px"><span>Sessions</span></div>` +
-        `<label class="zs-mcp-row" title="Let a hidden tab keep its session running instead of parking it"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">Background sessions</span><span class="zs-mcp-row-meta">Keep working while this tab is in the background</span></span><input type="checkbox" id="zs-bg-sessions" ${backgroundSessions ? "checked" : ""}></label>` +
-          `<label class="zs-mcp-row" title="Run a command that arrives in a reply written somewhere else, e.g. from the ChatGPT mobile app"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">Remote commands</span><span class="zs-mcp-row-meta">Run commands from replies written on another device</span></span><input type="checkbox" id="zs-remote-commands" ${remoteCommands ? "checked" : ""}></label>` +
-
-        `</div>`;
-      document.documentElement.appendChild(pop);
-
+      pop.className = "zs-enter";
       const close = () => {
+        window.removeEventListener("keydown", onKey, true);
         pop.remove();
+        if (switchBtn) switchBtn.focus({ preventScroll: true });
+        if (onClose) onClose();
+      };
+      const onKey = (e) => {
+        if (!pop.isConnected) { window.removeEventListener("keydown", onKey, true); return; }
+        if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(); return; }
+        if (e.key !== "Tab") return;
+        const stops = [...pop.querySelectorAll("button, input, textarea")].filter((x) => !x.disabled && x.getClientRects().length);
+        const at = stops.indexOf(document.activeElement);
+        if (at < 0 || at === (e.shiftKey ? 0 : stops.length - 1)) {
+          e.preventDefault();
+          const to = stops[e.shiftKey ? stops.length - 1 : 0];
+          if (to) to.focus();
+        }
+      };
+      window.addEventListener("keydown", onKey, true);
+      for (const type of ["keydown", "keypress", "keyup"]) pop.addEventListener(type, (e) => e.stopPropagation());
+      // Closes on a click that begins AND ends on the backdrop: selecting text in
+      // a field and letting go outside the card must not throw the text away.
+      let pressed = false;
+      pop.addEventListener("pointerdown", (e) => { pressed = e.target === pop; });
+      pop.addEventListener("click", (e) => { if (e.target === pop && pressed) close(); });
+      const show = (title, body, focus) => {
+        pop.innerHTML =
+          `<div class="zs-mcp-pop-card" role="dialog" aria-modal="true" aria-label="${title}" tabindex="-1">` +
+          `<div class="zs-mcp-pop-head"><span>${title}</span><button type="button" class="zs-icon-btn zs-mcp-pop-close" aria-label="Close" title="Close">${CLOSE_ICON}</button></div>` +
+          body + `</div>`;
+        pop.querySelector(".zs-mcp-pop-close").addEventListener("click", close);
+        if (!pop.isConnected) document.documentElement.appendChild(pop);
+        else pop.classList.remove("zs-enter");
+        const el = (focus && pop.querySelector(focus)) || pop.firstElementChild;
+        el.focus({ preventScroll: true });
+      };
+      return { pop, show, close };
+    }
+
+    function openMcpSettings() {
+      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      const rows = allMcpOptions()
+        .map((o) => toggleRow(esc(o.name), esc(serverMeta(o.id)), `data-id="${esc(o.id)}"`, isMcpEnabled(o.id))).join("");
+      const { pop, show } = openPanel(() => {
         // If the active target was just disabled, move to the first enabled one
         // and reload so the whole extension restarts against it.
         if (!isMcpEnabled(selectedTargetId)) {
@@ -4462,9 +4590,16 @@
           }
         }
         setTarget(selectedTargetId);
-      };
-      pop.addEventListener("click", (e) => { if (e.target === pop) close(); });
-      pop.querySelector(".zs-mcp-pop-close").addEventListener("click", close);
+      });
+      show("Settings",
+        `<div class="zs-panel-body">` +
+        `<div class="zs-sec-label">MCP servers</div>` +
+        `<div class="zs-mcp-pop-note">Only the servers you turn on show in the target menu and reach the AI. The others cost no tokens.</div>` +
+        rows +
+        `<div class="zs-sec-label">Sessions</div>` +
+        toggleRow("Background sessions", "Keep working while this tab is in the background", 'id="zs-bg-sessions"', backgroundSessions) +
+        toggleRow("Remote commands", "Run commands from replies written on another device, for example the ChatGPT mobile app", 'id="zs-remote-commands"', remoteCommands) +
+        `</div>`);
       const bgBox = pop.querySelector("#zs-bg-sessions");
       if (bgBox) bgBox.addEventListener("change", () => setBackgroundSessions(bgBox.checked));
       const remoteBox = pop.querySelector("#zs-remote-commands");
@@ -4479,7 +4614,7 @@
           remoteAdopter.setBaseline(item ? turnKey(item) : null);
         }
       });
-      pop.querySelectorAll(".zs-mcp-check").forEach((box) =>
+      pop.querySelectorAll(".zs-mcp-check[data-id]").forEach((box) =>
         box.addEventListener("change", () => {
           setMcpEnabled(box.dataset.id, box.checked);
           // Refresh the dropdown right away so a re-enabled server is selectable
@@ -4490,31 +4625,34 @@
 
     // ── Skills settings popup (toggle which workspace skills are listed) ────
     function openSkillsSettings() {
-      const old = document.getElementById("zs-mcp-pop");
-      if (old) old.remove();
       const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-      const pop = document.createElement("div");
-      pop.id = "zs-mcp-pop";
+      const { pop, show } = openPanel();
       let mode = "list"; // "list" | "paste" | "review"
       let draft = "";
       let importMsg = "";
+      const btn = (id, label, cls = "") => `<button type="button" class="zs-btn${cls}" id="${id}">${label}</button>`;
+      const on = (id, fn) => { const el = pop.querySelector(id); if (el) el.addEventListener("click", fn); };
       const renderImport = () => {
         const v = mode === "review" ? validateSkillText(draft) : null;
-        const body = mode === "paste"
-          ? `<input type="file" id="zs-skill-file" accept=".md,.txt,text/markdown,text/plain" style="margin-bottom:6px;font-size:11px;max-width:100%">` +
-          `<textarea id="zs-skill-text" rows="10" style="width:100%;box-sizing:border-box;font:11px ui-monospace,Consolas,monospace;background:transparent;color:inherit;border:1px solid rgba(128,128,128,.4);border-radius:6px;padding:6px" placeholder="Paste the full SKILL.md here (with --- name / description --- frontmatter)">${esc(draft)}</textarea>` +
-          `<div class="zs-mcp-pop-note" style="color:#ff6b6b">${esc(importMsg)}</div>` +
-          `<div style="display:flex;gap:8px;margin-top:8px"><button id="zs-skill-cancel" class="zs-gear" style="flex:1">Cancel</button><button id="zs-skill-review" class="zs-gear" style="flex:1">Review</button></div>`
-          : `<div class="zs-mcp-pop-note" style="color:#ffb454">Review carefully. Third-party skills can contain instructions that make the AI run commands or change files. It will be saved DISABLED until you turn it on.</div>` +
-          `<div class="zs-mcp-pop-note"><b>${esc(v.name || "")}</b> - ${esc(v.description || "")}</div>` +
-          `<pre style="max-height:220px;overflow:auto;white-space:pre-wrap;font:11px ui-monospace,Consolas,monospace;border:1px solid rgba(128,128,128,.4);border-radius:6px;padding:6px;margin:6px 0">${esc(draft)}</pre>` +
-          `<div class="zs-mcp-pop-note" style="color:#ff6b6b">${esc(importMsg)}</div>` +
-          `<div style="display:flex;gap:8px;margin-top:8px"><button id="zs-skill-back" class="zs-gear" style="flex:1">Back</button><button id="zs-skill-global" class="zs-gear" style="flex:1">Save to global</button><button id="zs-skill-confirm" class="zs-gear" style="flex:1">Confirm import</button></div>`;
-        pop.innerHTML =
-          `<div class="zs-mcp-pop-card" role="dialog" aria-label="Import skill">` +
-          `<div class="zs-mcp-pop-head"><span>Import skill</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-          body + `</div>`;
-        pop.querySelector(".zs-mcp-pop-close").addEventListener("click", () => pop.remove());
+        const problem = importMsg ? `<div class="zs-mcp-pop-note zs-note-bad" role="alert">${esc(importMsg)}</div>` : "";
+        if (mode === "paste") {
+          show("Import a skill",
+            `<div class="zs-panel-body">` +
+            `<div class="zs-mcp-pop-note">Paste a SKILL.md, or choose the file. It starts with a name and a description between --- lines.</div>` +
+            `<textarea id="zs-skill-text" class="zs-field" rows="10" spellcheck="false" aria-label="Skill text" placeholder="---&#10;name: my-skill&#10;description: When to use it&#10;---">${esc(draft)}</textarea>` +
+            `<label class="zs-btn zs-file">Choose a file<input type="file" id="zs-skill-file" accept=".md,.txt,text/markdown,text/plain"></label>` +
+            problem + `</div>` +
+            `<div class="zs-panel-foot">${btn("zs-skill-cancel", "Cancel")}${btn("zs-skill-review", "Review", " zs-btn-main")}</div>`,
+            "#zs-skill-text");
+        } else {
+          show("Review the skill",
+            `<div class="zs-panel-body">` +
+            `<div class="zs-mcp-pop-note zs-note-warn">Read it before you save it. A skill can tell the AI to run commands or change files. It stays off until you turn it on.</div>` +
+            `<div class="zs-skill-id"><b>${esc(v.name || "")}</b><span>${esc(v.description || "")}</span></div>` +
+            `<pre class="zs-field" tabindex="0">${esc(draft)}</pre>` +
+            problem + `</div>` +
+            `<div class="zs-panel-foot">${btn("zs-skill-back", "Back")}${btn("zs-skill-global", "Keep in library")}${btn("zs-skill-confirm", "Add to workspace", " zs-btn-main")}</div>`);
+        }
         const fileInput = pop.querySelector("#zs-skill-file");
         if (fileInput) fileInput.addEventListener("change", () => {
           const f = fileInput.files && fileInput.files[0];
@@ -4529,7 +4667,6 @@
           reader.onerror = () => { importMsg = "Could not read the file."; renderImport(); };
           reader.readAsText(f);
         });
-        const on = (id, fn) => { const el = pop.querySelector(id); if (el) el.addEventListener("click", fn); };
         on("#zs-skill-cancel", () => { mode = "list"; importMsg = ""; draft = ""; render(); });
         on("#zs-skill-review", () => {
           draft = pop.querySelector("#zs-skill-text").value;
@@ -4556,20 +4693,20 @@
       const render = () => {
         if (mode !== "list") { renderImport(); return; }
         const rows = allSkills.length
-          ? allSkills.map((s) => `<label class="zs-mcp-row"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(s.name)}</span><span class="zs-mcp-row-meta">${esc(s.description)}</span></span><input type="checkbox" class="zs-mcp-check" data-name="${esc(s.name)}" ${isSkillEnabled(s.name) ? "checked" : ""}><span class="zs-mcp-toggle"></span></label>`).join("")
-          : `<div class="zs-mcp-pop-note">No skills found in .snapgent/skills/ (VS Code workspace only).</div>`;
-        pop.innerHTML =
-          `<div class="zs-mcp-pop-card" role="dialog" aria-label="Skills settings">` +
-          `<div class="zs-mcp-pop-head"><span>Skills</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-          `<div class="zs-mcp-pop-note">Only enabled skills are listed in the prompt. Changes apply to the next chat session.</div>` +
-          `<div class="zs-mcp-pop-list">${rows}</div>` +
-          `<div class="zs-mcp-pop-note" style="margin-top:10px"><b>Global library</b> (stored in this browser; install into a workspace to use)</div>` +
-          (Object.keys(globalSkills).length
-            ? Object.keys(globalSkills).map((n) => `<div class="zs-mcp-row"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(n)}</span><span class="zs-mcp-row-meta">${esc(globalSkills[n].description)}</span></span><button class="zs-gear zs-gskill-install" data-name="${esc(n)}">Install</button><button class="zs-gear zs-gskill-del" data-name="${esc(n)}">Delete</button></div>`).join("")
-            : `<div class="zs-mcp-pop-note">Empty. Use "Save to global" while reviewing an import.</div>`) +
-          `<div style="margin-top:8px"><button id="zs-skill-import" class="zs-gear" style="width:100%">+ Import skill</button></div>` +
-          `</div>`;
-        pop.querySelector(".zs-mcp-pop-close").addEventListener("click", () => pop.remove());
+          ? allSkills.map((s) => toggleRow(esc(s.name), esc(s.description), `data-name="${esc(s.name)}"`, isSkillEnabled(s.name))).join("")
+          : `<div class="zs-mcp-pop-note">No skills in .snapgent/skills/ yet. Skills need a VS Code or Antigravity workspace.</div>`;
+        const library = Object.keys(globalSkills);
+        show("Skills",
+          `<div class="zs-panel-body">` +
+          `<div class="zs-sec-label">This workspace</div>` +
+          `<div class="zs-mcp-pop-note">The AI sees only the skills you turn on. A change counts from the next chat.</div>` +
+          rows +
+          `<div class="zs-sec-label">Library in this browser</div>` +
+          (library.length
+            ? library.map((n) => `<div class="zs-mcp-row zs-row-plain"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(n)}</span><span class="zs-mcp-row-meta">${esc(globalSkills[n].description)}</span></span><button type="button" class="zs-btn zs-gskill-install" data-name="${esc(n)}">Add</button><button type="button" class="zs-btn zs-btn-quiet zs-gskill-del" data-name="${esc(n)}">Delete</button></div>`).join("")
+            : `<div class="zs-mcp-pop-note">Empty. A skill you keep here can be added to any workspace.</div>`) +
+          `</div>` +
+          `<div class="zs-panel-foot">${btn("zs-skill-import", "Import a skill", " zs-btn-main")}</div>`);
         pop.querySelectorAll(".zs-gskill-install").forEach((b) => b.addEventListener("click", () => {
           const g = globalSkills[b.dataset.name];
           if (!g) return;
@@ -4577,36 +4714,47 @@
           if (allSkills.some((s) => s.name === b.dataset.name)) { importMsg = `A skill named "${b.dataset.name}" already exists in this workspace.`; }
           mode = "review"; render();
         }));
+        // The library holds the only copy, so Delete asks once on the button itself.
         pop.querySelectorAll(".zs-gskill-del").forEach((b) => b.addEventListener("click", () => {
-          removeGlobalSkill(b.dataset.name); render();
+          if (b.dataset.sure) { removeGlobalSkill(b.dataset.name); render(); return; }
+          b.dataset.sure = "1";
+          b.textContent = "Delete for good";
+          b.classList.add("zs-btn-bad");
+          setTimeout(() => {
+            if (!b.isConnected) return;
+            delete b.dataset.sure;
+            b.textContent = "Delete";
+            b.classList.remove("zs-btn-bad");
+          }, 4000);
         }));
-        const impBtn = pop.querySelector("#zs-skill-import");
-        if (impBtn) impBtn.addEventListener("click", () => { mode = "paste"; draft = ""; importMsg = ""; render(); });
+        on("#zs-skill-import", () => { mode = "paste"; draft = ""; importMsg = ""; render(); });
         pop.querySelectorAll(".zs-mcp-check").forEach((box) =>
           box.addEventListener("change", () => setSkillEnabled(box.dataset.name, box.checked)));
       };
-      pop.addEventListener("click", (e) => { if (e.target === pop) pop.remove(); });
-      document.documentElement.appendChild(pop);
       render();
-      if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") loadWorkspaceSkills().then(() => { if (pop.isConnected) render(); });
+      if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") {
+        loadWorkspaceSkills().then(() => { if (pop.isConnected && mode === "list") render(); });
+      }
     }
 
     // Skills section of the Switch AI menu: the bundled Antislop row first, then
     // the workspace skills (VS Code only). Rows that do not apply to the selected
     // MCP target are dimmed and disabled. Switching target reloads the page, so
     // this only needs to be right when the menu is built.
+    const SKILLS_NOTE = "A change counts from the next chat.";
     function skillsSectionHtml() {
       const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       const bundled = antislopNames();
       const wsOk = selectedTargetId === "vscode" || selectedTargetId === "antigravity";
-      const row = (cls, attr, name, meta, checked, dim) =>
-        `<label class="zs-mcp-row zs-skill-row${dim ? " zs-skill-dim" : ""}"${dim ? ' title="Not available for this MCP target"' : ""}><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(name)}</span><span class="zs-mcp-row-meta">${esc(meta)}</span></span><input type="checkbox" class="zs-mcp-check ${cls}" ${attr} ${checked ? "checked" : ""} ${dim ? "disabled" : ""}><span class="zs-mcp-toggle"></span></label>`;
-      let rows = row("zs-antislop-check", "", "Antislop", "Natural writing in Word, no AI-slop code or design in VS Code", antislopEnabled, !antislopApplies());
+      const row = (attrs, name, meta, checked, dim) =>
+        toggleRow(esc(name), esc(dim ? "Not available for this MCP target" : meta), attrs, checked,
+          { cls: dim ? " zs-skill-dim" : "", off: dim });
+      let rows = row('data-antislop="1"', "Antislop", "Natural writing in Word, no AI-slop code or design in VS Code", antislopEnabled, !antislopApplies());
       for (const s of allSkills) {
         if (bundled.includes(s.name)) continue;
-        rows += row("zs-skill-check", `data-name="${esc(s.name)}"`, s.name, s.description, isSkillEnabled(s.name), !wsOk);
+        rows += row(`data-name="${esc(s.name)}"`, s.name, s.description, isSkillEnabled(s.name), !wsOk);
       }
-      return `<section class="zs-menu-sec"><div class="zs-sec-label"><span>Skills</span></div>${rows}<div class="zs-mcp-pop-note" id="zs-skills-msg">Changes apply to the next chat session.</div></section>`;
+      return `<div class="zs-menu-sec"><div class="zs-sec-label">Skills</div>${rows}<div class="zs-mcp-pop-note" id="zs-skills-msg" role="status">${SKILLS_NOTE}</div></div>`;
     }
 
     function buildMenu() {
@@ -4615,25 +4763,24 @@
       let sites = "";
       for (const s of AI_SITES) {
         const current = s.name.toLowerCase() === here;
-        const label = `<span class="zs-site-name"><span>${s.name}</span><span class="zs-site-host">${hostOf(s.url)}</span></span>`;
+        const label = `<span class="zs-site-name"><span>${s.name}</span><span class="zs-site-host">${current ? "You are here" : hostOf(s.url)}</span></span>`;
         sites += current
-          ? `<div class="zs-site-opt zs-site-here">${label}<span class="zs-site-badge">active</span></div>`
-          : `<button class="zs-site-opt" data-u="${s.url}">${label}<span class="zs-site-go">&rarr;</span></button>`;
+          ? `<div class="zs-site-opt zs-site-here" aria-current="page">${label}${TICK_ICON}</div>`
+          : `<button type="button" class="zs-site-opt" data-u="${s.url}" title="Open ${s.name} in a new tab">${label}${OUT_ICON}</button>`;
       }
       menuEl.innerHTML =
-        `<div class="zs-menu-head"><span class="zs-menu-logo">Sub-In Connect</span></div>
-         <section class="zs-menu-sec">
-           <div class="zs-sec-label zs-sec-label-row"><span>Switch AI</span><span><button id="zs-skills-settings" class="zs-gear" title="Skills" aria-label="Skills">&#9733;</button><button id="zs-mcp-settings" class="zs-gear" title="MCP settings" aria-label="MCP settings">&#9881;</button></span></div>
-           <div class="zs-site-grid">${sites}</div>
-         </section>
-         ${skillsSectionHtml()}`;
-      const open = (url) => { try { window.open(url, "_blank", "noopener"); } catch { } menuEl.hidden = true; };
-      menuEl.querySelectorAll("button.zs-site-opt, .zs-tip-opt").forEach((b) =>
+        `<div class="zs-menu-head"><span class="zs-menu-logo">Sub-In Connect</span>` +
+        `<button type="button" id="zs-skills-settings" class="zs-btn zs-btn-quiet">${SKILL_ICON}Skills</button>` +
+        `<button type="button" id="zs-mcp-settings" class="zs-btn zs-btn-quiet">${TUNE_ICON}Settings</button></div>` +
+        `<div class="zs-menu-sec"><div class="zs-sec-label">Switch AI</div><div class="zs-site-grid">${sites}</div></div>` +
+        skillsSectionHtml();
+      const open = (url) => { try { window.open(url, "_blank", "noopener"); } catch { } setMenu(menuEl, false); };
+      menuEl.querySelectorAll("button.zs-site-opt").forEach((b) =>
         b.addEventListener("click", () => open(b.dataset.u)));
       const gear = menuEl.querySelector("#zs-mcp-settings");
-      if (gear) gear.addEventListener("click", (e) => { e.stopPropagation(); menuEl.hidden = true; openMcpSettings(); });
+      if (gear) gear.addEventListener("click", (e) => { e.stopPropagation(); setMenu(menuEl, false); openMcpSettings(); });
       const skillsMsg = menuEl.querySelector("#zs-skills-msg");
-      const antiBox = menuEl.querySelector(".zs-antislop-check");
+      const antiBox = menuEl.querySelector(".zs-mcp-check[data-antislop]");
       if (antiBox) antiBox.addEventListener("change", async () => {
         const want = antiBox.checked;
         antiBox.disabled = true;
@@ -4643,13 +4790,13 @@
           antiBox.checked = !want;
           if (skillsMsg) skillsMsg.textContent = res.error;
         } else if (skillsMsg) {
-          skillsMsg.textContent = "Changes apply to the next chat session.";
+          skillsMsg.textContent = SKILLS_NOTE;
         }
       });
-      menuEl.querySelectorAll(".zs-skill-check").forEach((box) =>
+      menuEl.querySelectorAll(".zs-mcp-check[data-name]").forEach((box) =>
         box.addEventListener("change", () => setSkillEnabled(box.dataset.name, box.checked)));
       const starBtn = menuEl.querySelector("#zs-skills-settings");
-      if (starBtn) starBtn.addEventListener("click", (e) => { e.stopPropagation(); menuEl.hidden = true; openSkillsSettings(); });
+      if (starBtn) starBtn.addEventListener("click", (e) => { e.stopPropagation(); setMenu(menuEl, false); openSkillsSettings(); });
     }
 
     // ── First-time onboarding card (bridge missing) ─────────────────────────
@@ -5431,8 +5578,8 @@
         bar.style.display = "none";
         clearAnchorPad();
         setRoom(null);
-        if (menuEl) menuEl.hidden = true;
-        if (targetMenuEl) targetMenuEl.hidden = true;
+        setMenu(menuEl, false);
+        setMenu(targetMenuEl, false);
         placeDot();
         return;
       }
@@ -5451,7 +5598,7 @@
         bar.style.display = "none";
         clearAnchorPad();
         setRoom(null);
-        if (menuEl) menuEl.hidden = true;
+        setMenu(menuEl, false);
         return;
       }
 
@@ -5493,7 +5640,7 @@
         bar.classList.add("zs-bar-anchored");
         if (root && bar.parentElement !== root) root.appendChild(bar);
         const r = anchorEl.getBoundingClientRect();
-        if (!r.width) { bar.style.display = "none"; clearAnchorPad(); setRoom(null); if (menuEl) menuEl.hidden = true; return; }
+        if (!r.width) { bar.style.display = "none"; clearAnchorPad(); setRoom(null); setMenu(menuEl, false); return; }
         bar.style.display = "flex";
         const bh = bar.offsetHeight || 34;
         // P.barDock says how the bar sits on the anchor:
@@ -5537,7 +5684,7 @@
         if (root && bar.parentElement !== root) root.appendChild(bar);
       }
       const f = (P.getEditor && P.getEditor()) || (P.composerFrame && P.composerFrame());
-      if (!f) { bar.style.display = "none"; if (menuEl) menuEl.hidden = true; return; }
+      if (!f) { bar.style.display = "none"; setMenu(menuEl, false); return; }
       bar.style.display = "flex";
       const r = f.getBoundingClientRect();
       if (!r.width) { bar.style.display = "none"; return; }
