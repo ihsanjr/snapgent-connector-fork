@@ -198,7 +198,7 @@ const css = fs.readFileSync(path.join(__dirname, "overlay.css"), "utf8");
   const body = fnBody("placeQueue");
   ok("placeQueue follows the bar and hides with it",
     /bar\.getBoundingClientRect\(\)/.test(body) && /hudHidden/.test(body) &&
-    /bar\.style\.display === "none"/.test(body) && /A\.subagent/.test(body) && /unstableEl/.test(body) &&
+    /bar\.style\.display === "none"/.test(body) && /A\.subagent/.test(body) && /cardCache\.el/.test(body) &&
     /top - h - 6/.test(body));
   ok("placeBar places the queue every frame", /if \(!bar\) return;\s*\n\s*placeQueue\(\);/.test(fnBody("placeBar")));
 }

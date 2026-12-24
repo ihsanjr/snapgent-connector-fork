@@ -57,7 +57,7 @@ ok("core/main.js supports allowExisting session bootstrap", mainSrc.includes("al
 ok("core/main.js renders start-existing action instead of dead-end", mainSrc.includes("start-existing"));
 ok("core/main.js waits for P.getEditor() in runSubagentTask", mainSrc.includes("P.getEditor()"));
 ok("core/main.js calls P.ensureComposerReady instead of dead P.ensureMode", mainSrc.includes("ensureComposerReady") && !mainSrc.includes("ensureMode"));
-ok("core/main.js uses dynamic targetNameHtml() workspace label", mainSrc.includes("${targetNameHtml()} workspace"));
+ok("core/main.js names the selected target in the folder check", mainSrc.includes("Checking the ${targetNameHtml()} folder"));
 ok("core/main.js gates stall detector on visibilityState and visibilitychange", mainSrc.includes("visibilityState") && mainSrc.includes("visibilitychange"));
 ok("core/main.js partitions startup diagnostics with ZS_DIAG_STARTUP_MAX", mainSrc.includes("ZS_DIAG_STARTUP_MAX") && mainSrc.includes("_diagStartup"));
 ok("core/main.js bypasses waitVisible/parkHidden for A.subagent", mainSrc.includes("document.hidden && !A.subagent") && mainSrc.includes("document.hidden && !A.stop && !A.subagent"));

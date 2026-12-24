@@ -160,7 +160,7 @@
   ];
   const TARGET_STORAGE_KEY = "zsSelectedMcpTarget";
   // Collapsed-status preference: the floating status card can be hidden, leaving
-  // a small round blue button that brings it back. Persisted so a reload keeps
+  // a small round button that brings it back. Persisted so a reload keeps
   // the user's choice instead of forcing the card back.
   const HUD_HIDDEN_KEY = "zsHudHidden";
 
@@ -2465,7 +2465,7 @@
       rememberHalted(A.toolItem);
       decorate.toolBox(A.toolItem, A.toolName, "err", "stopped", true, "", ZS.toolCategory(A.toolName));
     }
-    ui.markStopping();    // instant feedback: button → "⏳ Stopping…", disabled
+    ui.markStopping();    // instant feedback: button → "Stopping…", disabled
     P.stopGeneration();
     ui.toast("Stopping…");
   }
@@ -3980,8 +3980,9 @@
   //  UI  (control panel, onboarding, stop button, banners, toast, input cover)
   // ════════════════════════════════════════════════════════════════════════
   const ui = (() => {
+    const CLOSE_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>`;
     let root, bar, stateEl, actionBtn, stopBtn, targetSelect, switchBtn, menuEl, unstableEl, hideBtn, dotBtn;
-    let hudHidden = false; // collapsed status card → round blue button (persisted)
+    let hudHidden = false; // collapsed status card → round button (persisted)
     let queuePanel = null; // #zs-queue, built by queueApi, placed by placeQueue()
     let targetBtn, targetMenuEl;
     let cover, coverRaf, barRaf;
@@ -4023,26 +4024,25 @@
       // menu (other AI sites and options). No floating panel,
       // no overlay on the input - the composer stays fully usable for plain chat.
       root.innerHTML = `
-        <div id="zs-bar">
-          <span id="zs-state"></span>
-          <button id="zs-action"></button>
-          <button id="zs-stop" hidden>■ Stop</button>
+        <div id="zs-bar" role="group" aria-label="Sub-In Connect">
+          <span id="zs-state" role="status"></span>
+          ${P.unstableWarning ? `<button id="zs-unstable" type="button" aria-label="This site may be unstable. Show why" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12 17.4v.1"/></svg></button>` : ""}
           <div class="zs-target-wrap" title="Choose which MCP server receives commands">
             <select id="zs-target" aria-label="MCP target" hidden tabindex="-1">
               <option value="none">None</option>
               <option value="vscode">VS Code</option>
               <option value="roblox">Roblox Studio</option>
             </select>
-            <button id="zs-target-btn" type="button" aria-haspopup="listbox" aria-label="Choose MCP target"><span id="zs-target-name"></span></button>
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <button id="zs-target-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Choose MCP target"><svg class="zs-pill-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span id="zs-target-name"></span><svg class="zs-pill-cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
           </div>
-          <button id="zs-switch" aria-label="Switch AI and options" title="Switch AI and options"><span id="zs-switch-name"></span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>
+          <button id="zs-switch" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Switch AI and options" title="Switch AI and options"><svg class="zs-pill-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H10l-4.5 4v-4H4z"/></svg><span id="zs-switch-name"></span><svg class="zs-pill-cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
+          <button id="zs-action" type="button"><svg class="zs-btn-ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.6v14.8a.8.8 0 0 0 1.2.7l12-7.4a.8.8 0 0 0 0-1.4l-12-7.4a.8.8 0 0 0-1.2.7z"/></svg><span class="zs-btn-tx"></span></button>
+          <button id="zs-stop" type="button" hidden><svg class="zs-btn-ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg><span class="zs-btn-tx">Stop</span></button>
           <button id="zs-bar-hide" type="button" aria-label="Hide status card" title="Hide status card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
         </div>
         <button id="zs-dot" type="button" hidden aria-label="Show Sub-In Connect status" title="Show Sub-In Connect status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
         <div id="zs-menu" hidden></div>
         <div id="zs-target-menu" hidden></div>
-        ${P.unstableWarning ? `<button id="zs-unstable" aria-label="Provider may be unstable" hidden>⚠ unstable</button>` : ""}
       `;
       document.documentElement.appendChild(root);
       bar = root.querySelector("#zs-bar");
@@ -4137,12 +4137,23 @@
 
       actionBtn.addEventListener("click", onActionClick);
       stopBtn.addEventListener("click", stopLoop);
+      // The bar is as wide as the composer, not as the window: a narrow composer
+      // in a wide window (a side panel open, a split view) needs the short form.
+      if (typeof ResizeObserver === "function") {
+        new ResizeObserver(() => {
+          const w = bar.offsetWidth;
+          if (!w) return;
+          bar.classList.toggle("zs-bar-narrow", w < 560);
+          bar.classList.toggle("zs-bar-tiny", w < 420);
+        }).observe(bar);
+      }
       unstableEl = root.querySelector("#zs-unstable");
       if (unstableEl) {
         // Set the native tooltip via PROPERTY, not the HTML template: the warning
         // text may contain double quotes (e.g. GLM's "No response…"), which would
         // terminate a title="..." attribute early and truncate the tooltip.
         unstableEl.title = P.unstableWarning;
+        unstableEl.hidden = false;
         unstableEl.addEventListener("click", (e) => { e.stopPropagation(); toast(P.unstableWarning); });
       }
       buildMenu();
@@ -4287,7 +4298,13 @@
       // moves #zs-bar into the site's composer, where root.querySelector cannot
       // reach it and the pill kept saying "None".
       const nameEl = targetBtn && targetBtn.querySelector("#zs-target-name");
-      if (nameEl) nameEl.textContent = (options.find((option) => option.id === id) || { name: id }).name;
+      if (nameEl) {
+        const name = (options.find((option) => option.id === id) || { name: id }).name;
+        if (nameEl.textContent !== name) {
+          nameEl.textContent = name;
+          targetBtn.setAttribute("aria-label", `MCP target: ${name}. Change`);
+        }
+      }
       if (targetMenuEl && !targetMenuEl.hidden) renderTargetMenu();
     }
 
@@ -4661,11 +4678,20 @@
     //  • session active   → "Agent active · N tools" (no action)
     //  • fresh blank chat → "Standby…" (or a bridge/Studio warning), action = Start
     //  • existing chat    → "No agent in this chat" (informs only, no action)
+    // The label sits in a span beside the button's icon.
+    function setButtonText(btn, text) {
+      const span = btn.querySelector && btn.querySelector(".zs-btn-tx");
+      if (span) span.textContent = text;
+      else btn.textContent = text;
+    }
+    const barBornAt = Date.now();
+
     function renderBar() {
       if (!bar) return;
       setTarget(selectedTargetId);
       // indicator = an optional leading spinner; msg = the wrappable text.
-      let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false;
+      let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false, hint = "";
+      const toolCount = (n) => (n ? `<span class="zs-state-more"> · ${n} tools</span>` : "");
       // Orphaned page: check FIRST and return. Nothing below can be true any
       // more - the status poll is stopped, so every value it would render (the
       // connected state, "Agent active", and the tool count) is a frozen snapshot of a
@@ -4676,6 +4702,14 @@
       if (A.staleExtension) {
         toneClass = "warn"; warn = true;
         msg = `<b>Disconnected</b> · reload page`;
+      }
+      // Nothing is known until the bridge answers once. The bar used to open on
+      // "Run start.bat" in red and correct itself a moment later.
+      else if (!A.statusKnown && !A.started && !A.starting && Date.now() - barBornAt < 8000) {
+        toneClass = "starting";
+        indicator = `<span class="zs-spin"></span>`;
+        msg = `Connecting…`;
+        label = "Start"; kind = "start"; disabled = true;
       }
       // Show "Starting…" for the whole bootstrap. If the user actually leaves for
       // a new (empty) chat, syncSessionState clears A.starting, so this naturally
@@ -4701,7 +4735,7 @@
           msg = `<b>Active</b> · ${targetNameHtml()} offline`;
         } else {
           toneClass = "active";
-          msg = `<b>Active</b>${tools ? ` · ${tools} tools` : ""} · ${targetNameHtml()}`;
+          msg = `<b>Active</b>${toolCount(tools)}`; // the target pill beside it names the server
         }
       } else if (A.started) {
         // Prefer the ADVERTISED list length (A.toolList - the AGGREGATE catalogue
@@ -4737,7 +4771,7 @@
           // session (warn=false → no zs-state-warn red text). The full nag
           // still shows when NO server is usable (the branches below).
           toneClass = "warn";
-          msg = `<b>Active</b>${tools ? ` · ${tools} tools` : ""} · Roblox offline`;
+          msg = `<b>Active</b>${toolCount(tools)} · Roblox offline`;
         } else if (placeDown) {
           toneClass = "warn"; warn = true;
           msg = `<b>Active</b> · open a place in Studio`;
@@ -4749,7 +4783,7 @@
         } else {
           toneClass = "active";
           // The green "Agent active" text is the live status signal.
-          msg = `<b>Active</b>${tools ? ` · ${tools} tools` : ""}`;
+          msg = `<b>Active</b>${toolCount(tools)}`;
         }
       } else if (P.isFreshChat() || P.chatIsEmpty()) {
         // Treat ANY empty chat (no turns yet) as the standby/start case - not just
@@ -4761,9 +4795,9 @@
         // an EXISTING conversation (one that has turns) we did not start.
         if (selectedTargetId === "none") {
           toneClass = "standby";
-          msg = `No MCP target selected`;
-          label = `▶︎ Start`; kind = "start"; disabled = true;
-          actionBtn.title = "Select an MCP target first";
+          msg = `Choose an MCP target`;
+          label = `Start`; kind = "start"; disabled = true;
+          hint = "Select an MCP target first";
         } else {
           const selectedServer = (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
           const ideTarget = selectedTargetId === "vscode" || selectedTargetId === "antigravity";
@@ -4773,33 +4807,38 @@
           if (selectedTargetId !== "roblox" &&
               (!bridgeOk || (ideTarget && !workspaceReady))) {
             toneClass = "warn"; warn = true;
-            msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
-              : ideTarget && (bridgeOk || vscodeWorkspaceMissing)
-                ? workspaceProbePending
-                  ? `Checking <b>${targetNameHtml()} workspace</b>…`
-                  : `Open a <b>folder in ${targetNameHtml()}</b>`
-                : `<b>${targetNameHtml()} unavailable</b>`;
-            label = `▶︎ Start`; kind = "start"; disabled = true;
+            if (A.bridge.connected && ideTarget && (bridgeOk || vscodeWorkspaceMissing) && workspaceProbePending) {
+              // A check in progress is not a problem yet: no warning colour.
+              toneClass = "starting"; warn = false;
+              indicator = `<span class="zs-spin"></span>`;
+              msg = `Checking the ${targetNameHtml()} folder…`;
+            } else {
+              msg = !A.bridge.connected
+                ? `<b>Offline</b> · run start.bat`
+                : ideTarget && (bridgeOk || vscodeWorkspaceMissing)
+                  ? `Open a folder in <b>${targetNameHtml()}</b>`
+                  : `<b>${targetNameHtml()}</b> is not connected`;
+            }
+            label = `Start`; kind = "start"; disabled = true;
           } else if (bridgeOk && (!ideTarget || workspaceReady)) {
-            toneClass = "standby";
-            msg = `Ready.`;
-            label = `▶︎ Start`; kind = "start";
+            toneClass = "ready";
+            msg = `Ready`;
+            label = `Start`; kind = "start";
           } else if (addonOk) {
             // Roblox is down but another MCP server is live: allow a DEGRADED start
             // (yellow). The agent runs on the other server(s); Roblox tools stay
             // unavailable until Studio is back. Button enabled, but visibly warned.
             toneClass = "warn"; warn = true;
             msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
+              ? `<b>Offline</b> · run start.bat`
               : studioProcUp
                 ? `<b>Studio not connected</b>`
                 : `<b>Studio offline</b>`;
-            label = "▶︎ Start (offline)"; kind = "start-degraded";
+            label = "Start without Studio"; kind = "start-degraded";
           } else {
             toneClass = "warn"; warn = true;
             msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
+              ? `<b>Offline</b> · run start.bat`
               : placeDown
                 ? `Open a <b>place</b> in Studio`
                 : (appDown || studioDown) && studioProcUp
@@ -4809,7 +4848,7 @@
                     : studioDown
                       ? `Open <b>Studio</b>`
                       : `Open <b>Studio</b>`;
-            label = `▶︎ Start`; kind = "start";
+            label = `Start`; kind = "start";
           }
           if (selectedTargetId === "roblox") disabled = !bridgeOk && !addonOk;
         }
@@ -4821,24 +4860,24 @@
         if (targetReady) {
           toneClass = "noagent";
           msg = `No agent in this chat`;
-          label = `▶︎ Start here`;
+          label = `Start here`;
           kind = "start-existing";
           disabled = false;
         } else if (selectedTargetId === "roblox" && addonOk) {
           toneClass = "warn";
           warn = true;
           msg = `No agent · Studio offline`;
-          label = `▶︎ Start here (offline)`;
+          label = `Start here`;
           kind = "start-existing-degraded";
           disabled = false;
         } else {
           toneClass = "noagent";
           msg = !A.bridge.connected
-            ? `No agent · run <b>start.bat</b>`
+            ? `No agent · run start.bat`
             : ideTarget && bridgeOk && !workspaceReady
-              ? `No agent · open folder`
+              ? `No agent · open a folder in ${targetNameHtml()}`
               : `No agent in this chat`;
-          label = `▶︎ Start here`;
+          label = `Start here`;
           kind = "start-existing";
           disabled = true;
         }
@@ -4872,17 +4911,21 @@
       // Keep target and provider selectors available before startup so the user
       // can choose both sides of the connection before launching the agent.
       const showExtras = true;
-      const sig = [toneClass, indicator, msg, label, kind, disabled, warn, busy, showExtras].join("|");
+      const sig = [toneClass, indicator, msg, label, kind, disabled, warn, busy, showExtras, hint].join("|");
       if (sig === lastBarSig) return;
       lastBarSig = sig;
       // Set the tone WITHOUT clobbering other classes (e.g. zs-bar-inline, which
       // placeBar adds for the in-flow mount - overwriting className broke the
       // layout, making the bar fall back to fixed positioning and overlap).
-      bar.classList.remove("tone-standby", "tone-active", "tone-warn", "tone-noagent", "tone-starting");
+      bar.classList.remove("tone-standby", "tone-ready", "tone-active", "tone-warn", "tone-noagent", "tone-starting");
       bar.classList.add(`tone-${toneClass}`);
-      stateEl.innerHTML = indicator + `<span class="zs-state-txt">${msg}</span>`;
+      // A lamp in front of the words carries the state colour; the words stay in
+      // the text colour of the bar, readable on any composer.
+      stateEl.innerHTML = (indicator || `<span class="zs-lamp"></span>`) + `<span class="zs-state-txt">${msg}</span>`;
+      stateEl.title = stateEl.textContent || ""; // the full line when it is cut short
       stateEl.classList.toggle("zs-state-warn", warn);
-      actionBtn.textContent = label;
+      setButtonText(actionBtn, label);
+      actionBtn.title = hint;
       actionBtn.dataset.kind = kind;
       actionBtn.disabled = disabled;
       // The Stop button replaces the action button while the agent is busy.
@@ -4901,6 +4944,7 @@
 
     function setStatus(s) {
       A.bridge = s;
+      A.statusKnown = true;
       if (!bar) return;
       const servers = s.servers || [];
       if (selectedTargetId !== "roblox") {
@@ -5060,7 +5104,7 @@
       if (root.querySelector(".zs-banner.zs-stale")) return;
       const b = document.createElement("div");
       b.className = "zs-banner limit zs-stale";
-      b.innerHTML = `<div class="zs-banner-t">⚠ Reload page</div>
+      b.innerHTML = `<div class="zs-banner-t">Reload this page</div>
         <div class="zs-banner-m">Sub-In Connect was updated. Reload this page to continue.</div>
         <div class="zs-banner-acts"><button class="zs-banner-reload">Reload page</button></div>`;
       b.querySelector(".zs-banner-reload").addEventListener("click", () => location.reload());
@@ -5077,7 +5121,7 @@
       if (bridgeBannerEl) return; // already shown
       const b = document.createElement("div");
       b.className = "zs-banner limit";
-      b.innerHTML = `<div class="zs-banner-t">⚠ Sub-In Connect disconnected</div>
+      b.innerHTML = `<div class="zs-banner-t">Sub-In Connect disconnected</div>
         <div class="zs-banner-m">Bridge stopped. Run start.bat and keep the selected target app open.</div>
         <div class="zs-banner-acts"><button class="zs-banner-x">Close</button></div>`;
       b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (bridgeBannerEl === b) bridgeBannerEl = null; });
@@ -5085,7 +5129,7 @@
       bridgeBannerEl = b;
     }
 
-    // Show (v=true) / hide the "■ Stop" button while the agent is busy. The
+    // Show (v=true) / hide the Stop button while the agent is busy. The
     // primary action button swaps out for it (handled in renderBar via busy).
     // Forced hidden during bootstrap (A.starting) so the bar stays on "Starting…"
     // (else it flickers Starting → Stop → Starting as generation toggles). The
@@ -5101,21 +5145,21 @@
       // active turn (not a stop-in-progress).
       if (allow && !A.stopping && stopBtn.dataset.state === "stopping") {
         stopBtn.disabled = false;
-        stopBtn.textContent = "■ Stop";
+        setButtonText(stopBtn, "Stop");
         delete stopBtn.dataset.state;
       }
       if (was !== stopBtn.hidden) renderBar(); // reflect the action/stop swap
     }
 
     // Instant feedback the moment the user clicks Stop: lock the button into a
-    // disabled "⏳ Stopping…" state so they see it registered, even though the
+    // disabled "Stopping…" state so they see it registered, even though the
     // loop takes a beat to actually wind down (finish the in-flight tool/await).
     function markStopping() {
       if (!stopBtn) return;
       stopBtn.hidden = false;
       stopBtn.disabled = true;
       stopBtn.dataset.state = "stopping";
-      stopBtn.textContent = "⏳ Stopping…";
+      setButtonText(stopBtn, "Stopping…");
       renderBar();
     }
 
@@ -5127,7 +5171,7 @@
       if (A.started || !P.isFreshChat()) return;
       if (!nudged) {
         nudged = true;
-        toast(`Click “▶︎ Start” to begin.`);
+        toast(`Press Start in the Sub-In bar to give this chat your tools.`);
       }
       if (!actionBtn) return;
       actionBtn.classList.add("zs-flash");
@@ -5180,6 +5224,32 @@
       }
       document.documentElement.classList.toggle("zs-light", light);
       cardCache.stale = true; // look for the composer card again
+      applyHostLook(light);
+    }
+
+    // Borrow the site's own look: the colour of its composer and its typeface go
+    // into --zs-host and --zs-font, and overlay.css derives every surface from
+    // them. That is what makes the same bar look at home on Claude's warm grey,
+    // ChatGPT's black and Gemini's blue-grey. Only greys within HOST_TONE are
+    // taken (mean of r, g, b), so the text colours keep their contrast; anything
+    // else falls back to the default in the stylesheet.
+    const HOST_TONE = { dark: [0, 62], light: [236, 255] };
+    function applyHostLook(light) {
+      const ed = P.getEditor && P.getEditor();
+      if (!ed) return; // keep the last look while the composer is being rebuilt
+      try {
+        const style = document.documentElement.style;
+        const put = (name, value) => {
+          if (style.getPropertyValue(name) === value) return;
+          if (value) style.setProperty(name, value); else style.removeProperty(name);
+        };
+        const c = parseColor(opaqueBg(ed));
+        const [low, high] = HOST_TONE[light ? "light" : "dark"];
+        const fits = c && [c.r, c.g, c.b].every((v) => v >= low && v <= high);
+        put("--zs-host", fits ? `rgb(${Math.round(c.r)}, ${Math.round(c.g)}, ${Math.round(c.b)})` : "");
+        const family = getComputedStyle(ed).fontFamily || "";
+        put("--zs-font", family && !/mono/i.test(family) ? family : "");
+      } catch { }
     }
 
     // Where the bar lives INSIDE the site's composer. We insert it as a real,
@@ -5242,19 +5312,6 @@
       return card;
     }
 
-    // Position the floating "⚠ unstable" pill just above the bar's left edge.
-    function placeUnstable() {
-      const u = unstableEl;
-      if (!u) return;
-      if (!bar || bar.style.display === "none") { if (!u.hidden) u.hidden = true; return; }
-      const br = bar.getBoundingClientRect();
-      if (!br.width) { if (!u.hidden) u.hidden = true; return; }
-      if (u.hidden) u.hidden = false;
-      const uh = u.offsetHeight || 20;
-      u.style.left = Math.round(br.left) + "px";
-      u.style.top = Math.round(Math.max(4, br.top - uh - 5)) + "px";
-    }
-
     // Position of the collapsed-status button: OUTSIDE the text input, pinned
     // above the composer's right edge (same band the bar occupies when open), so
     // it never covers the editor, the send/stop control or the voice button.
@@ -5269,9 +5326,9 @@
       dotBtn.style.top = Math.max(4, Math.round(r.top - 44)) + "px";
     }
 
-    // The queue panel sits right above the bar (and above the "unstable" pill
-    // when it shows), at the bar's left edge and width. It only reads where the
-    // bar ended up, so it hugs the composer on every site and in every bar mode
+    // The queue panel sits right above the bar, or above the composer card when
+    // the bar is inside it, at the same left edge and width. It only reads where
+    // the bar ended up, so it hugs the composer on every site and in every bar mode
     // (inline, anchored, floating) without touching the site's DOM. It hides
     // whenever the bar does (HUD collapsed, captcha, login modal). Collapsed,
     // it shrinks to its header pill. One frame of lag behind the bar is fine.
@@ -5290,10 +5347,6 @@
       if (card && card.isConnected) {
         const cr = card.getBoundingClientRect();
         if (cr.width) { top = Math.min(top, cr.top); left = cr.left; width = cr.width; }
-      }
-      if (unstableEl && !unstableEl.hidden) {
-        const ur = unstableEl.getBoundingClientRect();
-        if (ur.height) top = Math.min(top, ur.top);
       }
       const h = qp.offsetHeight;
       qp.style.left = Math.round(left) + "px";
@@ -5316,7 +5369,7 @@
         try { document.documentElement.appendChild(root); } catch { }
       }
 
-      // Collapsed on purpose: keep the card down and park the round blue button
+      // Collapsed on purpose: keep the card down and park the round button
       // instead (it sits outside the input). The frame loop stays alive, so the
       // button follows the composer if the layout moves.
       if (hudHidden) {
@@ -5329,12 +5382,6 @@
         return;
       }
       if (dotBtn && !dotBtn.hidden) dotBtn.hidden = true;
-
-      // The instability warning floats just ABOVE the bar (not inside it), so it
-      // never crowds the row on narrow composers like Gemini. Positioned from the
-      // bar's current rect every frame - works in all bar modes since it only
-      // reads where the bar ended up. One frame of lag is imperceptible.
-      placeUnstable();
 
       // While a bot-check challenge OR a blocking modal (login / consent) is on
       // screen, get fully out of the way: the (often transparent) anchored bar is
@@ -5783,7 +5830,7 @@
       ttl.textContent = `${toolName} · ${images.length} image${images.length > 1 ? "s" : ""}`;
       const close = document.createElement("button");
       close.className = "zs-shot-x";
-      close.textContent = "✕";
+      close.innerHTML = CLOSE_ICON;
       close.addEventListener("click", () => wrap.remove());
       hdr.appendChild(ttl);
       hdr.appendChild(close);
@@ -5883,7 +5930,7 @@
         }
         const stopBtn = document.createElement("button");
         stopBtn.className = "zs-sa-btn stop";
-        stopBtn.textContent = "✕";
+        stopBtn.innerHTML = CLOSE_ICON;
         stopBtn.title = "Cancel subagent";
         stopBtn.addEventListener("click", () => bg({ type: "cancel_subagent", subagentId: id }));
         acts.appendChild(stopBtn);

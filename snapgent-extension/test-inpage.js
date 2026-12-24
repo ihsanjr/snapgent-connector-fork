@@ -106,8 +106,47 @@ const box = (name, w = 600, h = 120) => ({
 }
 
 // ── Light mode: only the floating bar casts a shadow ───────────────────────
+//     `html.zs-light #zs-bar` is more specific than `#zs-bar.zs-bar-inline`, so a
+//     shadow declared there reaches the in-page bar unless it is reset again.
 for (const mode of ["zs-bar-inline", "zs-bar-anchored"]) {
-  ok(`light mode: .${mode} casts no shadow`, rule(`html.zs-light #zs-bar.${mode}`)["box-shadow"] === "none");
+  const forced = rule("html.zs-light #zs-bar")["box-shadow"];
+  ok(`light mode: .${mode} casts no shadow`, rule(`#zs-bar.${mode}`)["box-shadow"] === "none" &&
+    (!forced || rule(`html.zs-light #zs-bar.${mode}`)["box-shadow"] === "none"));
+}
+
+// ── One palette, readable on every composer colour we accept ───────────────
+const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+const lum = ([r, g, b]) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+{
+  const dark = rule("html"), light = { ...dark, ...rule("html.zs-light") };
+  const range = (main.match(/const HOST_TONE = \{ dark: \[(\d+), (\d+)\], light: \[(\d+), (\d+)\] \}/) || []).slice(1).map(Number);
+  ok("the accepted composer colours are bounded in the code", range.length === 4);
+  for (const [name, set, tones] of [["dark", dark, range.slice(0, 2)], ["light", light, range.slice(2)]]) {
+    for (const token of ["--zs-fg", "--zs-fg-2", "--zs-fg-3", "--zs-accent", "--zs-warn", "--zs-bad"]) {
+      const worst = Math.min(...tones.map((t) => contrast(hex(set[token] || "#808080"), [t, t, t])));
+      ok(`${name}: ${token} reads on every accepted surface (${worst.toFixed(2)}:1)`, worst >= 4.5);
+    }
+    ok(`${name}: the label on the accent button reads`,
+      contrast(hex(set["--zs-accent-ink"] || "#808080"), hex(set["--zs-accent"] || "#808080")) >= 4.5);
+  }
+}
+
+// ── The bar ────────────────────────────────────────────────────────────────
+{
+  const build = main.slice(main.indexOf("    function build() {"), main.indexOf("document.documentElement.appendChild(root);"));
+  const bar = build.slice(build.indexOf('<div id="zs-bar"'), build.indexOf('<button id="zs-dot"'));
+  const order = ["zs-state", "zs-target-btn", "zs-switch", "zs-action", "zs-stop", "zs-bar-hide"].map((id) => bar.indexOf(`id="${id}"`));
+  ok("the bar reads: state, target, AI, main action, hide", order.every((at, i) => at > 0 && (!i || at > order[i - 1])));
+  ok("the unstable warning lives in the bar, not on a line of its own", /id="zs-unstable"/.test(bar));
+  ok("no emoji-capable symbols in the bar, its toasts or the composer lock text",
+    !/[\u25B6\u25A0\u23F3\u26A0\u2605\u2699\u2715]/.test(
+      [main, ...["arena", "deepseek", "glm", "kimi", "qwen"].map((id) => read(`/providers/${id}.js`))].join("\n")
+        .split("\n").filter((line) => !/^\s*(\/\/|\*)/.test(line)).map((line) => line.replace(/\s\/\/ .*$/, "")).join("\n")
+        .replace(/const noteStr = .*/, "")));
+  ok("before the first answer from the bridge the bar says so, instead of 'run start.bat'",
+    /Connecting…/.test(main) && /statusKnown/.test(main));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

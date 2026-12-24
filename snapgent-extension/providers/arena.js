@@ -325,7 +325,7 @@ const ZSProvider = (() => {
       } else {
         ed.setAttribute("contenteditable", "false");
       }
-      ed.setAttribute("placeholder", "⏳ Agent working… please wait");
+      ed.setAttribute("placeholder", "Agent working… please wait");
     } else {
       if (isValueEditor(ed)) {
         ed.removeAttribute("readonly");

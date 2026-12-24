@@ -8,7 +8,7 @@
 //   1. the composer cover is TRANSPARENT (the typed text is already invisible,
 //      so a painted slab only read as a block dropped over the input),
 //   2. the cover carries a live spinner next to "Agent is working…",
-//   3. the floating status card can be hidden into a round blue button placed
+//   3. the floating status card can be hidden into a round button placed
 //      OUTSIDE the text input, and that button brings the card back - with the
 //      choice persisted.
 // Run: node test-hud.js
@@ -38,14 +38,14 @@ ok("cover spinner has a rotation animation",
   /#zs-input-cover \.zs-cover-spin \{[^}]*animation: zs-cover-spin/.test(css) &&
   /@keyframes zs-cover-spin \{ to \{ transform: rotate\(360deg\); \} \}/.test(css));
 
-// ── 3. Hide button → round blue button → restore ───────────────────────────
+// ── 3. Hide button → round button → restore ───────────────────────────
 ok("status card has a hide button",
   /<button id="zs-bar-hide"/.test(src) &&
   /#zs-bar-hide \{[^}]*border-radius/.test(css));
-ok("collapsed trigger is a round floating blue button",
+ok("collapsed trigger is a round floating button in the Sub-In mint",
   /<button id="zs-dot"/.test(src) &&
   /#zs-dot \{[^}]*border-radius: 50%/.test(css) &&
-  /#zs-dot \{[^}]*radial-gradient/.test(css));
+  /#zs-dot \{[^}]*color: var\(--zs-accent\)/.test(css));
 ok("hide button collapses the card and reveals the dot",
   /hideBtn\.addEventListener\("click"/.test(src) &&
   /hudHidden = true;/.test(src) &&

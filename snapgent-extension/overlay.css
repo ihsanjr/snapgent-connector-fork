@@ -1,10 +1,70 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* overlay.css - snapgentV3 Free in-page UI. Scoped under #zs-root / .zs-* */
 
+/* ── Theme tokens ─────────────────────────────────────────────────────────
+   One palette for everything Sub-In Connect draws in a page. Two values come
+   from the page itself: core/main.js applyHostLook() measures the colour of the
+   site's composer into --zs-host and its typeface into --zs-font. Every surface
+   below is that colour or a tint of it, so the bar, the queue, the tool cards
+   and the menus look at home on each site. Mint marks the main action and a
+   live agent; amber and red mark a problem; nothing else is coloured.
+   The values here are the fallback, for a composer whose colour is unusable. */
+html {
+  --zs-host: #212123;
+  --zs-surface: var(--zs-host);
+  --zs-pop: color-mix(in srgb, var(--zs-host) 95%, #ffffff);
+  --zs-fill: rgba(255, 255, 255, 0.07);
+  --zs-fill-2: rgba(255, 255, 255, 0.13);
+  --zs-line: rgba(255, 255, 255, 0.12);
+  --zs-line-2: rgba(255, 255, 255, 0.24);
+  --zs-fg: #ededee;
+  --zs-fg-2: #c6c6cb;
+  --zs-fg-3: #adadb4;
+  --zs-accent: #34d399;
+  --zs-accent-hover: #6ee7b7;
+  --zs-accent-ink: #04120c;
+  --zs-accent-soft: rgba(52, 211, 153, 0.14);
+  --zs-warn: #f5b454;
+  --zs-warn-ink: #1d1204;
+  --zs-bad: #ff8f8f;
+  --zs-focus: #6ee7b7;
+  --zs-shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
+  --zs-ctl-r: 8px;
+  --zs-card-r: 14px;
+}
+html.zs-light {
+  --zs-host: #ffffff;
+  --zs-pop: color-mix(in srgb, var(--zs-host) 60%, #ffffff);
+  --zs-fill: rgba(0, 0, 0, 0.05);
+  --zs-fill-2: rgba(0, 0, 0, 0.09);
+  --zs-line: rgba(0, 0, 0, 0.12);
+  --zs-line-2: rgba(0, 0, 0, 0.24);
+  --zs-fg: #1d1d1f;
+  --zs-fg-2: #47474c;
+  --zs-fg-3: #5f5f66;
+  --zs-accent: #047857;
+  --zs-accent-hover: #065f46;
+  --zs-accent-ink: #ffffff;
+  --zs-accent-soft: rgba(4, 120, 87, 0.1);
+  --zs-warn: #8a4f00;
+  --zs-warn-ink: #ffffff;
+  --zs-bad: #b42318;
+  --zs-focus: #047857;
+  --zs-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+/* Each site's own corner style: round pills or soft rectangles. */
+:is(html.zs-site-chatgpt, html.zs-site-gemini, html.zs-site-aimode, html.zs-site-deepseek,
+    html.zs-site-grok, html.zs-site-kimi, html.zs-site-qwen, html.zs-site-meta) {
+  --zs-ctl-r: 999px;
+  --zs-card-r: 20px;
+}
+html.zs-site-claude { --zs-card-r: 16px; }
+html.zs-site-qwen-coder { --zs-card-r: 18px; }
+
 #zs-root {
   position: fixed;
   z-index: 2147483600;
-  font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--zs-font, ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif);
 }
 
 /* Interactive extension surfaces must keep pointer-events: auto even when
@@ -23,23 +83,34 @@
   position: fixed;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
   box-sizing: border-box;
-  padding: 7px 9px 7px 12px;
-  background: rgba(20, 20, 28, 0.97);
-  color: #e8e8ec;
-  border: 1px solid rgba(129, 140, 248, 0.30);
-  border-radius: 13px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(10px);
-  font-size: 12px;
+  padding: 6px 8px 6px 14px;
+  background: var(--zs-surface);
+  color: var(--zs-fg);
+  border: 1px solid var(--zs-line);
+  border-radius: var(--zs-card-r);
+  box-shadow: var(--zs-shadow);
+  font-family: var(--zs-font, ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif);
+  font-size: 13px;
+  line-height: 1.35;
+  letter-spacing: normal;
+  text-transform: none;
   user-select: none;
 }
+/* Host pages restyle bare buttons (font, margin, case): take that back. */
+#zs-bar button {
+  box-sizing: border-box; margin: 0;
+  font-family: inherit; line-height: 1.2; letter-spacing: normal; text-transform: none;
+  -webkit-appearance: none; appearance: none;
+}
+#zs-bar button:focus-visible { outline: 2px solid var(--zs-focus); outline-offset: 1px; }
+#zs-bar svg { display: block; flex: none; }
 
 /* In-flow mode: the bar is a real, full-width node in the composer layout that
    pushes content down instead of floating. Two looks:
-   • default (mounted ABOVE the input box, e.g. Gemini) → a subtle surface card so
-     it reads as a panel and doesn't float in empty space;
+   • default (mounted ABOVE the input box, e.g. Gemini) → a card in the colour of
+     the input box, so the two read as one group;
    • .zs-bar-inside (mounted INSIDE the input box, e.g. DeepSeek) → transparent
      with just a divider, so it blends into the composer surface it lives in. */
 #zs-bar.zs-bar-inline {
@@ -47,32 +118,17 @@
   width: 100%;
   left: auto; top: auto;
   margin: 0 0 8px;
-  box-sizing: border-box;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  border-radius: 12px;
   box-shadow: none;
-  backdrop-filter: none;
-  padding: 7px 12px;
-}
-html.zs-light #zs-bar.zs-bar-inline {
-  background: rgba(0, 0, 0, 0.04);
-  border-color: rgba(0, 0, 0, 0.10);
-  box-shadow: none; /* the light floating bar's shadow is more specific than the reset above */
 }
 #zs-bar.zs-bar-inline.zs-bar-inside {
   margin: 0 0 6px;
   background: transparent;
   border: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid var(--zs-line);
   border-radius: 0;
   /* Inset to match the composer's own text padding (≈16px) so the content lines
      up with the input and the right-side buttons clear the rounded corner. */
   padding: 4px 16px 10px;
-}
-html.zs-light #zs-bar.zs-bar-inline.zs-bar-inside {
-  background: transparent;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
 }
 
 /* Anchored mode: the bar keeps position:fixed (it must NOT enter the site's
@@ -83,56 +139,25 @@ html.zs-light #zs-bar.zs-bar-inline.zs-bar-inside {
 #zs-bar.zs-bar-anchored {
   background: transparent;
   border: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid var(--zs-line);
   border-radius: 0;
   box-shadow: none;
-  backdrop-filter: none;
   /* A touch of vertical room so the bar doesn't feel cramped against the input
      (matches the roomier DeepSeek inline look). The reserved strip in placeBar
      (bar height + gap) tracks this automatically. */
   padding: 9px 16px;
 }
-html.zs-light #zs-bar.zs-bar-anchored {
-  background: transparent;
-  border-color: rgba(0, 0, 0, 0.08);
-  box-shadow: none;
-}
-
 /* Docked above the message box instead of inside it: a card of its own. */
 #zs-bar.zs-bar-anchored.zs-bar-above {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  border-radius: 12px;
-  padding: 7px 12px;
-}
-html.zs-light #zs-bar.zs-bar-anchored.zs-bar-above {
-  background: rgba(0, 0, 0, 0.04);
-  border-color: rgba(0, 0, 0, 0.10);
+  background: var(--zs-surface);
+  border: 1px solid var(--zs-line);
+  border-radius: var(--zs-card-r);
+  padding: 6px 8px 6px 14px;
 }
 
-/* Per-site tuning. On Gemini and Google AI Mode the default system stack looked foreign next to
-   Google Sans, and weight 700 read heavy - match the host for a native feel.
-   DeepSeek is left exactly as-is (it already blends well). */
-#zs-bar.zs-prov-gemini,
-#zs-bar.zs-prov-aimode {
-  font-family: "Google Sans Text", "Google Sans", Roboto, ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
-}
-#zs-bar.zs-prov-gemini #zs-action,
-#zs-bar.zs-prov-gemini #zs-state b,
-#zs-bar.zs-prov-aimode #zs-action,
-#zs-bar.zs-prov-aimode #zs-state b { font-weight: 500; }
-
-#zs-bar.zs-prov-aimode.zs-bar-inline {
-  background: rgba(54, 56, 64, 0.72);
-  border: 1px solid rgba(78, 80, 89, 0.9);
-  border-radius: 16px;
-  padding: 6px 10px 6px 14px;
-  margin: 0 0 8px;
-}
-html.zs-light #zs-bar.zs-prov-aimode.zs-bar-inline {
-  background: rgba(241, 243, 244, 0.9);
-  border-color: rgba(0, 0, 0, 0.14);
-}
+/* Per-site tuning. Google's typeface reads heavy at 700, so Gemini and Google AI
+   Mode get the medium weight the host uses. */
+#zs-bar:is(.zs-prov-gemini, .zs-prov-aimode) :is(#zs-action, #zs-stop, #zs-state b) { font-weight: 500; }
 html.zs-site-aimode div[data-xid="aim-mars-turn-root"] {
   padding-bottom: 64px;
 }
@@ -204,50 +229,31 @@ html.zs-light.zs-site-aimode #zs-input-cover {
    radius so both edges clear the corners cleanly. */
 #zs-bar.zs-bar-anchored.zs-prov-meta { padding-left: 30px; padding-right: 30px; }
 
-.zs-free {
-  font-size: 9.5px; font-weight: 500; letter-spacing: 0.2px;
-  color: rgba(255, 255, 255, 0.55); background: none; border: none;
-  padding: 0; margin-left: 3px; vertical-align: middle;
-}
-
-/* provider instability warning (Gemini / Kimi): a small amber pill that FLOATS
-   just above the bar (positioned by placeUnstable each frame) instead of sitting
-   inside it - so it never crowds the row on narrow composers. Click / hover for
-   the full explanation (toast + title tooltip). */
+/* Provider instability warning (Gemini, Kimi, GLM): one amber icon in the bar.
+   Hover for the explanation, click for it as a toast. */
 #zs-unstable {
-  position: fixed; z-index: 2147483601;
-  display: inline-flex; align-items: center; cursor: pointer;
-  font-size: 10px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap;
-  color: #fbbf24; background: rgba(10, 25, 40, 0.97);
-  border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 6px;
-  padding: 3px 8px; line-height: 1.3;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
-  transition: background 0.14s ease;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; padding: 0;
+  color: var(--zs-warn); background: transparent;
+  border: 0; border-radius: var(--zs-ctl-r); cursor: pointer;
 }
 #zs-unstable[hidden] { display: none; }
-#zs-unstable:hover { background: rgba(14, 38, 56, 0.98); }
-html.zs-light #zs-unstable {
-  color: #92610a; background: rgba(255, 251, 240, 0.98);
-  border-color: rgba(5, 150, 105, 0.45);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
-}
+#zs-unstable:hover { background: var(--zs-fill); }
+#zs-unstable svg { width: 16px; height: 16px; }
 
 /* Hide the status card: it collapses to a small floating round button (below),
    so it never fights the composer for space. User request 2026-11-18: "tambahin
    tombol hide jadi pindah bullet … nanti kalo di klik lagi floatingnya muncul". */
 #zs-bar-hide {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; padding: 0; flex: none;
-  border: none; border-radius: 7px;
-  background: transparent; color: inherit;
-  opacity: 0.6; cursor: pointer;
-  transition: opacity 0.14s ease, background 0.14s ease;
+  width: 28px; height: 28px; padding: 0; flex: none;
+  border: none; border-radius: var(--zs-ctl-r);
+  background: transparent; color: var(--zs-fg-3); cursor: pointer;
 }
-#zs-bar-hide:hover { opacity: 1; background: rgba(255, 255, 255, 0.10); }
-html.zs-light #zs-bar-hide:hover { background: rgba(0, 0, 0, 0.07); }
-#zs-bar-hide svg { width: 14px; height: 14px; }
+#zs-bar-hide:hover { background: var(--zs-fill); color: var(--zs-fg); }
+#zs-bar-hide svg { width: 15px; height: 15px; }
 
-/* Collapsed state: the floating round blue button that re-opens the card.
+/* Collapsed state: the floating round button that re-opens the card.
    Sits OUTSIDE the text input (positioned each frame above the composer's
    right edge), so it never covers the editor or the send/voice controls. */
 #zs-dot {
@@ -255,13 +261,13 @@ html.zs-light #zs-bar-hide:hover { background: rgba(0, 0, 0, 0.07); }
   display: none; align-items: center; justify-content: center;
   width: 34px; height: 34px; padding: 0;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  background: radial-gradient(circle at 32% 26%, #4f8dfd, #1d4ed8 72%);
-  color: #fff; cursor: pointer;
-  box-shadow: 0 6px 18px rgba(29, 78, 216, 0.45);
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  border: 1px solid var(--zs-line-2);
+  background: var(--zs-pop);
+  color: var(--zs-accent); cursor: pointer;
+  box-shadow: var(--zs-shadow);
 }
-#zs-dot:hover { transform: translateY(-1px) scale(1.05); box-shadow: 0 8px 22px rgba(29, 78, 216, 0.55); }
+#zs-dot:hover { background: var(--zs-accent); color: var(--zs-accent-ink); }
+#zs-dot:focus-visible { outline: 2px solid var(--zs-focus); outline-offset: 2px; }
 #zs-dot svg { width: 18px; height: 18px; }
 #zs-dot[hidden] { display: none !important; }
 #zs-bar[hidden] { display: none !important; }
@@ -269,165 +275,93 @@ html.zs-light #zs-bar-hide:hover { background: rgba(0, 0, 0, 0.07); }
 /* state line: takes the slack, single line, ellipsis if it can't fit */
 #zs-state {
   flex: 1; min-width: 0;
-  display: flex; align-items: center; gap: 6px;
-  font-size: 11.5px; line-height: 1.3; opacity: 0.85;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  display: flex; align-items: center; gap: 8px;
+  color: var(--zs-fg-2);
+  white-space: nowrap; overflow: hidden;
 }
 .zs-state-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#zs-state b { font-weight: 700; opacity: 1; color: #c7d2fe; }
-#zs-state.zs-state-warn { opacity: 1; color: #fca5a5; }
-#zs-state.zs-state-warn b { color: #fecaca; }
-#zs-bar.tone-active #zs-state b { color: #6ee7b7; }
+.zs-state-more { color: var(--zs-fg-3); }
+#zs-state b { font-weight: 600; color: var(--zs-fg); }
+/* The lamp: grey = nothing running here, mint = ready or active, amber = look. */
+.zs-lamp {
+  width: 8px; height: 8px; flex: none; border-radius: 50%;
+  background: var(--zs-fg-3);
+}
+#zs-bar.tone-ready .zs-lamp { background: transparent; box-shadow: inset 0 0 0 2px var(--zs-accent); }
+#zs-bar.tone-active .zs-lamp { background: var(--zs-accent); }
+#zs-bar.tone-warn .zs-lamp { background: var(--zs-warn); }
+#zs-state.zs-state-warn, #zs-state.zs-state-warn b { color: var(--zs-warn); }
+#zs-state .zs-spin { width: 11px; height: 11px; }
 
-/* primary action button (Start) */
-#zs-action {
-  flex: none;
-  padding: 7px 13px;
-  border-radius: 9px; border: 1px solid transparent;
-  font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
-  transition: filter 0.15s ease, background 0.15s ease;
-  /* The label's "▶" (U+25B6) has both a text and an emoji presentation. On sites
-     whose font stack has no text glyph for it (ChatGPT), the browser falls back
-     to the colour emoji font and the arrow renders as a blue emoji instead of a
-     flat character like everywhere else. The labels also carry U+FE0E after the
-     arrow, which requests the same thing on browsers without this property. */
-  font-variant-emoji: text;
+/* The main action: Start, or Stop while the agent works. */
+#zs-action, #zs-stop {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 30px; padding: 0 13px 0 10px;
+  border: 1px solid transparent; border-radius: var(--zs-ctl-r);
+  font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer;
 }
-#zs-action[data-kind="start"] {
-  background: linear-gradient(135deg, #10b981, #34d399); color: #04120c; border-color: transparent;
-  box-shadow: 0 2px 12px rgba(16, 185, 129, 0.45);
-}
-#zs-action[data-kind="start"]:hover { filter: brightness(1.08); }
+#zs-bar .zs-btn-ic { width: 13px; height: 13px; }
+#zs-action { background: var(--zs-accent); color: var(--zs-accent-ink); }
+#zs-action:hover:not(:disabled) { background: var(--zs-accent-hover); }
 /* Degraded start: Roblox is down but another MCP server is live. Amber to signal
    "startable, but not the full setup" - distinct from the mint full-ready start. */
-#zs-action[data-kind="start-degraded"] {
-  background: linear-gradient(135deg, #d97706, #f59e0b); color: #fff; border-color: transparent;
-  box-shadow: 0 2px 12px rgba(217, 119, 6, 0.45);
-}
-#zs-action[data-kind="start-degraded"]:hover { filter: brightness(1.08); }
+#zs-action[data-kind$="degraded"] { background: var(--zs-warn); color: var(--zs-warn-ink); }
+#zs-action[data-kind$="degraded"]:hover:not(:disabled) { background: var(--zs-warn); filter: brightness(1.08); }
 #zs-action:disabled {
-  background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.45);
-  border-color: rgba(255, 255, 255, 0.10); box-shadow: none; cursor: not-allowed;
+  background: var(--zs-fill); color: var(--zs-fg-3); cursor: not-allowed;
 }
+#zs-action[data-kind="starting"] .zs-btn-ic { display: none; }
+#zs-action[data-kind="starting"] { padding-left: 13px; }
 /* attention flash when the user sends on a fresh chat without starting */
 #zs-action.zs-flash { animation: zs-flash 0.4s ease-in-out 3; }
 @keyframes zs-flash {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.06); box-shadow: 0 0 0 4px rgba(129, 140, 248, 0.6); }
+  0%, 100% { box-shadow: 0 0 0 0 var(--zs-accent-soft); }
+  50% { box-shadow: 0 0 0 5px var(--zs-accent-soft); }
 }
 
-/* stop button (replaces the action button while the agent is busy) */
-#zs-stop {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  height: 32px; padding: 0 14px;
-  background: #34d399; color: #000; border: 1px solid rgba(52, 211, 153, 0.75); border-radius: 18px;
-  font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
-  transition: background 0.14s ease;
-}
+/* Stop is not a second Start: a quiet surface, and red only on its square. */
+#zs-stop { background: var(--zs-fill-2); color: var(--zs-fg); border-color: var(--zs-line); }
 #zs-stop[hidden] { display: none; }
-#zs-stop:hover { background: #6ee7b7; }
+#zs-stop:hover:not(:disabled) { border-color: var(--zs-bad); }
+#zs-stop .zs-btn-ic { color: var(--zs-bad); }
 /* Winding-down state: the loop is finishing its in-flight step after a Stop
-   click. Dimmed + not-allowed so it reads as "registered, please wait". */
-#zs-stop[data-state="stopping"] {
-  background: #34d399; color: #000; cursor: progress; opacity: 0.6;
-}
-#zs-stop[data-state="stopping"]:hover { background: #34d399; }
+   click. Muted, so it reads as "registered, please wait". */
+#zs-stop[data-state="stopping"] { color: var(--zs-fg-3); cursor: progress; }
+#zs-stop[data-state="stopping"] .zs-btn-ic { color: var(--zs-fg-3); }
 
-/* Target and model selectors follow the Snapgent header pill style. */
-.zs-target-wrap {
-  flex: none; position: relative; display: inline-flex; align-items: center;
-  height: 32px; padding: 0 10px 0 12px;
-  color: #d0d0d6; background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(52, 211, 153, 0.75); border-radius: 18px;
+/* The two selectors: which tools the agent gets, and which AI this is. Quiet
+   until hovered, so the main action stands out. */
+.zs-target-wrap { flex: none; position: relative; display: inline-flex; min-width: 0; }
+#zs-target-btn, #zs-switch {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; max-width: 170px; min-width: 0; padding: 0 8px;
+  background: transparent; color: var(--zs-fg-2);
+  border: 0; border-radius: var(--zs-ctl-r);
+  font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer;
 }
-#zs-target {
-  appearance: none; -webkit-appearance: none;
-  max-width: min(130px, 30vw); padding: 0 16px 0 0;
-  color: inherit; background: transparent; border: 0; outline: 0;
-  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+#zs-target-btn:hover, #zs-switch:hover,
+#zs-target-btn[aria-expanded="true"], #zs-switch[aria-expanded="true"] {
+  background: var(--zs-fill); color: var(--zs-fg);
 }
-#zs-target option { color: #1f2937; background: #fff; }
-#zs-target:disabled { opacity: 0.65; cursor: not-allowed; }
-#zs-target-btn {
-  max-width: min(130px, 30vw); padding: 0 16px 0 0;
-  color: inherit; background: transparent; border: 0; outline: 0;
-  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
-}
-#zs-target-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.4); outline-offset: 4px; border-radius: 6px; }
+#zs-target-name, #zs-switch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#zs-bar .zs-pill-ic { width: 15px; height: 15px; color: var(--zs-fg-3); }
+#zs-bar .zs-pill-cv { width: 12px; height: 12px; color: var(--zs-fg-3); }
+
+/* Narrow composer (classes set from the bar's own width by core/main.js). */
+#zs-bar.zs-bar-narrow .zs-state-more { display: none; }
+#zs-bar.zs-bar-narrow :is(#zs-target-btn, #zs-switch) { max-width: 118px; padding: 0 6px; }
+#zs-bar.zs-bar-narrow .zs-pill-ic { display: none; }
+#zs-bar.zs-bar-tiny { gap: 2px; }
+#zs-bar.zs-bar-tiny .zs-pill-ic { display: block; }
+#zs-bar.zs-bar-tiny :is(#zs-target-name, #zs-switch-name) { display: none; }
 
 /* MCP target dropdown: same shell as the Switch AI menu */
 #zs-target-menu {
   position: fixed; z-index: 2147483647;
   box-sizing: border-box;
-  width: min(220px, calc(100vw - 16px)); min-width: 0; overflow-y: auto;
-  padding: 0 0 6px;
-  background: #161618; color: #ececee;
-  border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px;
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
-  font-size: 12px; animation: zs-pop 0.16s ease-out;
-  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.22) transparent;
+  width: min(240px, calc(100vw - 16px)); min-width: 0; overflow-y: auto;
 }
 #zs-target-menu[hidden] { display: none; }
-#zs-target-menu .zs-target-opt { width: 100%; }
-#zs-target-menu .zs-target-cur { cursor: default; }
-html.zs-light #zs-target-menu {
-  background: #ffffff; color: #1f2937; border-color: rgba(0, 0, 0, 0.1);
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.18); scrollbar-color: rgba(0,0,0,0.25) transparent;
-}
-.zs-target-wrap svg { position: absolute; right: 8px; pointer-events: none; opacity: 0.65; }
-
-/* model switcher: names the current AI and opens the provider menu */
-#zs-switch {
-  flex: none; display: flex; align-items: center; gap: 5px;
-  height: 32px; padding: 0 12px;
-  background: rgba(255, 255, 255, 0.04); color: #d0d0d6;
-  border: 1px solid rgba(52, 211, 153, 0.75); border-radius: 18px;
-  font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
-  transition: background 0.14s ease;
-}
-#zs-switch:hover { background: rgba(255, 255, 255, 0.11); }
-#zs-switch svg { opacity: 0.55; }
-
-@media (max-width: 560px) {
-  #zs-bar {
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 6px 8px;
-  }
-  #zs-state {
-    order: 10;
-    flex: 1 0 100%;
-    min-height: 14px;
-    font-size: 10.5px;
-  }
-  #zs-action, #zs-stop {
-    flex: 1 1 auto;
-    min-width: 0;
-    max-width: 100%;
-    min-height: 36px;
-    padding: 7px 9px;
-    font-size: 11px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  #zs-stop { height: auto; padding: 0 12px; border-radius: 18px; }
-  .zs-target-wrap, #zs-switch {
-    max-width: 38%;
-    min-width: 0;
-    min-height: 36px;
-    height: auto;
-    padding-left: 9px;
-    padding-right: 9px;
-  }
-  #zs-target { max-width: 100%; min-width: 0; font-size: 11px; }
-  #zs-switch { font-size: 11px; }
-}
-
-@media (max-width: 400px) {
-  #zs-bar { gap: 5px; padding: 5px 6px; }
-  .zs-target-wrap, #zs-switch { max-width: 42%; }
-}
 
 /* ── the "more" menu popover (right/bottom set inline) ────────────────────── */
 #zs-menu {
@@ -814,9 +748,10 @@ div[contenteditable].zs-typing {
 
 /* ── spinner element ───────────────────────────────────────── */
 .zs-spin {
+  box-sizing: border-box;
   width: 12px; height: 12px; flex: none; display: inline-block;
-  border: 2px solid rgba(255, 255, 255, 0.18);
-  border-top-color: #c8c8ce;
+  border: 2px solid var(--zs-line-2);
+  border-top-color: var(--zs-fg-2);
   border-radius: 50%;
   animation: zs-rot 0.7s linear infinite;
 }
@@ -1483,30 +1418,8 @@ html.zs-light .zs-chip.run {
   background-repeat: repeat;
   background-size: 210px 100%;
 }
-html.zs-light .zs-spin { border-color: rgba(0, 0, 0, 0.15); border-top-color: #6b6b73; }
 
-/* status bar + menu + setup card */
-html.zs-light #zs-bar {
-  background: rgba(255, 255, 255, 0.97);
-  color: #1f2430;
-  border-color: rgba(99, 102, 241, 0.32);
-  box-shadow: 0 8px 30px rgba(15, 23, 42, 0.16);
-}
-html.zs-light .zs-free { color: rgba(31, 36, 48, 0.5); }
-html.zs-light #zs-state { color: #4b5563; }
-html.zs-light #zs-state b { color: #047857; }
-html.zs-light #zs-state.zs-state-warn { color: #b91c1c; }
-html.zs-light #zs-bar.tone-active #zs-state b { color: #059669; }
-html.zs-light #zs-switch,
-html.zs-light .zs-target-wrap {
-  background: rgba(0, 0, 0, 0.05); color: #4b5563;
-  border-color: rgba(5, 150, 105, 0.55);
-}
-html.zs-light #zs-switch:hover { background: rgba(0, 0, 0, 0.09); color: #1f2430; }
-html.zs-light #zs-action:disabled {
-  background: rgba(0, 0, 0, 0.05); color: rgba(0, 0, 0, 0.35); border-color: rgba(0, 0, 0, 0.08);
-}
-
+/* setup card */
 html.zs-light #zs-setup {
   background: rgba(249, 250, 253, 0.99);
   color: #1f2430;
