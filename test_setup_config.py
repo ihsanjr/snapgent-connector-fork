@@ -1,8 +1,11 @@
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,6 +36,50 @@ class SetupConfigTests(unittest.TestCase):
             config["mcpServers"]["vscode"]["args"],
             [str(setup_config.VSCODE_MCP)],
         )
+
+    def _set_up(self, servers):
+        """Run the script on a config with these servers, return the servers after it."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "config.json"
+            config_path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+            with patch.object(setup_config.sys, "platform", "linux"), patch.object(
+                setup_config, "CONFIG_PATH", config_path
+            ), patch.object(setup_config, "_roblox_studio_mcp", return_value=None), patch.object(
+                setup_config, "_effectcraft_cli", return_value=None
+            ), patch.object(setup_config, "_effectcraft_app", return_value=None), patch.object(
+                setup_config, "_figcraft_cli", return_value=None
+            ):
+                self.assertEqual(setup_config.main(), 0)
+            return json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]
+
+    def _set_up_windows(self, servers):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "config.json"
+            config_path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+            script = MODULE_PATH.with_name("setup-config.ps1")
+            # Only the modules of Windows itself: looking through all others takes most of the time.
+            modules = os.path.join(os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "Modules")
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-ConfigPath", str(config_path)],
+                check=True, capture_output=True, timeout=60, cwd=temp_dir,
+                env={**os.environ, "PSModulePath": modules},
+            )
+            return json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]
+
+    def test_my_files_is_configured_and_leaves_other_servers_alone(self):
+        ours = {"command": "old", "args": ["files_mcp.py"], "enabled": False}
+        own = {"command": "node", "args": ["my-files-server.js"], "env": {}}
+        with ThreadPoolExecutor() as pool:  # PowerShell is slow to start
+            windows = pool.map(self._set_up_windows, [{"files": ours}, {"files": own}] if sys.platform == "win32" else [])
+        for configured, left in ([self._set_up({"files": ours}), self._set_up({"files": own})], list(windows) or [None, None]):
+            if configured is None:
+                continue
+            # Configured anew each time, but a switch the user set stays.
+            self.assertEqual(configured["files"]["args"][-1], str(MODULE_PATH.with_name("files_mcp.py")))
+            self.assertIs(configured["files"]["enabled"], False)
+            # A server of the user's own with this name stays theirs.
+            self.assertEqual(left["files"], own)
+        self.assertNotIn("enabled", self._set_up({})["files"])
 
     def test_setup_preserves_enabled_false_flag(self):
         with tempfile.TemporaryDirectory() as temp_dir:

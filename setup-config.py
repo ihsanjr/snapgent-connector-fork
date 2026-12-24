@@ -20,6 +20,7 @@ CONFIG_PATH = ROOT / "config.json"
 VSCODE_MCP = ROOT / "vscode_mcp.py"
 ANTIGRAVITY_MCP = ROOT / "antigravity_mcp.py"
 ANDROID_MCP = ROOT / "android_mcp.py"
+FILES_MCP = ROOT / "files_mcp.py"
 EFFECTCRAFT_PORT = 9877
 
 
@@ -562,6 +563,14 @@ def main(
         if ANTIGRAVITY_MCP.is_file():
             _set_server(servers, "antigravity", sys.executable, [str(ANTIGRAVITY_MCP)])
             print(f"Antigravity IDE MCP configured: {ANTIGRAVITY_MCP}")
+
+        # "My files": the user's files without an editor. Needs nothing but Python.
+        existing_files = servers.get("files")
+        if existing_files is not None and "files_mcp" not in json.dumps(existing_files):
+            print("An MCP server of yours is already named 'files'; My files was not configured. Rename yours in config.json to use it.")
+        elif FILES_MCP.is_file():
+            _set_server(servers, "files", sys.executable, [str(FILES_MCP)])
+            print("My files configured: works on files with no editor open.")
 
         adb_path = shutil.which("adb")
         if not adb_path:

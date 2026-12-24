@@ -22,15 +22,16 @@ jobs:
         run: pip install pyinstaller pytest websockets
       - name: Run Python test suite
         run: pytest -v
-      - name: Build bridge.exe and vscode_mcp.exe
+      - name: Build bridge.exe, vscode_mcp.exe and files_mcp.exe
         run: |
           pyinstaller --noconfirm --clean bridge.spec
           pyinstaller --noconfirm --clean vscode_mcp.spec
+          pyinstaller --noconfirm --clean files_mcp.spec
       - name: Package Windows release bundle
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release-bundle | Out-Null
-          Copy-Item dist/bridge.exe, dist/vscode_mcp.exe, start.bat, setup-config.ps1, README.md, LICENSE release-bundle/
+          Copy-Item dist/bridge.exe, dist/vscode_mcp.exe, dist/files_mcp.exe, start.bat, setup-config.ps1, README.md, LICENSE release-bundle/
           Copy-Item -Recurse snapgent-extension release-bundle/snapgent-extension
           Compress-Archive -Path release-bundle/* -DestinationPath snapgent-windows-bundle.zip -Force
       - uses: actions/upload-artifact@v4
@@ -39,6 +40,7 @@ jobs:
           path: |
             dist/bridge.exe
             dist/vscode_mcp.exe
+            dist/files_mcp.exe
             snapgent-windows-bundle.zip
 
   build-vscode-vsix:

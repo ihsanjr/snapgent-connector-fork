@@ -329,6 +329,30 @@ if ($hasAntigravity -and (Test-Path -LiteralPath $antigravityMcpScript -PathType
     }
 }
 
+# "My files" (files_mcp.py): the user's files without an editor. Needs nothing but Python.
+$filesMcpExe = Join-Path $PSScriptRoot "files_mcp.exe"
+$filesMcpScript = Join-Path $PSScriptRoot "files_mcp.py"
+$filesServer = $null
+if (Test-Path -LiteralPath $filesMcpExe -PathType Leaf) {
+    $filesServer = [pscustomobject]@{ command = $filesMcpExe; args = @(); env = [pscustomobject]@{} }
+}
+elseif (Test-Path -LiteralPath $filesMcpScript -PathType Leaf) {
+    $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    $pythonCmd = if ($pyLauncher) { $pyLauncher.Source } else { (Get-Command python.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+    if ($pythonCmd) {
+        $pyArgs = if ($pyLauncher) { @('-3', $filesMcpScript) } else { @($filesMcpScript) }
+        $filesServer = [pscustomobject]@{ command = $pythonCmd; args = $pyArgs; env = [pscustomobject]@{} }
+    }
+}
+$filesExisting = $configuration.mcpServers.PSObject.Properties['files']
+if ($filesExisting -and (ConvertTo-Json -InputObject $filesExisting.Value -Depth 5) -notmatch 'files_mcp') {
+    Write-Host "An MCP server of yours is already named 'files'; My files was not configured. Rename yours in config.json to use it."
+}
+elseif ($filesServer) {
+    Set-McpServer -Servers $configuration.mcpServers -ServerId "files" -NewServer $filesServer
+    Write-Host "My files configured: works on files with no editor open."
+}
+
 # Android phone control (android_mcp.py) is registered when adb is available.
 $androidMcpScript = Join-Path $PSScriptRoot "android_mcp.py"
 $adbCommand = Get-Command adb.exe -ErrorAction SilentlyContinue | Select-Object -First 1
