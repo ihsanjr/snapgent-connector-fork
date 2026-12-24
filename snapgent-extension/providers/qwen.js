@@ -396,6 +396,9 @@ const ZSProvider = (() => {
   // The editor is not inside `.chat-message-input-fixed-container` (height:0), so
   // closest() falls through to `.message-input-wrapper` (S.composer), which is the
   // element the core's anchored branch hugs.
+  // The wrapper is transparent and the drawn card starts below our strip, so the
+  // bar needs a surface of its own there instead of a bare divider line.
+  const barDock = "strip";
   function barAnchor() {
     const ed = getEditor();
     return (
@@ -1007,7 +1010,7 @@ const ZSProvider = (() => {
     assistantCount, userCount, lastAssistant, lastAssistantId, itemKey, readAssistant,
     streamLen, snapshot,
     // composer / state
-    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, gateTarget, barAnchor,
+    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, gateTarget, barAnchor, barDock,
     setInputLock, typeAndSend, stopGeneration,
     isGenerating, isBusyNow, isHardGenerating,
     enforceComposer, ensureComposerReady,

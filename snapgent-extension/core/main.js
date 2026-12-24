@@ -5179,6 +5179,7 @@
         light = 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2] > 140;
       }
       document.documentElement.classList.toggle("zs-light", light);
+      cardCache.stale = true; // look for the composer card again
     }
 
     // Where the bar lives INSIDE the site's composer. We insert it as a real,
@@ -5204,6 +5205,41 @@
     let anchorPadEl = null;
     function clearAnchorPad() {
       if (anchorPadEl) { try { anchorPadEl.style.paddingTop = ""; } catch { } anchorPadEl = null; }
+    }
+
+    // Room above the composer for the queue panel (and for a bar docked "above").
+    // The panel floats, so without this it lay on top of the last message of the
+    // chat, or on the greeting of a new one. The room is a top margin on the
+    // element the bar belongs to; it follows the panel's height.
+    let roomEl = null;
+    function setRoom(el, px) {
+      if (roomEl && roomEl !== el) { try { roomEl.style.marginTop = ""; } catch { } }
+      roomEl = el || null;
+      if (!el) return;
+      const room = px ? Math.round(px) + "px" : "";
+      if (el.style.marginTop !== room) el.style.marginTop = room;
+    }
+    const queueRoom = () => (queuePanel && !queuePanel.hidden ? queuePanel.offsetHeight + 6 : 0);
+
+    // The rounded card the user sees around the message box: the outermost drawn,
+    // rounded ancestor that is still about the size of `start`. The queue panel
+    // lines up with it. Cached, because it reads computed styles; applyTheme()
+    // marks it stale every 2 s so a rebuilt composer is found again.
+    let cardCache = { start: null, el: null };
+    function dockCard(start) {
+      if (!cardCache.stale && cardCache.start === start && cardCache.el && cardCache.el.isConnected) return cardCache.el;
+      const base = start.getBoundingClientRect();
+      let card = start;
+      for (let n = start, i = 0; n && n !== document.body && i < 5; n = n.parentElement, i++) {
+        const r = n.getBoundingClientRect();
+        if (r.height > base.height + 120 || r.width > base.width + 80) break;
+        const s = getComputedStyle(n);
+        const drawn = s.boxShadow !== "none" || parseFloat(s.borderTopWidth) > 0 ||
+          !/(transparent|,\s*0\s*\))$/.test(s.backgroundColor);
+        if (drawn && parseFloat(s.borderTopLeftRadius) >= 12) card = n;
+      }
+      cardCache = { start, el: card };
+      return card;
     }
 
     // Position the floating "⚠ unstable" pill just above the bar's left edge.
@@ -5248,13 +5284,20 @@
       if (!br.width) return hide();
       if (qp.hidden) qp.hidden = false;
       let top = br.top;
+      let left = br.left, width = br.width;
+      // A bar inside the composer card: line up with the card, not with the bar.
+      const card = cardCache.el;
+      if (card && card.isConnected) {
+        const cr = card.getBoundingClientRect();
+        if (cr.width) { top = Math.min(top, cr.top); left = cr.left; width = cr.width; }
+      }
       if (unstableEl && !unstableEl.hidden) {
         const ur = unstableEl.getBoundingClientRect();
         if (ur.height) top = Math.min(top, ur.top);
       }
       const h = qp.offsetHeight;
-      qp.style.left = Math.round(br.left) + "px";
-      qp.style.width = qp.classList.contains("zs-q-collapsed") ? "" : Math.round(br.width) + "px";
+      qp.style.left = Math.round(left) + "px";
+      qp.style.width = qp.classList.contains("zs-q-collapsed") ? "" : Math.round(width) + "px";
       qp.style.top = Math.max(4, Math.round(top - h - 6)) + "px";
     }
 
@@ -5279,6 +5322,7 @@
       if (hudHidden) {
         bar.style.display = "none";
         clearAnchorPad();
+        setRoom(null);
         if (menuEl) menuEl.hidden = true;
         if (targetMenuEl) targetMenuEl.hidden = true;
         placeDot();
@@ -5304,6 +5348,7 @@
       ) {
         bar.style.display = "none";
         clearAnchorPad();
+        setRoom(null);
         if (menuEl) menuEl.hidden = true;
         return;
       }
@@ -5323,6 +5368,8 @@
         // when mounted ABOVE it. The provider's barMount() signals which via .inside.
         bar.classList.toggle("zs-bar-inside", !!mount.inside);
         bar.style.display = "flex";
+        if (mount.inside) setRoom(dockCard(mount.parent), queueRoom());
+        else { cardCache = { start: null, el: null }; setRoom(bar, queueRoom()); }
         if (menuEl && !menuEl.hidden) {
           const br = bar.getBoundingClientRect();
           positionMenu(br);
@@ -5344,23 +5391,42 @@
         bar.classList.add("zs-bar-anchored");
         if (root && bar.parentElement !== root) root.appendChild(bar);
         const r = anchorEl.getBoundingClientRect();
-        if (!r.width) { bar.style.display = "none"; clearAnchorPad(); if (menuEl) menuEl.hidden = true; return; }
+        if (!r.width) { bar.style.display = "none"; clearAnchorPad(); setRoom(null); if (menuEl) menuEl.hidden = true; return; }
         bar.style.display = "flex";
         const bh = bar.offsetHeight || 34;
-        if (anchorPadEl && anchorPadEl !== anchorEl) clearAnchorPad();
-        anchorPadEl = anchorEl;
-        anchorEl.style.paddingTop = (bh + 6) + "px"; // reserve the strip the bar sits in (+gap)
+        // P.barDock says how the bar sits on the anchor:
+        //   (unset)  in a strip of padding at the top of the drawn card,
+        //   "strip"  the same strip, but the anchor is a bare wrapper around the
+        //            card, so the bar is drawn as a card of its own,
+        //   "above"  outside the box: its room is a margin, not padding, for a
+        //            composer whose inside must not be touched.
+        const dock = P.barDock || "";
+        bar.classList.toggle("zs-bar-above", !!dock);
+        let barTop = r.top;
+        if (dock === "above") {
+          clearAnchorPad();
+          barTop = r.top - bh - 8;
+          setRoom(anchorEl, queueRoom() + bh + 8);
+        } else {
+          if (anchorPadEl && anchorPadEl !== anchorEl) clearAnchorPad();
+          anchorPadEl = anchorEl;
+          anchorEl.style.paddingTop = (bh + 6) + "px"; // reserve the strip the bar sits in (+gap)
+          setRoom(dock ? anchorEl : dockCard(anchorEl), queueRoom());
+        }
+        if (dock) cardCache = { start: null, el: null };
         bar.style.left = Math.round(r.left) + "px";
-        bar.style.top = Math.round(r.top) + "px";
+        bar.style.top = Math.round(barTop) + "px";
         bar.style.width = Math.round(r.width) + "px";
         if (menuEl && !menuEl.hidden) {
           bar.classList.remove("zs-bar-inline"); // ensure fixed geometry for menu math
-          positionMenu({ left: r.left, right: r.left + r.width, top: r.top, bottom: r.top + (bar.offsetHeight || 34) });
+          positionMenu({ left: r.left, right: r.left + r.width, top: barTop, bottom: barTop + (bar.offsetHeight || 34) });
         }
         return;
       }
-      bar.classList.remove("zs-bar-anchored");
+      bar.classList.remove("zs-bar-anchored", "zs-bar-above");
       clearAnchorPad();
+      setRoom(null);
+      cardCache = { start: null, el: null };
 
       // Fallback: float just above the editor (fixed positioning), for sites
       // where no clean inline mount could be resolved.

@@ -1,0 +1,114 @@
+// Guards how the in-page UI sits on each AI site (run: node test-inpage.js).
+// Not shipped.
+//
+// The rules here come from looking at the real sites with the extension loaded
+// (2026-12-24): on Grok the bar was painted over the message box, on Kimi and
+// Qwen it floated loose above the card, on Ptero it covered the consent dialog,
+// and in light mode it threw a hard shadow slab over GLM and Qwen.
+const fs = require("fs");
+
+const read = (rel) => fs.readFileSync(__dirname + rel, "utf8").replace(/\r\n/g, "\n");
+const css = read("/overlay.css");
+const main = read("/core/main.js");
+const bare = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+let pass = 0;
+let fail = 0;
+function ok(name, cond) {
+  if (cond) { pass++; console.log("PASS  " + name); }
+  else { fail++; console.log("FAIL  " + name); }
+}
+
+// Every rule whose selector list holds `sel` exactly, merged in source order.
+function rule(sel) {
+  const out = {};
+  for (const m of bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!m[1].split(/,(?![^(]*\))/).map((s) => s.trim().replace(/\s+/g, " ")).includes(sel)) continue;
+    for (const d of m[2].split(";")) {
+      const i = d.indexOf(":");
+      if (i > 0) out[d.slice(0, i).trim()] = d.slice(i + 1).trim();
+    }
+  }
+  return out;
+}
+
+// ── Stub page: one editor whose ancestors are looked up by selector ─────────
+function loadProvider(id, { ancestors = {}, all = {}, styles = new Map() } = {}) {
+  const editor = {
+    tagName: "TEXTAREA", nodeType: 1, isConnected: true, value: "", textContent: "",
+    parentElement: null, offsetParent: {}, className: "",
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 600, bottom: 40, width: 600, height: 40 }),
+    closest: (sel) => {
+      for (const s of sel.split(",").map((x) => x.trim())) if (ancestors[s]) return ancestors[s];
+      return null;
+    },
+    querySelector: () => null, querySelectorAll: () => [],
+  };
+  const document = {
+    body: { querySelectorAll: () => [] }, documentElement: { classList: { contains: () => false } },
+    querySelector: (sel) => (all[sel] || [])[0] || (/editor|input|textarea|ProseMirror/i.test(sel) ? editor : null),
+    querySelectorAll: (sel) => all[sel] || (/editor|input|textarea|ProseMirror/i.test(sel) ? [editor] : []),
+    addEventListener() {}, createElement: () => ({ style: {}, classList: { add() {} } }),
+  };
+  const location = { pathname: "/", hostname: "x", href: "https://x/", search: "", hash: "" };
+  class Field {}
+  Object.defineProperty(Field.prototype, "value", { get() { return ""; }, set() {} });
+  const window = { addEventListener() {}, location, HTMLTextAreaElement: Field, HTMLInputElement: Field };
+  const getComputedStyle = (el) => styles.get(el) ||
+    { display: "block", visibility: "visible", opacity: "1" };
+  const make = new Function("document", "window", "location", "getComputedStyle", "Node", "MutationObserver",
+    read(`/providers/${id}.js`) + "; return ZSProvider;");
+  return make(document, window, location, getComputedStyle, { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+    class { observe() {} disconnect() {} });
+}
+const box = (name, w = 600, h = 120) => ({
+  name, isConnected: true, closest: () => null, getClientRects: () => [{}],
+  getBoundingClientRect: () => ({ left: 0, top: 0, right: w, bottom: h, width: w, height: h }),
+});
+
+// ── Kimi: hug the card that is actually drawn ──────────────────────────────
+{
+  const outer = box("chat-editor"), inner = box("chat-editor-content");
+  const now = loadProvider("kimi", { ancestors: { ".chat-editor": outer, ".chat-editor-content": inner } });
+  ok("Kimi: the bar hugs .chat-editor-content, the rounded card of today", now.barAnchor() === inner);
+  const old = loadProvider("kimi", { ancestors: { ".chat-editor": outer } });
+  ok("Kimi: it falls back to .chat-editor when the inner card is not there", old.barAnchor() === outer);
+}
+
+// ── Grok: the form is a one-row grid of fixed height, padding moves nothing ─
+{
+  const form = box("form");
+  const grok = loadProvider("grok", { ancestors: { form } });
+  ok("Grok: the bar sits above the message box, not on it",
+    grok.barAnchor() === form && grok.barDock === "above");
+  ok("core: a bar docked above takes its room from the outside of the box",
+    /style\.marginTop = /.test(main) && /barDock/.test(main));
+}
+
+// ── Qwen: the clamped card must not be padded; the bar gets its own surface ─
+{
+  const wrapper = box("wrapper");
+  const qwen = loadProvider("qwen", { ancestors: { ".message-input-wrapper": wrapper } });
+  ok("Qwen: the bar keeps the wrapper as its anchor", qwen.barAnchor() === wrapper);
+  ok("Qwen: it is drawn as its own card above the message box", qwen.barDock === "strip");
+}
+
+// ── Ptero: get out of the way of the consent dialog ────────────────────────
+{
+  const shown = box("shown", 500, 400), gone = box("gone", 500, 400);
+  const styles = new Map([[gone, { display: "none", visibility: "visible", opacity: "1" }]]);
+  const sel = ".chat-consent-modal, .chat-legal-modal";
+  const up = loadProvider("ptero", { all: { [sel]: [gone, shown] }, styles });
+  ok("Ptero: a visible consent dialog hides the bar", !!up.overlayBlocking && up.overlayBlocking() === true);
+  const down = loadProvider("ptero", { all: { [sel]: [gone] }, styles });
+  ok("Ptero: a dismissed dialog left in the page does not", !!down.overlayBlocking && down.overlayBlocking() === false);
+}
+
+// ── Light mode: only the floating bar casts a shadow ───────────────────────
+for (const mode of ["zs-bar-inline", "zs-bar-anchored"]) {
+  ok(`light mode: .${mode} casts no shadow`, rule(`html.zs-light #zs-bar.${mode}`)["box-shadow"] === "none");
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

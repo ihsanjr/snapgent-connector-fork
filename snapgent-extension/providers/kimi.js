@@ -210,11 +210,14 @@ const ZSProvider = (() => {
   // the core keeps the bar in its own #zs-root (position:fixed) but positions it
   // to hug the composer card's top edge at full width and reserves that strip
   // with padding-top, giving the integrated DeepSeek look with zero DOM
-  // insertion into Vue's tree. The element to hug is the rounded composer card
-  // `.chat-editor` (holds the text box then the toolbar row).
+  // insertion into Vue's tree. The element to hug is the rounded composer card.
+  // Seen live on 2026-12-24: the drawn card (radius 24px, its own background) is
+  // now `.chat-editor-content`, inside a bare `.chat-editor`; hugging the outer
+  // one left the bar floating loose above the card. Older builds draw
+  // `.chat-editor` itself, so that stays as the fallback.
   function barAnchor() {
     const ed = getEditor();
-    return (ed && ed.closest(".chat-editor")) || null;
+    return (ed && (ed.closest(".chat-editor-content") || ed.closest(".chat-editor"))) || null;
   }
 
   // ── Chip anchor ───────────────────────────────────────────────────────────

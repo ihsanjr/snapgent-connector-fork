@@ -84,6 +84,18 @@ const ZSProvider = (() => {
     const area = composerFrame();
     return area && visible(area) ? area : null;
   };
+  // The consent and legal dialogs cover the whole chat, and our bar is fixed on
+  // top of everything, so it would sit on their buttons. The core hides the bar
+  // while this is true. Dismissed dialogs stay in the page: test what is drawn.
+  function overlayBlocking() {
+    for (const modal of document.querySelectorAll(".chat-consent-modal, .chat-legal-modal")) {
+      const style = getComputedStyle(modal);
+      if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) === 0) continue;
+      const rect = modal.getBoundingClientRect();
+      if (rect.width > 40 && rect.height > 40) return true;
+    }
+    return false;
+  }
 
   const ids = new WeakMap();
   let nextId = 0;
@@ -285,7 +297,7 @@ const ZSProvider = (() => {
     allItems, isUserItem, isAssistantItem, itemText, classifyText,
     assistantCount, userCount, lastAssistant, lastAssistantId, readAssistant,
     streamLen, snapshot,
-    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barAnchor,
+    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barAnchor, overlayBlocking,
     setInputLock, typeAndSend, stopGeneration,
     isGenerating, isBusyNow, isHardGenerating,
     enforceComposer, ensureComposerReady,

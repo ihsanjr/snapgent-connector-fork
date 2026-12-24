@@ -58,6 +58,7 @@
 html.zs-light #zs-bar.zs-bar-inline {
   background: rgba(0, 0, 0, 0.04);
   border-color: rgba(0, 0, 0, 0.10);
+  box-shadow: none; /* the light floating bar's shadow is more specific than the reset above */
 }
 #zs-bar.zs-bar-inline.zs-bar-inside {
   margin: 0 0 6px;
@@ -93,7 +94,20 @@ html.zs-light #zs-bar.zs-bar-inline.zs-bar-inside {
 }
 html.zs-light #zs-bar.zs-bar-anchored {
   background: transparent;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  border-color: rgba(0, 0, 0, 0.08);
+  box-shadow: none;
+}
+
+/* Docked above the message box instead of inside it: a card of its own. */
+#zs-bar.zs-bar-anchored.zs-bar-above {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 12px;
+  padding: 7px 12px;
+}
+html.zs-light #zs-bar.zs-bar-anchored.zs-bar-above {
+  background: rgba(0, 0, 0, 0.04);
+  border-color: rgba(0, 0, 0, 0.10);
 }
 
 /* Per-site tuning. On Gemini and Google AI Mode the default system stack looked foreign next to

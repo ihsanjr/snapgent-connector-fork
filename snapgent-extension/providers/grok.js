@@ -58,6 +58,10 @@ const ZSProvider = (() => {
     return editor && (editor.closest("form") || editor.parentElement);
   };
   const barAnchor = () => composerFrame();
+  // The form is a one-row grid of fixed height (71px, border-box) that clips its
+  // overflow, so padding inside it does not move the input row: the bar was
+  // painted over the text (seen live 2026-12-24). Dock the bar above the form.
+  const barDock = "above";
 
   function textWithout(root, excludeSel) {
     if (!root) return "";
@@ -314,7 +318,7 @@ const ZSProvider = (() => {
     allItems, isUserItem, isAssistantItem, itemText, classifyText,
     assistantCount, userCount, lastAssistant, lastAssistantId, readAssistant,
     streamLen, snapshot,
-    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barAnchor,
+    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barAnchor, barDock,
     setInputLock, typeAndSend, stopGeneration,
     isGenerating, isBusyNow, isHardGenerating,
     enforceComposer, ensureComposerReady,
