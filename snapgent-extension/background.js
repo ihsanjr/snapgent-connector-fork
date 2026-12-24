@@ -997,7 +997,7 @@ function waitForConnection(timeout = 8000) {
 }
 
 // ── request/response over the socket ────────────────────────────────────
-async function send(obj, timeout = REQUEST_TIMEOUT_DEFAULT) {
+async function send(obj, timeout = REQUEST_TIMEOUT_DEFAULT, tabId) {
   // The MV3 service worker can be suspended; the first message after a wake-up
   // arrives before the socket has re-opened. Wait for it instead of failing -
   // otherwise Kimi wrongly hears "bridge offline". Probe types fail fast so the
@@ -1023,7 +1023,7 @@ async function send(obj, timeout = REQUEST_TIMEOUT_DEFAULT) {
         resolve({ ok: false, kind: "timeout", error: "bridge did not respond in time" });
       }
     }, effectiveTimeout);
-    pending.set(id, { resolve, timer, sent: false });
+    pending.set(id, { resolve, timer, sent: false, tabId, waiting: false });
     try {
       ws.send(JSON.stringify(payload));
       // Past this line the bridge may already have executed the request. A
@@ -1037,6 +1037,32 @@ async function send(obj, timeout = REQUEST_TIMEOUT_DEFAULT) {
       resolve({ ok: false, kind: "disconnected", sent: false, error: String(e) });
     }
   });
+}
+
+// The tab whose command waits for an approval is told so, and told when it is
+// over. Only the fact: what waits, and the answer to it, stay in the popup and
+// the companion.
+function markWaiting(id, waiting) {
+  const p = pending.get(id);
+  if (!p || typeof p.tabId !== "number" || p.waiting === waiting) return;
+  p.waiting = waiting;
+  try {
+    const sent = chrome.tabs.sendMessage(p.tabId, { type: "zs-approval", waiting });
+    if (sent && typeof sent.catch === "function") sent.catch(() => { });
+  } catch (_) { }
+}
+
+// Opens the panel that holds the approvals, for a click in a page. It only works
+// inside that click, so nothing may be awaited before open().
+function openApprovals(sender) {
+  if (!canApprove) return Promise.resolve({ ok: false, kind: "not_approver" });
+  const windowId = sender && sender.tab && sender.tab.windowId;
+  try {
+    if (typeof windowId !== "number") throw new Error("no window");
+    return chrome.sidePanel.open({ windowId }).then(() => ({ ok: true }), () => ({ ok: false, kind: "no_panel" }));
+  } catch (_) {
+    return Promise.resolve({ ok: false, kind: "no_panel" }); // Firefox, or an old Chrome
+  }
 }
 
 // ── fire-and-forget progress frames ─────────────────────────────────────
@@ -1184,6 +1210,14 @@ function handleBridgeMessage(msg) {
     mcpAlive = !!msg.mcp_alive;
     resolvePending(msg.id, { ok: true, tools: toolsCache });
     broadcastStatus();
+    return;
+  }
+  if (msg.type === "tool_approval_required") {
+    markWaiting(msg.id, true);
+    return;
+  }
+  if (msg.type === "tool_progress") {
+    markWaiting(msg.id, false);
     return;
   }
   if (msg.type === "tool_result") {
@@ -3045,11 +3079,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             server: msg.server,
             turn: msg.turn,
           },
-          timeout
+          timeout,
+          sender && sender.tab ? sender.tab.id : undefined
         );
         sendResponse(r);
         break;
       }
+      case "zs-open-approvals":
+        sendResponse(await openApprovals(sender));
+        break;
       case "approval_decision": {
         // Strictly reject approval decisions originating from untrusted web page tabs.
         if (sender && sender.tab) {

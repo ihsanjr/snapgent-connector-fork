@@ -358,6 +358,7 @@
     toolName: "",
     toolItem: null,
     toolArg: "",
+    waitsOk: false, // the running command waits for the user's approval
     // Per-run stats for the chip ("what did it do · ~N tok · 1.4s"). tokIn is the
     // streamed command text (what the model sent, sampled live as it streams);
     // chars/ms are measured around the bridge call itself. Advisory only: a
@@ -1655,16 +1656,14 @@
       r.requires_approval
     ) {
       const targetLabel = `${r.server || selectedTargetId}/${r.tool || bareName}`;
-      const title =
+      const [title, detail] =
         r.kind === "no_approver_ui"
-          ? "No approval UI connected"
+          ? ["Nothing can approve this command", `${targetLabel} did not run. Open the companion in VS Code or Antigravity, or pair the popup, and ask again.`]
           : r.kind === "approval_timeout"
-            ? "Approval timed out"
-            : "High-impact action blocked";
-      const detail =
-        r.kind === "no_approver_ui"
-          ? `Open Antigravity/VS Code Companion or pair popup via Native Messaging to approve ${targetLabel}.`
-          : `${targetLabel} requires out-of-DOM approval in IDE Companion or the Sub-In Connect popup.`;
+            ? ["Nobody answered in time", `${targetLabel} did not run, because it was not approved.`]
+            : r.kind === "approval_denied"
+              ? ["Command declined", `${targetLabel} did not run.`]
+              : ["This command needs your OK", `${targetLabel} did not run. Approve it in the popup or in the companion.`];
       ui.banner("warn", title, detail);
       return `ERROR: ${r.error || `Out-of-DOM approval was not granted for '${targetLabel}'. Do NOT repeat this call without asking the user first.`}`;
     }
@@ -2129,6 +2128,7 @@
             target: argSummary(call), sent: callBody(call), category });
           A.run.steps++;
           A.toolSettle = null; // a fresh call: no settled outcome yet
+          A.waitsOk = false;
           A.toolRunning = true;
           A.toolStart = Date.now();
           A.toolName = call.tool;
@@ -2148,6 +2148,7 @@
           diag("tool.start", { name: call.tool });
           const feedback = await runTool(call, `${P.conversationKey()}|${turnKey(res.item)}`);
           A.toolRunning = false;
+          A.waitsOk = false;
           // Measured once, here, so the chip and the bridge frames agree. The
           // result size is the honest "how many tokens did it get" proxy (no
           // tokenizer in the extension; labelled "~" everywhere it is shown).
@@ -2269,6 +2270,7 @@
       if (A.stopping && draining) diag("stop.drain", { keptStopping: true });
       A.stopping = draining;
       A.toolRunning = false;
+      A.waitsOk = false;
       A.toolSettle = null;
       A.loopKey = null;
       ui.showStop(false);
@@ -4393,8 +4395,19 @@
 
     // The primary button does different things depending on the current state
     // (set by renderBar via actionBtn.dataset.kind).
-    function onActionClick() {
+    function onActionClick(ev) {
       const kind = actionBtn.dataset.kind;
+      if (kind === "review") {
+        // Opens the panel, no more: the answer itself is never given in the page.
+        if (!ev.isTrusted) return;
+        bg({ type: "zs-open-approvals" }).then((r) => {
+          if (r && r.ok) return;
+          toast(r && r.kind === "not_approver"
+            ? "Approve it in the Sub-In companion in VS Code or Antigravity."
+            : "Click the Sub-In Connect icon in the browser's toolbar to approve it.");
+        });
+        return;
+      }
       if (kind === "start" || kind === "start-degraded") startSession();
       else if (kind === "start-existing" || kind === "start-existing-degraded") startSession({ allowExisting: true });
     }
@@ -5287,7 +5300,13 @@
       }
       // A healthy session says what it does right now, and how the last run ended.
       // While the user reads back through the chat nothing may look alive.
-      if (toneClass === "active") {
+      if (A.toolRunning && A.waitsOk && !A.staleExtension) {
+        // Said even while the user reads back: the command waits for them only.
+        toneClass = "warn"; warn = false;
+        msg = `<b>Needs your OK</b>${A.toolName ? `<span class="zs-state-more"> · ${esc(A.toolName)}</span>` : ""}`;
+        label = "Review"; kind = "review"; disabled = false;
+        hint = "Open the Sub-In panel to approve or decline";
+      } else if (toneClass === "active") {
         const live = (A.held || !scrollSuppressed()) && (A.running || A.toolRunning);
         if (live) {
           msg = `<b>Working</b>${A.toolRunning && A.toolName ? `<span class="zs-state-more"> · ${esc(A.toolName)}</span>` : ""}`;
@@ -5345,7 +5364,10 @@
       // The Stop button replaces the action button while the agent is busy.
       // With no kind (e.g. agent active, or an existing chat) there's no primary
       // action to offer, so the button is hidden entirely.
-      actionBtn.style.display = (busy || !kind) ? "none" : "";
+      // Review stands beside it: a command that waits can be answered or stopped.
+      actionBtn.style.display = ((busy && kind !== "review") || !kind) ? "none" : "";
+      bar.classList.toggle("zs-asks", kind === "review");
+      if (dotBtn) dotBtn.classList.toggle("zs-wait", kind === "review");
       // AI selector + tips/support: only once a session is live. Discord stays
       // visible in every state (it's the help link).
       if (switchBtn) switchBtn.style.display = showExtras ? "" : "none";
@@ -6004,12 +6026,19 @@
         cover.innerHTML = `<span class="zs-cover-spin" aria-hidden="true"></span><span class="zs-cover-main">Agent is working…</span>`;
         document.documentElement.appendChild(cover);
       }
+      const say = () => {
+        const words = A.toolRunning && A.waitsOk ? "Waiting for your OK…" : "Agent is working…";
+        const main = cover.querySelector(".zs-cover-main");
+        if (main && main.textContent !== words) main.textContent = words;
+      };
+      say();
       cover.dataset.on = "1"; // intent flag: keep the place() loop alive while set
       cover.style.display = "flex";
       const place = () => {
         // Loop runs while the cover is INTENDED on (dataset.on), not while it's
         // visible - so we can hide it for an overlay and still restore it after.
         if (!cover || cover.dataset.on !== "1") return;
+        say();
         const e = P.getEditor();
         if (!e) { coverRaf = requestAnimationFrame(place); return; }
         // Re-assert the typing mask on the CURRENT editor node: sites that
@@ -6896,7 +6925,7 @@
     // Tool is executing on the MCP → timer + stats on its chip.
     if (A.toolRunning && A.toolItem) {
       const ms = A.toolStart ? Date.now() - A.toolStart : 0;
-      const live = ZSGuard.formatRunStats({ arg: A.toolArg, ms, tokIn: A.toolTokIn });
+      const live = ZSGuard.formatRunStats({ arg: (A.waitsOk ? "Needs your OK · " : "") + A.toolArg, ms, tokIn: A.toolTokIn });
       setChipDetail(A.toolItem, live || `${(ms / 1000).toFixed(1)}s`);
       // NOT on the cover any more: the same "path: … · 12.4s" line belongs to
       // the tool's own chip (user report 2026-11-18: the composer cover read
@@ -7136,6 +7165,11 @@
     }
     if (msg && msg.type === "zs-status") {
       ui.setStatus({ connected: msg.connected, mcpAlive: msg.mcpAlive, studio: msg.studio, studioApp: msg.studioApp, studioProc: msg.studioProc, tools: msg.tools, servers: msg.servers });
+    }
+    if (msg && msg.type === "zs-approval" && A.toolRunning) {
+      A.waitsOk = !!msg.waiting;
+      if (A.waitsOk) chime();
+      ui.setStarted();
     }
     if (msg && msg.type === "zs-resume") {
       // Manual "resume the pending command" - from the popup's Resume button.

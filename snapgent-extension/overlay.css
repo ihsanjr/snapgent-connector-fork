@@ -265,6 +265,8 @@ html.zs-site-aimode #zs-input-cover {
 #zs-dot:hover { background: var(--zs-accent); color: var(--zs-accent-ink); }
 #zs-dot:focus-visible { outline: 2px solid var(--zs-focus); outline-offset: 2px; }
 #zs-dot svg { width: 18px; height: 18px; }
+/* The bar is hidden, and a command waits for the user's approval. */
+#zs-dot.zs-wait { color: var(--zs-warn); border-color: var(--zs-warn); box-shadow: var(--zs-shadow), 0 0 0 1px var(--zs-warn); }
 #zs-dot[hidden] { display: none !important; }
 #zs-bar[hidden] { display: none !important; }
 
@@ -308,8 +310,8 @@ html.zs-site-aimode #zs-input-cover {
 #zs-action:disabled {
   background: var(--zs-fill); color: var(--zs-fg-3); cursor: not-allowed;
 }
-#zs-action[data-kind="starting"] .zs-btn-ic { display: none; }
-#zs-action[data-kind="starting"] { padding-left: 13px; }
+#zs-action:is([data-kind="starting"], [data-kind="review"]) .zs-btn-ic { display: none; }
+#zs-action:is([data-kind="starting"], [data-kind="review"]) { padding-left: 13px; }
 /* attention flash when the user sends on a fresh chat without starting */
 #zs-action.zs-flash { animation: zs-flash 0.4s ease-in-out 3; }
 @keyframes zs-flash {
@@ -357,6 +359,8 @@ html.zs-site-aimode #zs-input-cover {
 #zs-bar.zs-bar-narrow .zs-state-more { display: none; }
 #zs-bar.zs-bar-narrow :is(#zs-target-btn, #zs-switch) { max-width: 118px; padding: 0 6px; }
 #zs-bar.zs-bar-narrow .zs-pill-ic { display: none; }
+/* A command waits for approval: its words come first, the pickers can wait. */
+#zs-bar.zs-bar-narrow.zs-asks :is(.zs-target-wrap, #zs-switch) { display: none; }
 #zs-bar.zs-bar-tiny { gap: 2px; }
 #zs-bar.zs-bar-tiny .zs-pill-ic { display: block; }
 #zs-bar.zs-bar-tiny :is(#zs-target-name, #zs-switch-name) { display: none; }
@@ -1383,6 +1387,7 @@ html.zs-site-chatgpt.dark .zs-chip:not(.result):not(.zs-chip-whole).err { border
   display: flex; align-items: flex-end; gap: 4px;
   padding: 6px;
 }
+#zs-q-input::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #zs-queue #zs-q-input { flex: 1; min-width: 0; min-height: 30px; max-height: 112px; }
 #zs-queue .zs-q-add { height: 30px; }
 #zs-queue .zs-q-send {

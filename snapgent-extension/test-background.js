@@ -132,7 +132,7 @@ const internals = new Function(
   "chrome",
   "WebSocket",
   "ZSGuard",
-  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, pushFrame, SUBAGENT_PROVIDER_URLS, SUBAGENT_TEMP_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, EXT_CAPABILITIES, workerTabs, DEFAULT_BROWSER_PREFS, getEffectiveModelPreset, classifyWorkerFailure, inspectAimodeTabUrl, scheduleWorkerIdleClose, closeWorkerTab, runLifecycleWatchdogSweep, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
+  src + "\n; return { send, failAllPending, resolvePending, handleBridgeMessage, pending, pushFrame, SUBAGENT_PROVIDER_URLS, SUBAGENT_TEMP_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, EXT_CAPABILITIES, workerTabs, DEFAULT_BROWSER_PREFS, getEffectiveModelPreset, classifyWorkerFailure, inspectAimodeTabUrl, scheduleWorkerIdleClose, closeWorkerTab, runLifecycleWatchdogSweep, setConnected: (v) => { connected = v; }, setCanApprove: (v) => { canApprove = v; }, setWs: (w) => { ws = w; }, setAiProvidersCache: (list) => { aiProvidersCache = list; }, setGatewayUrl: (u) => { gatewayUrl = u; } };"
 )(global.chrome, global.WebSocket, ZSGuard);
 
 const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBAGENT_PROVIDER_URLS, SUBAGENT_TEMP_URLS, SUBAGENT_PROVIDER_ALIASES, resolveSubagentProvider, isGatewayApiProvider, spawnSubagentTab, spawnSubagentBatch, settleSubagent, cancelSubagent, focusSubagentTab, listActiveSubagents, cancelAllSubagents, getBrowserProviderCooldown, markBrowserProviderFailure, clearBrowserProviderCooldown, listBrowserCooldowns, orderBrowserCandidates, fetchGatewayMetrics, buildBridgeWsUrl, buildBridgeWsSubprotocols, saveBridgeToken, statusObj, pendingApprovals, subagentSessions, EXT_CAPABILITIES, workerTabs, DEFAULT_BROWSER_PREFS, getEffectiveModelPreset, classifyWorkerFailure, inspectAimodeTabUrl, scheduleWorkerIdleClose, closeWorkerTab, runLifecycleWatchdogSweep } = internals;
@@ -530,6 +530,56 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
       "untrusted web tab cannot submit approval_decision messages",
       tabApprovalAttempt && tabApprovalAttempt.ok === false
     );
+    // A command that waits for approval: only the tab that asked hears of it, and
+    // that tab can ask for the panel, never answer.
+    {
+      const told = [];
+      const keep = global.chrome.tabs.sendMessage;
+      global.chrome.tabs.sendMessage = (id, m) => { if (m && m.type === "zs-approval") told.push([id, m]); return Promise.resolve({ ok: true }); };
+      internals.setConnected(true);
+      const frames = [];
+      internals.setWs({ readyState: 1, send: (raw) => frames.push(JSON.parse(raw)), close: () => { } });
+      const answer = new Promise((resolve) => {
+        handler({ type: "call_tool", name: "run_command", arguments: { command: "x" }, timeout: 5000 }, { tab: { id: 41, windowId: 3 } }, resolve);
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      const call = frames.find((f) => f.type === "call_tool");
+      ok("the bridge is not told which tab asked", call && !("tabId" in call));
+      handleBridgeMessage({ type: "tool_approval_required", id: 99999, tool: "run_command" });
+      ok("an approval for somebody else's command is not this tab's", told.length === 0);
+      handleBridgeMessage({ type: "tool_approval_required", id: call.id, server: "vscode", tool: "run_command", reason: "High impact" });
+      ok("the tab whose command waits is told, with nothing but the fact",
+        told.length === 1 && told[0][0] === 41 && JSON.stringify(told[0][1]) === '{"type":"zs-approval","waiting":true}');
+      handleBridgeMessage({ type: "tool_progress", id: call.id, phase: "start" });
+      ok("... and again when the command starts", told.length === 2 && told[1][1].waiting === false);
+      handleBridgeMessage({ type: "tool_progress", id: call.id, phase: "end" });
+      ok("... once", told.length === 2);
+      handleBridgeMessage({ type: "tool_result", id: call.id, ok: true, text: "done" });
+      await answer;
+      global.chrome.tabs.sendMessage = keep;
+
+      const opened = [];
+      const ask = () => {
+        let reply; // the panel opens inside the click only: nothing may be awaited first
+        const p = new Promise((resolve) => handler({ type: "zs-open-approvals" }, { tab: { id: 41, windowId: 3 } }, (r) => { reply = r; resolve(r); }));
+        return { now: opened.length, p };
+      };
+      internals.setCanApprove(true);
+      global.chrome.sidePanel = { open: (o) => { opened.push(o); return Promise.resolve(); } };
+      const first = ask();
+      ok("the panel opens in the click itself, in the window of that tab", first.now === 1 && JSON.stringify(opened[0]) === '{"windowId":3}');
+      ok("... and the page hears that it did", (await first.p).ok === true);
+      global.chrome.sidePanel = { open: () => Promise.reject(new Error("no gesture")) };
+      ok("a panel that will not open is an answer, not silence", (await ask().p).ok === false);
+      delete global.chrome.sidePanel;
+      ok("... as is a browser without one", (await ask().p).ok === false);
+      internals.setCanApprove(false);
+      global.chrome.sidePanel = { open: (o) => { opened.push(o); return Promise.resolve(); } };
+      const none = await ask().p;
+      ok("when this extension may not approve, the panel stays shut and the page can say where to go",
+        none.ok === false && none.kind === "not_approver" && opened.length === 1);
+      delete global.chrome.sidePanel;
+    }
     for (const privType of ["restart_mcp", "update_ai_provider", "chat_completion", "add_server", "remove_server", "get_gateway_metrics", "get_gateway_api_key"]) {
       const blocked = await new Promise((resolve) => {
         handler({ type: privType }, { tab: { id: 99 } }, resolve);

@@ -301,6 +301,24 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
     /id="zs-done-sound"/.test(main) && !/"(audio|tts|notifications)"/i.test(read("/manifest.json")));
 }
 
+// ── A command that waits for the user's approval ───────────────────────────
+{
+  const say = main.slice(main.indexOf("function renderBar()"), main.indexOf("function setStarted()"));
+  ok("the bar says that a command waits for approval, and which", /A\.toolRunning && A\.waitsOk/.test(say) && /<b>Needs your OK<\/b>/.test(say) &&
+    /label = "Review"; kind = "review"/.test(say));
+  ok("... with the way to answer beside Stop, not instead of it", /\(busy && kind !== "review"\) \|\| !kind/.test(say));
+  ok("... and room for the words in a narrow window", rule("#zs-bar.zs-bar-narrow.zs-asks :is(.zs-target-wrap, #zs-switch)").display === "none" &&
+    /classList\.toggle\("zs-asks", kind === "review"\)/.test(say));
+  ok("the hint in the queue's field stays on one line", rule("#zs-q-input::placeholder")["white-space"] === "nowrap");
+  const click = main.slice(main.indexOf("function onActionClick("), main.indexOf("// ── Custom prompt (persisted)"));
+  ok("a script in the page cannot press Review", /kind === "review"/.test(click) && /ev\.isTrusted/.test(click) && /type: "zs-open-approvals"/.test(click));
+  ok("... and when the panel cannot open the user is told where to go", /toast\(/.test(click));
+  ok("the page itself can never approve", !/approval_decision/.test(main) && !/set_approval_mode/.test(main));
+  ok("a call starts and ends with nothing to approve", (main.match(/A\.waitsOk = false;/g) || []).length >= 3);
+  ok("the sound also calls when an approval is needed", /A\.waitsOk = !!msg\.waiting;[\s\S]{0,120}chime\(\)/.test(main));
+  ok("what follows a refusal is said in plain words", !/requires out-of-DOM approval in/.test(main) && !/High-impact action blocked/.test(main));
+}
+
 // ── Messages, the setup card, the subagent list, the capture preview ───────
 {
   ok("messages and cards share the shell of the menus",
