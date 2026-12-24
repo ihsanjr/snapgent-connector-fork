@@ -22,10 +22,26 @@ All notable changes to snapgentV3 Free are documented here.
   Lists update in place, so focus, hover and scroll stay put during the 2 s status refresh. The
   page has landmarks, one heading per card, ARIA tabs with arrow-key navigation, labelled icon
   buttons and reduced motion.
-- **In-page menu colours.** The Switch AI menu and the MCP servers popup lose the leftover amber
-  text, and an older gray-and-indigo light theme that overrode their mint one is gone. Their
-  small text now has at least 4.5:1 contrast in both themes, on hover too (site hosts in light
-  mode had 2.4:1).
+- **The in-page UI takes the look of each site.** The bar, the message queue, the tool cards, the
+  menus, the settings and skills panels and the messages used one mint-on-ink theme on every AI
+  site. They now read the colour of the site's message box and its typeface, and follow its light
+  or dark theme. Colour is left for a state: mint for ready or active, amber for a problem, red
+  for an error. All small text has at least 4.5:1 contrast on every accepted colour.
+- **The bar** reads from left to right: state, MCP target, AI, Start or Stop, hide. The note about
+  an unstable site is an amber icon in the bar instead of a line of its own. Before the bridge has
+  answered once, the bar says "Connecting…" instead of "Run start.bat". In a narrow window or
+  split view it shortens its labels.
+- **The message queue** is one row, 44 px instead of 81, until it holds a message.
+- **Tool cards** are one quiet card on every site. The time and token counts stay on the right and
+  the summary gives way. An opened card has a Copy button, cards open with Enter or Space, and a
+  failed result names the tool.
+- **Menus and panels.** The target menu shows how many tools each server brings, or that it is
+  offline. Skills and Settings are named buttons in the Switch AI menu. Escape, arrow keys, Home
+  and End work in both menus, a panel keeps Tab inside, and a menu opens on the side where it
+  fits. Deleting a skill from the browser's library asks once, since it is the only copy.
+- **Messages** at the top of the page stand below each other. The countdown before a move to the
+  next AI sits on the button it will press. The capture preview can be enlarged, and the first-run
+  card opens the project page.
 
 ### Added
 - **Copy status report** (Bridge tab) copies versions, connection state, servers, providers and
@@ -39,6 +55,13 @@ All notable changes to snapgentV3 Free are documented here.
   page fits a panel down to 280 px.
 
 ### Fixed
+- **The in-page UI no longer covers the site.** On Grok the bar was painted over the message box;
+  on Kimi and Qwen it floated loose above it; on Ptero it covered the consent dialog; on several
+  sites the queue panel covered the heading. The Switch AI menu was painted under the queue panel,
+  and a second message at the top of the page hid the first.
+- **Roblox's tool count** in the settings was the total of all servers.
+- **Lost clicks on a running subagent.** Its buttons were rebuilt on every progress event.
+- **Import a skill** no longer closes, and loses the text, when a text selection ends outside it.
 - **Pairing card on a fresh install.** With no token stored, the popup said "Auto-reconnect
   paused after a 401" although no request had been made. It now shows that line only when the
   bridge refused a token.

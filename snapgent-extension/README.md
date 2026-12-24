@@ -23,7 +23,7 @@ popup.html / popup.js  three tabs: Home (approvals, approval mode, chat actions,
                        bridge controls), Workers (worker preset, Context Relay order),
                        Bridge (servers, AI gateway, traffic, status report); light and dark;
                        the same page docks as Chrome's side panel or Firefox's sidebar
-overlay.css            the bar, chips, banners and menus (mint-on-ink theme, light-site variant)
+overlay.css            the bar, queue, tool cards, menus and messages (one set of tokens that takes the site's colours)
 
 core/config.js         system prompt, feedback strings, tool categories       (global ZS)
 core/parser.js         command parsing, pure string logic                     (global ZSParse)
