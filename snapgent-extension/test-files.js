@@ -78,6 +78,8 @@ ok("without an editor the popup is the way to approve, so it is named first",
   ok("the card is hidden until there is something, and labelled", /id="filesCard" hidden aria-labelledby="filesTitle"/.test(card));
   ok("emptying asks first and says what is lost", /id="filesConfirm" role="group" aria-labelledby="filesConfirmText" hidden/.test(card) && /for good/.test(card) &&
     /\$\("filesEmpty"\)\.addEventListener\("click"/.test(popup) && /\$\("filesYes"\)\.addEventListener\("click"[\s\S]{0,300}?empty_file_history/.test(popup));
+  const wraps = (rule) => new RegExp(`\\.${rule} \\{[^}]*overflow-wrap: anywhere`).test(html);
+  ok("a long path stays inside its card, also where an approval says why", ["row-name", "row-meta", "row-msg", "approval-reason", "approval-args"].every(wraps));
   ok("no em dash in its words", !/\u2014/.test(card));
   ok("every undo button says what it undoes", /setAttribute\("aria-label", `Undo: \$\{view\.title\}`\)/.test(popup));
   ok("rows that move under the pointer hold clicks back, like the approvals", /approvalsMovedAt = performance\.now\(\)/.test(lift(popup, "renderFiles")));
