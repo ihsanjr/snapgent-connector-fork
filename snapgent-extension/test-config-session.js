@@ -510,13 +510,18 @@ function createMainSandbox(opts = {}) {
   let ackResp = null;
   onMsg({ type: "zs-subagent-start", subagentId: "sa-f4-1", task: "Check hidden execution", allowTools: false }, {}, (r) => { ackResp = r; });
 
+  // The stub pages move on by timers of 2 ms at most, so waiting is counted in rounds of
+  // such timers, never in seconds. On a busy computer a round takes longer, but a page
+  // needs no more of them; a limit in seconds failed there while the answer was on its way.
+  const ROUND_MS = 2;
+  const round = () => new Promise((r) => setTimeout(r, ROUND_MS));
+  const letRun = async (ms) => { for (let i = 0; i < ms / ROUND_MS; i++) await round(); };
   const waitDone = async (pred, maxWaitMs = 2000) => {
-    const start = Date.now();
-    while (Date.now() - start < maxWaitMs) {
+    for (let i = 0; i < maxWaitMs / ROUND_MS; i++) {
       if (pred()) return true;
-      await new Promise((r) => setTimeout(r, 10));
+      await round();
     }
-    return false;
+    return pred();
   };
   const doneMsgReached = await waitDone(() => h.sentBgMessages.some((m) => m && m.type === "zs-subagent-done" && m.subagentId === "sa-f4-1"));
   const doneMsg = h.sentBgMessages.find((m) => m && m.type === "zs-subagent-done" && m.subagentId === "sa-f4-1");
@@ -679,7 +684,7 @@ function createMainSandbox(opts = {}) {
     () => f6BootNavSandbox.sentBgMessages.some((m) => m && m.type === "zs-subagent-heartbeat" && m.stage === "minting_mtid"),
     1500
   );
-  await new Promise((r) => setTimeout(r, 30));
+  await letRun(30);
   ok(
     "M2 F6 subagent Turn 0 nav: emits minting_mtid heartbeat and does not emit premature submitted/done",
     twoPhaseCalls === 1
@@ -1475,12 +1480,12 @@ function createMainSandbox(opts = {}) {
     const sweepIv = box.intervals.find((x) => !x.cleared && x.ms === 1500);
     // Run Sweep 1 and Sweep 2.
     sweepIv.fn();
-    await new Promise((r) => setTimeout(r, 10));
+    await letRun(10);
     const u1ChipAfter1 = user1.querySelector(".zs-chip");
     const u2ChipAfter1 = user2.querySelector(".zs-chip");
     const a2DirectChips1 = asst2.children.filter((c) => c.classList && c.classList.contains("zs-chip"));
     sweepIv.fn();
-    await new Promise((r) => setTimeout(r, 10));
+    await letRun(10);
     const u1ChipAfter2 = user1.querySelector(".zs-chip");
     const u2ChipAfter2 = user2.querySelector(".zs-chip");
     const diagNames = box.readDiag().map((e) => e.event);
@@ -1674,12 +1679,12 @@ function createMainSandbox(opts = {}) {
     };
     box.runtimeListeners[0]({ type: "zs-subagent-start", subagentId: "sa-r2-1a", task: "Lag preStart", allowTools: false }, {}, () => { });
     await waitDone(() => sent && box.perfObsList.some((o) => o.active), 1500);
-    await new Promise((r) => setTimeout(r, 15));
+    await letRun(15);
     box.perfObsList.filter((o) => o.active).forEach((o) =>
       o.emit([{ name: "https://www.google.com/async/folif?q=lag-pre", startTime: clickAt + 2, responseStatus: 200 }])
     );
     box.advanceClock(700);
-    await new Promise((r) => setTimeout(r, 20));
+    await letRun(20);
     box.turnRoot.appendChild(box.makeTreeNode("div", { class: "tonYlb" }, [
       box.makeTreeNode("div", { class: "ilZyRc" }, ["Lag preStart"]),
       box.makeTreeNode("div", { attrs: { "data-scope-id": "turn", jsuid: "r2-1a-t" } }, [
@@ -1719,15 +1724,15 @@ function createMainSandbox(opts = {}) {
     };
     box.runtimeListeners[0]({ type: "zs-subagent-start", subagentId: "sa-r2-1b", task: "Lag warmup", allowTools: false }, {}, () => { });
     await waitDone(() => sent && box.perfObsList.some((o) => o.active), 1500);
-    await new Promise((r) => setTimeout(r, 15));
+    await letRun(15);
     box.stopBtn.setVisible(false);
     box.perfObsList.filter((o) => o.active).forEach((o) =>
       o.emit([{ name: "https://www.google.com/async/folif?q=lag-warm", startTime: clickAt + 2, responseStatus: 200 }])
     );
     box.advanceClock(520);
-    await new Promise((r) => setTimeout(r, 15));
+    await letRun(15);
     box.advanceClock(200);
-    await new Promise((r) => setTimeout(r, 15));
+    await letRun(15);
     box.turnRoot.appendChild(box.makeTreeNode("div", { class: "tonYlb" }, [
       box.makeTreeNode("div", { class: "ilZyRc" }, ["Lag warmup"]),
       box.makeTreeNode("div", { attrs: { "data-scope-id": "turn", jsuid: "r2-1b-t" } }, [
@@ -1766,12 +1771,12 @@ function createMainSandbox(opts = {}) {
     };
     box.runtimeListeners[0]({ type: "zs-subagent-start", subagentId: "sa-r2-1c", task: "MO wake", allowTools: false }, {}, () => { });
     await waitDone(() => sent && box.perfObsList.some((o) => o.active), 1500);
-    await new Promise((r) => setTimeout(r, 15));
+    await letRun(15);
     box.perfObsList.filter((o) => o.active).forEach((o) =>
       o.emit([{ name: "https://www.google.com/async/folif?q=mo-wake", startTime: clickAt + 2, responseStatus: 200 }])
     );
     box.advanceClock(700);
-    await new Promise((r) => setTimeout(r, 15));
+    await letRun(15);
     const diagNode = box.doc.getElementById("zs-diag-log");
     const globalMo = box.mutObsList[0];
     if (globalMo && diagNode) globalMo.cb([{ target: diagNode }]);
@@ -1862,7 +1867,7 @@ function createMainSandbox(opts = {}) {
       () => sendCount4 >= 2 && boxAb.perfObsList.length >= 2 && boxAb.perfObsList.every((o) => !o.active),
       3000
     );
-    await new Promise((r) => setTimeout(r, 20));
+    await letRun(20);
     boxAb.setAutoAdvanceOnTimeout(false);
     const activePerfAfterAbandon = boxAb.perfObsList.filter((o) => o.active).length;
     const activeTurnMutAfterAbandon = boxAb.mutObsList.slice(1).filter((o) => o.active).length;
@@ -1892,7 +1897,7 @@ function createMainSandbox(opts = {}) {
     boxCam.turnRoot.appendChild(grp);
     const sweepIv = boxCam.intervals.find((x) => !x.cleared && x.ms === 1500);
     sweepIv.fn();
-    await new Promise((r) => setTimeout(r, 10));
+    await letRun(10);
     const camBefore = hoverEl.getAttribute("data-zs-camouflage") === "1"
       && hoverEl.classList.contains("zs-tool-hide")
       && hoverEl.classList.contains("zs-hidden");
@@ -1900,7 +1905,7 @@ function createMainSandbox(opts = {}) {
     mainCol.childNodes = [];
     mainCol.appendChild(boxCam.makeTreeNode("div", { class: "Y3BBE" }, ["Plain text now"]));
     sweepIv.fn();
-    await new Promise((r) => setTimeout(r, 10));
+    await letRun(10);
     const camAfter = hoverEl.getAttribute("data-zs-camouflage") === "1"
       && hoverEl.classList.contains("zs-tool-hide")
       && hoverEl.classList.contains("zs-hidden");
@@ -2046,11 +2051,11 @@ function createMainSandbox(opts = {}) {
       2000
     );
     // Let waitForResponse start in visible state, then hide tab so waitForResponse parks in parkHidden().
-    await new Promise((r) => setTimeout(r, 15));
+    await letRun(15);
     boxEdge1.setAutoAdvanceOnTimeout(false);
     boxEdge1.doc.visibilityState = "hidden";
     boxEdge1.doc.hidden = true;
-    await new Promise((r) => setTimeout(r, 20));
+    await letRun(20);
     // HTTP 200 arrives while tab is hidden, then user stays away for 5000ms.
     boxEdge1.advanceClock(15);
     boxEdge1.perfObsList.filter((o) => o.active).forEach((o) =>
@@ -2062,7 +2067,7 @@ function createMainSandbox(opts = {}) {
     boxEdge1.doc.hidden = false;
     boxEdge1.doc.dispatchEvent({ type: "visibilitychange" });
     const resumedSeen = await waitDone(() => boxEdge1.readDiag().some((e) => e.event === "park.resumed"), 1500);
-    await new Promise((r) => setTimeout(r, 20));
+    await letRun(20);
     const fastFailBeforeMount = boxEdge1.readDiag().some((e) => e.event === "response.fastFail");
 
     // Mount the reply 20ms after unhide; it must finish as plain response (not empty_reply).
@@ -2253,7 +2258,7 @@ function createMainSandbox(opts = {}) {
       boxLv.doc.hidden = false;
       boxLv.doc.dispatchEvent({ type: "visibilitychange" });
       const visibleAgain = await waitDone(() => boxLv.readDiag().some((e) => e.event === "loop.visibleAgain"), 1500);
-      await new Promise((r) => setTimeout(r, 20));
+      await letRun(20);
       const fastFailBeforeGrace = boxLv.readDiag().some((e) => e.event === "response.fastFail");
 
       if (mountReplyAfterReturn) {
