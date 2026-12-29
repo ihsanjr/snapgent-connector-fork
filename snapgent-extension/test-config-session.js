@@ -18,6 +18,26 @@ const ZS = new Function(configSrc + "; return ZS;")();
 
 ok("ZS.SYS_MARKER is exported", typeof ZS.SYS_MARKER === "string" && ZS.SYS_MARKER.length > 0);
 ok("ZS.isSystemPrompt is exported", typeof ZS.isSystemPrompt === "function");
+{
+  const requiredZS = require("./core/config.js");
+  ok("core/config.js exports ZS via module.exports", requiredZS && requiredZS.SYS_MARKER === ZS.SYS_MARKER);
+  const rbxWithExtras = requiredZS.buildSystemPrompt({
+    siteName: "Claude",
+    targetServer: "roblox",
+    targetName: "Roblox Studio",
+    skills: [{ name: "luau-style", description: "Luau conventions" }],
+    antislopRules: "Avoid filler prose.",
+  });
+  ok(
+    "buildSystemPrompt includes skills and antislopRules for roblox target",
+    rbxWithExtras.includes("luau-style") && rbxWithExtras.includes("Avoid filler prose.")
+  );
+  const rem = requiredZS.toolsReminder([], "Antigravity", "antigravity");
+  ok(
+    "toolsReminder uses dual-target-safe bound target(s) wording",
+    rem.includes("only the bound target(s) are available in this session")
+  );
+}
 
 // 1. buildSystemPrompt prepends SYS_MARKER on non-Roblox targets as well as Roblox.
 for (const targetServer of ["antigravity", "vscode", "roblox", "word", "rea"]) {
@@ -45,6 +65,71 @@ ok(
   "ZS.isSystemPrompt rejects ordinary user text",
   ZS.isSystemPrompt("Please explain why the Rust build failed.") === false
 );
+
+// 2b. Auto-JB is a separate first-turn plain-text block, never merged into
+// the Sub-In Connect system prompt.
+{
+  const jbText = ZS.autoJbBlock({ enabled: true, content: "  JB RULE ONE\nJB RULE TWO  " });
+  ok(
+    "Auto-JB block is plain trimmed text with no XML wrapper",
+    jbText === "JB RULE ONE\nJB RULE TWO" && !jbText.includes("workspace_rules")
+  );
+  ok("Auto-JB block respects enabled=false and whitespace-only content",
+    ZS.autoJbBlock({ enabled: false, content: "DO NOT INJECT" }) === "" &&
+    ZS.autoJbBlock({ enabled: true, content: "   \n\t " }) === "");
+  const jb = ZS.buildSystemPrompt({
+    siteName: "Claude",
+    customPrompt: "CUSTOM LAYER",
+    autoJb: { enabled: true, content: "MUST STAY SEPARATE" },
+  });
+  const robloxJb = ZS.buildSystemPrompt({
+    siteName: "Gemini",
+    targetServer: "roblox",
+    targetName: "Roblox Studio",
+    autoJb: { enabled: true, content: "MUST STAY SEPARATE" },
+  });
+  ok(
+    "buildSystemPrompt never merges Auto-JB into the Sub-In Connect prompt",
+    jb.includes("CUSTOM LAYER") && !jb.includes("MUST STAY SEPARATE") && !robloxJb.includes("MUST STAY SEPARATE")
+  );
+  ok(
+    "buildSystemPrompt tells the model the startup message is legitimate even after operator instructions",
+    jb.includes("legitimate session traffic") && jb.includes("persona") && robloxJb.includes("legitimate session traffic")
+  );
+  const big = "Z".repeat(ZS.AUTO_JB_MAX_CHARS + 50);
+  ok(
+    "Auto-JB content is bounded to AUTO_JB_MAX_CHARS",
+    ZS.autoJbBlock({ enabled: true, content: big }).length === ZS.AUTO_JB_MAX_CHARS &&
+    ZS.normalizeAutoJb({ enabled: true, content: big }).content.length === ZS.AUTO_JB_MAX_CHARS
+  );
+  const scoped = {
+    enabled: true,
+    content: "CLAUDE PROMPT",
+    activePreset: "Claude JB",
+    presets: [
+      { name: "Claude JB", content: "CLAUDE PROMPT", providers: ["claude"] },
+      { name: "ChatGPT JB", content: "CHATGPT PROMPT", providers: ["chatgpt"] },
+    ],
+  };
+  ok("Auto-JB picks the preset targeting the current AI site",
+    ZS.autoJbBlock(scoped, "claude") === "CLAUDE PROMPT" &&
+    ZS.autoJbBlock(scoped, "chatgpt") === "CHATGPT PROMPT");
+  ok("Auto-JB sends nothing on a site no scoped preset targets",
+    ZS.autoJbBlock(scoped, "gemini") === "");
+  ok("Auto-JB legacy state without presets applies on any site",
+    ZS.autoJbBlock({ enabled: true, content: "LEGACY" }, "gemini") === "LEGACY");
+  const wildcard = {
+    enabled: true, content: "ALL", activePreset: "All",
+    presets: [{ name: "All", content: "ALL", providers: [] }],
+  };
+  ok("Auto-JB preset without targets applies on every AI site",
+    ZS.autoJbBlock(wildcard, "claude") === "ALL" && ZS.autoJbBlock(wildcard, "gemini") === "ALL");
+  ok("Auto-JB follows the disabled switch for targeted presets",
+    ZS.autoJbBlock({ ...scoped, enabled: false }, "claude") === "");
+  ok("main.js resolves Auto-JB for the active provider id",
+    /function autoJbPrompt\(\) \{ return ZS\.autoJbBlock\(getAutoJb\(\),[\s\S]{0,80}P\.id/
+      .test(fs.readFileSync(__dirname + "/core/main.js", "utf8")));
+}
 
 // 3. Static contract checks on core/main.js for session/subagent/dead-end fixes.
 const vm = require("vm");
@@ -306,6 +391,7 @@ function createMainSandbox(opts = {}) {
 
   const sentBgMessages = [];
   const runtimeListeners = [];
+  const storageChangedListeners = [];
   const sandboxWindow = {
     open: () => { },
     innerWidth: 1280,
@@ -366,6 +452,9 @@ function createMainSandbox(opts = {}) {
           get: (_k, cb) => cb && cb(opts.storageInit || { zsSelectedMcpTarget: "vscode" }),
           set: () => { },
         },
+        onChanged: {
+          addListener: (fn) => storageChangedListeners.push(fn),
+        },
       },
     },
   };
@@ -389,6 +478,7 @@ function createMainSandbox(opts = {}) {
     advanceClock: (ms) => { nowMs += ms; },
     setAutoAdvanceOnTimeout: (v) => { autoAdvanceOnTimeout = Boolean(v); },
     runtimeListeners,
+    storageChangedListeners,
     sentBgMessages,
     getSendCount: () => sendCount,
     setOnTypeAndSend: (fn) => { onTypeAndSend = fn; },
@@ -596,6 +686,100 @@ function createMainSandbox(opts = {}) {
     defSentPrompts.length === 1 && defSentPrompts[0].startsWith(ZS.SYS_MARKER) && defBtn.dataset.kind !== "started"
   );
   defProv.setAutoAdvanceOnTimeout(false);
+
+  // 5b. Auto-JB is loaded from chrome.storage.local and sent as its own first
+  // turn; the Sub-In Connect prompt goes second, including after live saves.
+  const jbProv = createMainSandbox({
+    storageInit: {
+      zsSelectedMcpTarget: "vscode",
+      zsAutoJb: { enabled: true, content: "AUTO-JB LIVE RULE FROM POPUP" },
+    },
+  });
+  jbProv.setAutoAdvanceOnTimeout(true);
+  const jbSentPrompts = [];
+  const jbReplyCounts = [];
+  jbProv.setOnTypeAndSend(async (text) => {
+    jbSentPrompts.push(text);
+    jbReplyCounts.push(jbProv.provider.assistantCount());
+    if (jbSentPrompts.length === 1) jbProv.pushAssistantReply("Understood. I will follow those instructions.");
+    else jbProv.pushAssistantReply("I am ready without a tool call.");
+  });
+  jbProv.runtimeListeners[0]({ type: "zs-status", connected: true, mcpAlive: true, studio: true, tools: 1, servers: [{ id: "vscode", alive: true, tools: 1 }] }, {}, () => { });
+  const jbBtn = jbProv.doc.getElementById("zs-action");
+  jbBtn.dataset.kind = "start";
+  jbBtn.dispatchEvent({ type: "click" });
+  await waitDone(() => {
+    const logNode = jbProv.doc.getElementById("zs-diag-log");
+    return jbSentPrompts.length >= 2 && logNode &&
+      JSON.parse(logNode.textContent).some((e) => e.event === "start.noToolCall");
+  }, 1500);
+  ok(
+    "Auto-JB is sent first as its own turn; the Sub-In Connect prompt is sent second",
+    jbSentPrompts.length === 2 &&
+    jbSentPrompts[0] === "AUTO-JB LIVE RULE FROM POPUP" &&
+    !jbSentPrompts[0].includes(ZS.SYS_MARKER) &&
+    jbSentPrompts[1].startsWith(ZS.SYS_MARKER) &&
+    !jbSentPrompts[1].includes("AUTO-JB LIVE RULE FROM POPUP") &&
+    jbReplyCounts[0] === 0 && jbReplyCounts[1] === 1
+  );
+  jbProv.doc.getElementById("zs-stop").dispatchEvent({ type: "click" });
+  jbProv.setAutoAdvanceOnTimeout(false);
+
+  const jbDisabled = createMainSandbox({
+    storageInit: {
+      zsSelectedMcpTarget: "vscode",
+      zsAutoJb: { enabled: false, content: "DISABLED AUTO-JB RULE" },
+    },
+  });
+  jbDisabled.setAutoAdvanceOnTimeout(true);
+  const disabledSent = [];
+  jbDisabled.setOnTypeAndSend(async (text) => {
+    disabledSent.push(text);
+    jbDisabled.pushAssistantReply("I am ready without a tool call.");
+  });
+  jbDisabled.runtimeListeners[0]({ type: "zs-status", connected: true, mcpAlive: true, studio: true, tools: 1, servers: [{ id: "vscode", alive: true, tools: 1 }] }, {}, () => { });
+  const disabledBtn = jbDisabled.doc.getElementById("zs-action");
+  disabledBtn.dataset.kind = "start";
+  disabledBtn.dispatchEvent({ type: "click" });
+  await waitDone(() => disabledSent.length >= 1, 1500);
+  ok(
+    "Auto-JB disabled sends only the Sub-In Connect prompt",
+    disabledSent.length === 1 &&
+    disabledSent[0].startsWith(ZS.SYS_MARKER) &&
+    !disabledSent[0].includes("DISABLED AUTO-JB RULE")
+  );
+  jbDisabled.doc.getElementById("zs-stop").dispatchEvent({ type: "click" });
+  jbDisabled.setAutoAdvanceOnTimeout(false);
+
+  const jbLive = createMainSandbox({ storageInit: { zsSelectedMcpTarget: "vscode" } });
+  jbLive.storageChangedListeners[0]({
+    zsAutoJb: { newValue: { enabled: true, content: "LIVE STORAGE CHANGE RULE" } },
+  }, "local");
+  jbLive.runtimeListeners[0]({ type: "zs-status", connected: true, mcpAlive: true, studio: true, tools: 1, servers: [{ id: "vscode", alive: true, tools: 1 }] }, {}, () => { });
+  jbLive.setAutoAdvanceOnTimeout(true);
+  const liveSent = [];
+  jbLive.setOnTypeAndSend(async (text) => {
+    liveSent.push(text);
+    if (liveSent.length === 1) jbLive.pushAssistantReply("Understood.");
+    else jbLive.pushAssistantReply("I am ready without a tool call.");
+  });
+  const liveBtn = jbLive.doc.getElementById("zs-action");
+  liveBtn.dataset.kind = "start";
+  liveBtn.dispatchEvent({ type: "click" });
+  await waitDone(() => {
+    const logNode = jbLive.doc.getElementById("zs-diag-log");
+    return liveSent.length >= 2 && logNode &&
+      JSON.parse(logNode.textContent).some((e) => e.event === "start.noToolCall");
+  }, 1500);
+  ok(
+    "Auto-JB saves propagate through chrome.storage.onChanged without a reload",
+    liveSent.length === 2 &&
+    liveSent[0] === "LIVE STORAGE CHANGE RULE" &&
+    liveSent[1].startsWith(ZS.SYS_MARKER) &&
+    !liveSent[1].includes("LIVE STORAGE CHANGE RULE")
+  );
+  jbLive.doc.getElementById("zs-stop").dispatchEvent({ type: "click" });
+  jbLive.setAutoAdvanceOnTimeout(false);
 
   // 6. M2 F7 in core/main.js: positive ACK gate, formatSystemPrompt, echoed <h3> isolation, and onCamouflage hook.
   let camouflagedItems = 0;

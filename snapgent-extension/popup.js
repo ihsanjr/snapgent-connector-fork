@@ -22,9 +22,38 @@ const KNOWN_AIS = ["claude", "chatgpt", "gemini", "deepseek", "qwen", "kimi", "g
 const HANDOFF_TARGETS = [...KNOWN_AIS, "ptero"];
 const THEMES = ["auto", "light", "dark"];
 
+function profileRowView(p, ownId) {
+  const row = p && typeof p === "object" ? p : {};
+  const id = String(row.profile_id || "").trim();
+  const label = String(row.label || "").trim();
+  const bits = [id || "no id"];
+  if (row.client_version) bits.push(`v${row.client_version}`);
+  if (row.focused) bits.push("focused");
+  if (row.can_approve) bits.push("approver");
+  if (ownId && id === ownId) bits.push("this profile");
+  return { title: label || id || "unnamed profile", meta: bits.join(" \u00b7 ") };
+}
+
 function aiName(id) {
   const key = String(id || "");
   return Object.prototype.hasOwnProperty.call(AI_NAMES, key) ? AI_NAMES[key] : key;
+}
+
+// One row per ledger task, newest first: which worker holds it, how many hop
+// handoffs led here, and where the chain currently stands.
+function taskChainRows(tasks) {
+  if (!Array.isArray(tasks)) return [];
+  return tasks.filter((t) => t && t.task_id).map((t) => {
+    const provider = aiName(String(t.provider || ""));
+    const where = t.profile_id ? ` @ ${t.profile_id}` : "";
+    const bits = [String(t.task_id)];
+    if (t.status) bits.push(String(t.status));
+    if (t.hop) bits.push(`hop ${t.hop}`);
+    if (t.worker_id) bits.push(String(t.worker_id));
+    if (t.from_worker_id) bits.push(`from ${t.from_worker_id}`);
+    if (t.reason) bits.push(String(t.reason));
+    return { id: String(t.task_id), title: `${provider}${where}`, meta: bits.join(" \u00b7 ") };
+  });
 }
 
 function formatAge(ts) {
@@ -134,6 +163,97 @@ function toggleRow(rows, index, on) {
   const ticked = rest.filter((r) => r.on);
   const unticked = rest.filter((r) => !r.on);
   return [...ticked, { id: row.id, on: !!on }, ...unticked];
+}
+
+// Auto-JB stored state. Default is enabled with empty content and no presets,
+// so pasting instructions and saving is enough to inject them next session.
+const AUTO_JB_MAX_CHARS = 750000;
+const AUTO_JB_PRESET_NAME_MAX = 64;
+const AUTO_JB_PROVIDER_MAX = 24;
+function normalizeAutoJbProviders(raw) {
+  const out = [];
+  const list = Array.isArray(raw) ? raw : (typeof raw === "string" ? raw.split(/[\s,]+/) : []);
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const id = item.trim().toLowerCase().slice(0, 32);
+    if (!id || out.includes(id)) continue;
+    out.push(id);
+    if (out.length >= AUTO_JB_PROVIDER_MAX) break;
+  }
+  return out;
+}
+function normalizeAutoJbPresets(raw) {
+  const out = [];
+  if (!Array.isArray(raw)) return out;
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const name = typeof item.name === "string" ? item.name.trim().slice(0, AUTO_JB_PRESET_NAME_MAX) : "";
+    const content = typeof item.content === "string" ? item.content.slice(0, AUTO_JB_MAX_CHARS) : "";
+    if (!name || !content.trim()) continue;
+    const entry = { name, content, providers: normalizeAutoJbProviders(item.providers) };
+    const at = out.findIndex((p) => p.name === name);
+    if (at >= 0) out[at] = entry;
+    else out.push(entry);
+  }
+  return out;
+}
+function upsertAutoJbPreset(presets, name, content, providers) {
+  const cleanName = typeof name === "string" ? name.trim().slice(0, AUTO_JB_PRESET_NAME_MAX) : "";
+  const cleanContent = typeof content === "string" ? content.slice(0, AUTO_JB_MAX_CHARS) : "";
+  const list = normalizeAutoJbPresets(presets);
+  if (!cleanName || !cleanContent.trim()) return list;
+  const at = list.findIndex((p) => p.name === cleanName);
+  const cleanProviders = providers === undefined
+    ? (at >= 0 ? list[at].providers.slice() : [])
+    : normalizeAutoJbProviders(providers);
+  const entry = { name: cleanName, content: cleanContent, providers: cleanProviders };
+  if (at >= 0) list[at] = entry;
+  else list.push(entry);
+  return list;
+}
+function resolveAutoJbContent(state, providerId) {
+  const pid = String(providerId || "").trim().toLowerCase();
+  const presets = state.presets || [];
+  const active = presets.find((p) => p.name === state.activePreset) || null;
+  if (pid) {
+    const exactActive = active && active.providers.includes(pid);
+    if (exactActive) return active.content;
+    const exact = presets.find((p) => p.providers.includes(pid));
+    if (exact) return exact.content;
+  }
+  if (active && !active.providers.length) return active.content;
+  const wildcard = presets.find((p) => !p.providers.length);
+  if (wildcard) return wildcard.content;
+  if (!state.activePreset) return state.content;
+  if (active && state.content.trim() === active.content.trim()) return "";
+  return state.content;
+}
+function removeAutoJbPreset(presets, name) {
+  const clean = typeof name === "string" ? name.trim() : "";
+  return normalizeAutoJbPresets(presets).filter((p) => p.name !== clean);
+}
+function autoJbFromStored(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const content = typeof src.content === "string" ? src.content.slice(0, AUTO_JB_MAX_CHARS) : "";
+  const presets = normalizeAutoJbPresets(src.presets);
+  const wanted = typeof src.activePreset === "string" ? src.activePreset.trim() : "";
+  const activePreset = presets.some((p) => p.name === wanted) ? wanted : "";
+  return { enabled: src.enabled !== false, content, presets, activePreset };
+}
+function autoJbSummary(raw) {
+  const state = autoJbFromStored(raw);
+  const chars = state.content.length;
+  if (!state.content.trim()) return { chars, active: false, large: false, text: `${chars} characters - nothing to inject yet` };
+  if (!state.enabled) return { chars, active: false, large: false, text: `${chars} characters - injection is off` };
+  const large = chars > 120000;
+  return {
+    chars,
+    active: true,
+    large,
+    text: large
+      ? `${chars} characters - large; some sites may truncate long prompts`
+      : `${chars} characters - will inject at session start`,
+  };
 }
 
 // Plain text for a bug report. Every line comes from a named field, so a token,
@@ -527,7 +647,7 @@ $("sidePanelBtn").addEventListener("click", () => {
 });
 
 // ── tabs ───────────────────────────────────────────────────────────────────
-const TABS = ["home", "workers", "bridge"];
+const TABS = ["home", "workers", "autojb", "bridge"];
 const TAB_KEY = "zsPopupTab";
 let currentTab = "home";
 
@@ -1065,6 +1185,49 @@ function buildDotRow() {
   return li;
 }
 
+function renderProfiles(s) {
+  const listEl = $("profiles");
+  if (!listEl) return;
+  const shown = s.connected && Array.isArray(s.profiles) ? s.profiles.filter((p) => p && p.profile_id) : [];
+  syncList(listEl, shown, (p) => p.profile_id, buildDotRow, (li, p) => {
+    const view = profileRowView(p, s.profileId);
+    li.querySelector(".dot").className = "dot ok";
+    setText(li.querySelector(".row-name"), view.title);
+    setText(li.querySelector(".row-meta"), view.meta);
+  });
+  const empty = $("profilesEmpty");
+  empty.hidden = shown.length > 0;
+  setText(empty, s.connected ? "No browser profiles connected yet." : "Connect the bridge to see connected profiles.");
+  setText($("profilesMeta"), shown.length ? `${shown.length} connected` : "");
+  const labelInput = $("profileLabel");
+  if (labelInput && document.activeElement !== labelInput) labelInput.value = s.profileLabel || "";
+  const hint = $("profileIdHint");
+  if (hint) {
+    const own = String(s.profileId || "").trim();
+    setText(hint, own
+      ? `This profile: ${own}. Each Chrome profile keeps its own ID. No sign-in needed.`
+      : "Each Chrome profile keeps its own ID. No sign-in needed.");
+  }
+}
+
+function renderTaskChain(s) {
+  const listEl = $("taskChain");
+  if (!listEl) return;
+  const shown = s.connected ? taskChainRows(s.tasks) : [];
+  syncList(listEl, shown, (r) => r.id, buildDotRow, (li, r) => {
+    li.querySelector(".dot").className = "dot ok";
+    const title = li.querySelector(".row-name");
+    const meta = li.querySelector(".row-meta");
+    setText(title, r.title);
+    setText(meta, r.meta);
+  });
+  const empty = $("taskChainEmpty");
+  if (empty) {
+    empty.hidden = shown.length > 0;
+    setText(empty, s.connected ? "No handoff tasks yet." : "Connect the bridge to see the task chain.");
+  }
+}
+
 function renderServers(s) {
   const listEl = $("servers");
   if (!listEl) return;
@@ -1440,6 +1603,8 @@ function render(s) {
   syncFiles(s);
   renderSubagents(s.subagents || [], Number(s.activeSubagents || 0));
   renderBrowserCooldowns(s.browserCooldowns || []);
+  renderProfiles(s);
+  renderTaskChain(s);
   renderServers(s);
   renderGateway(s);
   if (!s.connected || !s.gatewayUrl) renderGatewayMetrics(null);
@@ -1535,6 +1700,33 @@ pickerModelEl.addEventListener("keydown", (e) => {
 
 sendBg({ type: "get_browser_prefs" }, (res) => {
   if (res && res.ok && res.prefs) applyPrefsToPicker(res.prefs, false);
+});
+
+// ── workers: browser profile registry ──────────────────────────────────────
+let profileSaveTimer = null;
+function saveProfileLabel() {
+  const input = $("profileLabel");
+  if (!input) return;
+  const label = input.value.trim().slice(0, 64);
+  input.value = label;
+  sendBg({ type: "set_profile_label", label }, (res) => {
+    const statusEl = $("profileSaveStatus");
+    if (!statusEl) return;
+    if (res && res.ok) {
+      input.blur();
+      setText(statusEl, "Saved");
+      statusEl.style.color = "";
+    } else {
+      setText(statusEl, (res && res.error) || "Not saved");
+      statusEl.style.color = "var(--bad)";
+    }
+    clearTimeout(profileSaveTimer);
+    profileSaveTimer = setTimeout(() => setText(statusEl, ""), 2200);
+  });
+}
+$("profileLabelSave").addEventListener("click", saveProfileLabel);
+$("profileLabel").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") saveProfileLabel();
 });
 // The background writes zs_browser_prefs on every save, from any page. While
 // the provider, model or thinking field is being edited (focused, in a window
@@ -1721,6 +1913,320 @@ function refreshHandoffStatus() {
   }
   enabledEl.addEventListener("change", save);
   hopsEl.addEventListener("change", save);
+})();
+
+// ── Auto-JB ────────────────────────────────────────────────────────────────
+(() => {
+  const KEY = "zsAutoJb";
+  const enabledEl = $("autoJbEnabled");
+  const presetEl = $("autoJbPreset");
+  const providersEl = $("autoJbProviders");
+  const providersHintEl = $("autoJbProvidersHint");
+  const contentEl = $("autoJbContent");
+  const presetNameEl = $("autoJbPresetName");
+  const savePresetBtn = $("autoJbSavePreset");
+  const deletePresetBtn = $("autoJbDeletePreset");
+  const metaEl = $("autoJbMeta");
+  const importBtn = $("autoJbImport");
+  const fileEl = $("autoJbFile");
+  const saveBtn = $("autoJbSave");
+  const clearBtn = $("autoJbClear");
+  const statusEl = $("autoJbSaveStatus");
+  let savedState = autoJbFromStored(null);
+  let saveTimer = null;
+  let statusTimer = null;
+  let clearArmed = false;
+  let clearTimer = null;
+  let deleteArmed = false;
+  let deleteTimer = null;
+
+  function flash(text, failed) {
+    setText(statusEl, text);
+    statusEl.style.color = failed ? "var(--bad)" : "";
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => setText(statusEl, ""), 2200);
+  }
+
+  function renderMeta() {
+    const summary = autoJbSummary({ enabled: enabledEl.checked, content: contentEl.value });
+    setText(metaEl, summary.text);
+    metaEl.style.color = summary.large ? "var(--warn)" : "";
+  }
+
+  function renderPresets() {
+    const current = savedState.activePreset || "";
+    presetEl.textContent = "";
+    const custom = document.createElement("option");
+    custom.value = "";
+    custom.textContent = "Custom (no preset)";
+    presetEl.appendChild(custom);
+    for (const preset of savedState.presets) {
+      const option = document.createElement("option");
+      option.value = preset.name;
+      const scope = preset.providers && preset.providers.length
+        ? ` (${preset.providers.map(aiName).join(", ")})`
+        : "";
+      option.textContent = preset.name + scope;
+      presetEl.appendChild(option);
+    }
+    presetEl.value = current;
+    deletePresetBtn.disabled = !current;
+    renderProviders();
+  }
+
+  function selectedPreset() {
+    return savedState.presets.find((p) => p.name === savedState.activePreset) || null;
+  }
+
+  function renderProviders() {
+    if (!providersEl) return;
+    const active = selectedPreset();
+    const selected = active ? new Set(active.providers || []) : new Set();
+    const targets = typeof HANDOFF_TARGETS !== "undefined" ? HANDOFF_TARGETS : (typeof KNOWN_AIS !== "undefined" ? KNOWN_AIS : []);
+    providersEl.textContent = "";
+    for (const id of targets) {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = id;
+      box.checked = selected.has(id);
+      box.disabled = !active;
+      box.addEventListener("change", () => {
+        const preset = selectedPreset();
+        if (!preset) return;
+        const checked = [...providersEl.querySelectorAll('input[type="checkbox"]')]
+          .filter((el) => el.checked)
+          .map((el) => el.value);
+        savedState = {
+          ...savedState,
+          presets: upsertAutoJbPreset(savedState.presets, preset.name, preset.content, checked),
+        };
+        persist("Saved");
+        renderPresets();
+      });
+      const span = document.createElement("span");
+      span.textContent = aiName(id);
+      label.appendChild(box);
+      label.appendChild(span);
+      providersEl.appendChild(label);
+    }
+    if (providersHintEl) {
+      providersHintEl.textContent = active
+        ? (selected.size
+          ? `Sent only when a session starts on ${[...selected].map(aiName).join(", ")}.`
+          : "No AI checked = this preset applies on every AI site.")
+        : "Save or select a preset to choose target AIs. Custom instructions apply on every AI site.";
+    }
+  }
+
+  function persist(statusText) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    const state = autoJbFromStored({
+      enabled: enabledEl.checked,
+      content: contentEl.value,
+      presets: savedState.presets,
+      activePreset: savedState.activePreset,
+    });
+    savedState = state;
+    try {
+      chrome.storage.local.set({ [KEY]: state }, () => {
+        const err = chrome.runtime && chrome.runtime.lastError;
+        if (err) flash("Could not save: " + err.message, true);
+      });
+    } catch (_) {
+      flash("Could not save", true);
+    }
+    if (statusText) flash(statusText, false);
+    renderMeta();
+  }
+
+  function apply(raw, fromStorage) {
+    const state = autoJbFromStored(raw);
+    savedState = state;
+    enabledEl.checked = state.enabled;
+    if (!fromStorage || document.activeElement !== contentEl) contentEl.value = state.content;
+    if (!fromStorage || document.activeElement !== presetNameEl) presetNameEl.value = state.activePreset || "";
+    renderPresets();
+    renderMeta();
+  }
+
+  function disarmClear() {
+    clearArmed = false;
+    clearTimeout(clearTimer);
+    clearTimer = null;
+    setText(clearBtn, "Clear instructions");
+  }
+
+  function disarmDelete() {
+    deleteArmed = false;
+    clearTimeout(deleteTimer);
+    deleteTimer = null;
+    setText(deletePresetBtn, "Delete preset");
+  }
+
+  function savePreset() {
+    const name = String(presetNameEl.value || "").trim().slice(0, AUTO_JB_PRESET_NAME_MAX);
+    if (!name) {
+      flash("Enter a preset name", true);
+      presetNameEl.focus();
+      return;
+    }
+    if (!contentEl.value.trim()) {
+      flash("Paste instructions first", true);
+      contentEl.focus();
+      return;
+    }
+    disarmDelete();
+    presetNameEl.value = name;
+    const providers = providersEl
+      ? [...providersEl.querySelectorAll('input[type="checkbox"]')].filter((el) => el.checked).map((el) => el.value)
+      : [];
+    savedState = {
+      ...savedState,
+      presets: upsertAutoJbPreset(savedState.presets, name, contentEl.value, providers),
+      activePreset: name,
+    };
+    enabledEl.checked = true;
+    persist(`Saved preset "${name}"`);
+    renderPresets();
+  }
+
+  function deletePreset() {
+    const name = savedState.activePreset;
+    if (!name) return;
+    if (!deleteArmed) {
+      deleteArmed = true;
+      setText(deletePresetBtn, "Click again to delete");
+      deleteTimer = setTimeout(disarmDelete, 3000);
+      return;
+    }
+    disarmDelete();
+    savedState = {
+      ...savedState,
+      presets: removeAutoJbPreset(savedState.presets, name),
+      activePreset: "",
+    };
+    presetNameEl.value = "";
+    persist("Preset deleted");
+    renderPresets();
+    try {
+      const p = chrome.runtime.sendMessage({ type: "zs-auto-jb-delete-preset", name });
+      if (p && typeof p.catch === "function") p.catch(() => { });
+    } catch (_) { }
+  }
+
+  enabledEl.addEventListener("change", () => persist("Saved"));
+  presetEl.addEventListener("change", () => {
+    const name = presetEl.value;
+    disarmDelete();
+    if (!name) {
+      savedState = { ...savedState, activePreset: "" };
+      presetNameEl.value = "";
+      persist("Saved");
+      renderPresets();
+      return;
+    }
+    const preset = savedState.presets.find((p) => p.name === name);
+    if (!preset) {
+      savedState = { ...savedState, activePreset: "" };
+      presetNameEl.value = "";
+      persist("Saved");
+      renderPresets();
+      return;
+    }
+    contentEl.value = preset.content;
+    presetNameEl.value = preset.name;
+    enabledEl.checked = true;
+    savedState = { ...savedState, activePreset: preset.name };
+    disarmClear();
+    persist(`Loaded "${preset.name}"`);
+    renderPresets();
+  });
+  contentEl.addEventListener("input", () => {
+    disarmClear();
+    const active = savedState.presets.find((p) => p.name === savedState.activePreset);
+    if (active && contentEl.value !== active.content) {
+      savedState = { ...savedState, activePreset: "" };
+      renderPresets();
+    }
+    renderMeta();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => persist("Saved"), 450);
+  });
+  contentEl.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      persist("Saved");
+    }
+  });
+  presetNameEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      savePreset();
+    }
+  });
+  savePresetBtn.addEventListener("click", savePreset);
+  deletePresetBtn.addEventListener("click", deletePreset);
+  saveBtn.addEventListener("click", () => persist("Saved"));
+  importBtn.addEventListener("click", () => fileEl.click());
+  fileEl.addEventListener("change", () => {
+    const file = fileEl.files && fileEl.files[0];
+    fileEl.value = "";
+    if (!file) return;
+    const applyImport = (text) => {
+      contentEl.value = String(text || "").replace(/^\uFEFF/, "").slice(0, AUTO_JB_MAX_CHARS);
+      enabledEl.checked = true;
+      savedState = { ...savedState, activePreset: "" };
+      presetNameEl.value = "";
+      disarmClear();
+      persist(`Imported ${file.name || "file"}`);
+      renderPresets();
+    };
+    if (typeof file.text === "function") {
+      file.text().then(applyImport, () => flash("Could not read that file", true));
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => applyImport(reader.result);
+      reader.onerror = () => flash("Could not read that file", true);
+      reader.readAsText(file);
+    }
+  });
+  clearBtn.addEventListener("click", () => {
+    if (!clearArmed) {
+      clearArmed = true;
+      setText(clearBtn, "Click again to clear");
+      clearTimer = setTimeout(disarmClear, 3000);
+      return;
+    }
+    disarmClear();
+    contentEl.value = "";
+    savedState = { ...savedState, activePreset: "" };
+    presetNameEl.value = "";
+    renderMeta();
+    persist("Cleared");
+    renderPresets();
+  });
+
+  try {
+    chrome.storage.local.get(KEY, (r) => apply(r && r[KEY], false));
+    if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== "local" || !changes[KEY]) return;
+        const next = autoJbFromStored(changes[KEY].newValue);
+        if (
+          next.enabled === savedState.enabled &&
+          next.content === savedState.content &&
+          next.activePreset === savedState.activePreset &&
+          JSON.stringify(next.presets) === JSON.stringify(savedState.presets)
+        ) return;
+        apply(next, true);
+      });
+    }
+  } catch (_) {
+    renderPresets();
+    renderMeta();
+  }
 })();
 
 // ── start ──────────────────────────────────────────────────────────────────

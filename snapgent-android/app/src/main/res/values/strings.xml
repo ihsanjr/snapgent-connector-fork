@@ -31,4 +31,20 @@
     <string name="notif_controlled">This phone is being controlled</string>
     <string name="accessibility_label">Sub-In Remote control</string>
     <string name="accessibility_description">Lets a computer you paired with Sub-In Remote see this screen and tap, swipe and type, only while you have started a session in the Sub-In Remote app. A notification is shown the whole time.</string>
+    <string name="nav_console">Console</string>
+    <string name="nav_activity">Activity</string>
+    <string name="nav_phone">Phone</string>
+    <string name="nav_settings">Settings</string>
+    <string name="theme_forest">Forest Ink</string>
+    <string name="theme_oled">OLED Black</string>
+    <string name="theme_cream">Warm Cream</string>
+    <string name="appearance">Appearance</string>
+    <string name="bridge_connection">PC bridge connection</string>
+    <string name="send_task">Send task to AI</string>
+    <string name="pending_approvals">Pending approvals</string>
+    <string name="safety_controls">Safety controls</string>
+    <string name="show">Show</string>
+    <string name="hide">Hide</string>
+    <string name="paste_pairing">Paste pairing code / link</string>
+    <string name="reconnect">Reconnect bridge</string>
 </resources>

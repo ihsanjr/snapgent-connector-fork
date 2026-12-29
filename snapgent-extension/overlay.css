@@ -73,7 +73,7 @@ html.zs-site-qwen-coder { --zs-card-r: 18px; }
    mounted inside a host container that sets pointer-events: none (e.g.
    Gemini's .input-area-container.is-zero-state only restores pointer-events
    for its own Angular _ngcontent-* children). */
-:is(#zs-bar, #zs-unstable, #zs-menu, #zs-target-menu, #zs-steps-menu, #zs-saved-menu, #zs-mcp-pop, #zs-setup, .zs-banner, .zs-shot) {
+:is(#zs-bar, #zs-queue, #zs-sdd-bar, #zs-slash-menu, #zs-unstable, #zs-menu, #zs-target-menu, #zs-steps-menu, #zs-saved-menu, #zs-mcp-pop, #zs-setup, .zs-banner, .zs-shot) {
   pointer-events: auto;
 }
 .input-area-container.hide-input > #zs-bar {
@@ -1485,6 +1485,7 @@ html.zs-site-chatgpt.dark .zs-chip:not(.result):not(.zs-chip-whole).err { border
 #zs-queue.zs-q-empty:not(.zs-q-collapsed) .zs-q-toggle { padding: 0 7px; }
 #zs-queue.zs-q-empty:not(.zs-q-collapsed) .zs-q-title { display: none; }
 #zs-queue.zs-q-empty .zs-q-hint { grid-column: 1 / -1; }
+#zs-queue.zs-q-empty #zs-sdd-bar { grid-column: 1 / -1; }
 
 /* Hidden: the panel shrinks to its header pill (count, paused/urgent state). */
 #zs-queue.zs-q-collapsed .zs-q-list,
@@ -1499,3 +1500,61 @@ html.zs-site-chatgpt.dark .zs-chip:not(.result):not(.zs-chip-whole).err { border
 #zs-queue.zs-q-narrow .zs-q-send span,
 #zs-queue.zs-q-narrow .zs-q-urgent { display: none; }
 #zs-queue.zs-q-narrow .zs-q-send { padding: 0 8px; }
+
+/* ── /sdd stage strip & slash autocomplete ─────────────────────────────────── */
+#zs-sdd-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 8px;
+  margin-bottom: 4px;
+  background: var(--zs-surface);
+  border: 1px solid var(--zs-line);
+  border-radius: 10px;
+  color: var(--zs-fg);
+  font: 12.5px/1.3 var(--zs-font);
+  box-shadow: var(--zs-lift);
+}
+#zs-sdd-bar[hidden] { display: none; }
+#zs-sdd-bar .zs-sdd-pill {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 600; color: var(--zs-fg);
+}
+#zs-sdd-bar .zs-sdd-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+#zs-sdd-bar .zs-sdd-btn {
+  height: 26px; padding: 0 9px;
+  border-radius: 7px; border: 1px solid var(--zs-line);
+  background: var(--zs-fill); color: var(--zs-fg-2);
+  font: 600 12px/1 var(--zs-font); cursor: pointer; white-space: nowrap;
+}
+#zs-sdd-bar .zs-sdd-btn:hover { background: var(--zs-fill-2); color: var(--zs-fg); }
+#zs-sdd-bar .zs-sdd-btn-primary {
+  background: var(--zs-accent); color: var(--zs-accent-ink); border-color: transparent;
+}
+#zs-sdd-bar .zs-sdd-btn-primary:hover { background: var(--zs-accent-hover); }
+#zs-queue.zs-q-narrow #zs-sdd-bar .zs-sdd-hide-narrow { display: none; }
+
+#zs-slash-menu {
+  position: fixed; z-index: 2147483610;
+  min-width: 260px; max-width: min(440px, calc(100vw - 24px));
+  max-height: 240px; overflow-y: auto;
+  padding: 4px;
+  background: var(--zs-pop); border: 1px solid var(--zs-line-2);
+  border-radius: 10px; box-shadow: var(--zs-shadow);
+  font: 12.5px/1.35 var(--zs-font); color: var(--zs-fg);
+}
+#zs-slash-menu[hidden] { display: none; }
+.zs-slash-opt {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  width: 100%; padding: 6px 9px;
+  background: transparent; border: 0; border-radius: 7px;
+  color: var(--zs-fg); text-align: left; cursor: pointer;
+}
+.zs-slash-opt:hover, .zs-slash-opt.zs-slash-sel { background: var(--zs-fill-2); }
+.zs-slash-cmd { font-family: ui-monospace, "Cascadia Code", monospace; font-weight: 600; color: var(--zs-accent); }
+.zs-slash-desc { font-size: 11.5px; color: var(--zs-fg-3); }
+
+#zs-target-btn .zs-target-dot {
+  width: 6px; height: 6px; border-radius: 999px; flex: none;
+  background: #d97706; display: inline-block;
+}
+#zs-target-btn .zs-target-dot[hidden] { display: none; }

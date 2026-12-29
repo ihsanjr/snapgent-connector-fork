@@ -94,6 +94,7 @@ const ZSHandoff = (() => {
     empty_reply: "returned empty replies",
     provider_error: "failed with a provider error",
     manual: "was switched out by the user",
+    cooldown_over: "is handing the task back",
   };
 
   function describeReason(reason) {
@@ -119,28 +120,48 @@ const ZSHandoff = (() => {
     const hop = (Number(o.hop) || 0) + 1;
     const target = o.target && o.target !== "none" ? o.target : "the selected MCP target";
     const firstUser = turns.find((t) => t.role === "user");
-    const goal = squeeze(o.goal || (firstUser && firstUser.text) || "(not captured)", 3000);
+    const rawGoal = o.goal || (firstUser && firstUser.text) || "(not captured)";
 
-    const header =
-      `[SNAPGENT HANDOFF #${hop}] ${from} ${describeReason(o.reason)}, so you are taking over ` +
-      `the SAME task in the SAME workspace (${target}). Do not start over and do not repeat ` +
+    const opening = o.back
+      ? `[SNAPGENT HANDOFF #${hop}] Your cooldown ended, so this task is back with you. ` +
+        `${from} covered it in the SAME workspace (${target}). `
+      : `[SNAPGENT HANDOFF #${hop}] ${from} ${describeReason(o.reason)}, so you are taking over ` +
+        `the SAME task in the SAME workspace (${target}). `;
+    // Packet v2: carry the task and worker identity so every profile that
+    // picks the chain up knows which profile:provider worker owns the task.
+    const v2Bits = [];
+    if (o.taskId) v2Bits.push(`task=${String(o.taskId).slice(0, 64)}`);
+    if (o.fromWorker) v2Bits.push(`from_worker=${String(o.fromWorker).slice(0, 100)}`);
+    if (o.toWorker) v2Bits.push(`to_worker=${String(o.toWorker).slice(0, 100)}`);
+    const v2 = v2Bits.length ? `\n[HANDOFF V2 ${v2Bits.join(" ")}]\n` : "";
+    const headerPrefix =
+      opening + v2 + `Do not start over and do not repeat ` +
       `work that the transcript shows as done. Read the transcript, check the current state ` +
       `with a read-only command if needed, then continue from where it stopped. When the task ` +
       `is finished, give a short summary.\n\n` +
-      `== Original request ==\n${goal}\n\n== Recent transcript (oldest first) ==\n`;
+      `== Original request ==\n`;
+    const headerSuffix = `\n\n== Recent transcript (oldest first) ==\n`;
     const footer =
       `\n== Your next step ==\nContinue the task above. ` +
       (o.lastAction ? `The last thing in progress was: ${squeeze(o.lastAction, 400)}\n` : "");
 
+    const maxGoalChars = Math.max(0, Math.min(3000, maxChars - headerPrefix.length - headerSuffix.length - footer.length));
+    const goal = squeeze(rawGoal, maxGoalChars);
+    const header = headerPrefix + goal + headerSuffix;
+
     const label = { user: "USER", assistant: "AI", tool: "TOOL RESULT" };
     const caps = { user: 1500, assistant: 2000, tool: 700 };
-    let budget = maxChars - header.length - footer.length;
+    // Reserve space for potential "(N older turns omitted)\n" note so output never exceeds maxChars.
+    const noteReserve = 36;
+    let budget = Math.max(0, maxChars - header.length - footer.length - noteReserve);
     const picked = [];
+    let skippedFirstUser = false;
     // Newest first until the budget runs out, then reverse into reading order.
     for (let i = turns.length - 1; i >= 0 && budget > 200; i--) {
       const t = turns[i];
       if (t === firstUser && picked.length > 0 && goal.length > 0) {
         // The goal is already quoted above; skip repeating it verbatim.
+        skippedFirstUser = true;
         continue;
       }
       const line = `${label[t.role] || "NOTE"}: ${squeeze(t.text, caps[t.role] || 800)}\n`;
@@ -152,9 +173,10 @@ const ZSHandoff = (() => {
       budget -= line.length;
     }
     picked.reverse();
-    const omitted = turns.length - picked.length;
+    const omitted = Math.max(0, turns.length - picked.length - (skippedFirstUser ? 1 : 0));
     const note = omitted > 1 ? `(${omitted} older turns omitted)\n` : "";
-    return header + note + picked.join("") + footer;
+    const out = header + note + picked.join("") + footer;
+    return out.length <= maxChars ? out : out.slice(0, maxChars);
   }
 
   function normalizePrefs(raw) {
@@ -172,7 +194,9 @@ const ZSHandoff = (() => {
     const o = opts || {};
     const order = Array.isArray(o.order) && o.order.length ? o.order : DEFAULT_ORDER;
     const tried = new Set((o.chain || []).concat(o.from ? [o.from] : []).map((x) => String(x).toLowerCase()));
-    const available = o.available ? new Set(o.available) : null;
+    const available = o.available
+      ? new Set(Array.from(o.available, (x) => String(x || "").toLowerCase()))
+      : null;
     const now = Number(o.now) || Date.now();
     const cooling = o.cooldowns || {};
     for (const prov of order) {
@@ -186,6 +210,16 @@ const ZSHandoff = (() => {
     return null;
   }
 
+  function homeReady(home, from, now, currentWorker) {
+    const until = Number(home && home.until) || 0;
+    const hp = home && home.provider ? String(home.provider).toLowerCase() : "";
+    const fp = from ? String(from).toLowerCase() : "";
+    const hw = home && home.worker_id ? String(home.worker_id).toLowerCase() : "";
+    const cw = currentWorker ? String(currentWorker).toLowerCase() : "";
+    if (hw && cw && hw !== cw) return false;
+    return !!(hp && hp !== fp && until > 0 && until <= (now || Date.now()));
+  }
+
   return {
     DEFAULT_ORDER,
     DEFAULT_PREFS,
@@ -196,6 +230,7 @@ const ZSHandoff = (() => {
     buildPacket,
     normalizePrefs,
     pickNext,
+    homeReady,
   };
 })();
 

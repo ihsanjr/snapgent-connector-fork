@@ -29,4 +29,20 @@
     <string name="notif_online">Online · ID %1$s</string>
     <string name="notif_controlled">HP ini sedang dikendalikan</string>
     <string name="accessibility_description">Mengizinkan komputer yang sudah dipasangkan dengan Sub-In Remote melihat layar ini serta mengetuk, menggeser, dan mengetik, hanya selama kamu memulai sesi di aplikasi Sub-In Remote. Notifikasi tampil sepanjang waktu.</string>
+    <string name="nav_console">Konsol</string>
+    <string name="nav_activity">Aktivitas</string>
+    <string name="nav_phone">HP</string>
+    <string name="nav_settings">Pengaturan</string>
+    <string name="theme_forest">Forest Ink</string>
+    <string name="theme_oled">OLED Hitam</string>
+    <string name="theme_cream">Krem Hangat</string>
+    <string name="appearance">Tampilan</string>
+    <string name="bridge_connection">Koneksi bridge PC</string>
+    <string name="send_task">Kirim tugas ke AI</string>
+    <string name="pending_approvals">Menunggu persetujuan</string>
+    <string name="safety_controls">Kontrol keamanan</string>
+    <string name="show">Tampilkan</string>
+    <string name="hide">Sembunyikan</string>
+    <string name="paste_pairing">Tempel kode / link pairing</string>
+    <string name="reconnect">Sambungkan ulang bridge</string>
 </resources>

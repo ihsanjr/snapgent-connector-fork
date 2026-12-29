@@ -52,7 +52,11 @@ class RemoteService : Service(), RelayClient.Listener {
             startForeground(NOTIFICATION_ID, notification)
         }
         if (relay == null) {
-            relay = RelayClient(prefs, Commands(this, prefs) { name -> emit(state, "Paired with $name") }, this).also { it.start() }
+            relay = RelayClient(prefs, Commands(this, prefs) { name ->
+                // Rotate password right after pairing so a scanned QR or shared password is one-time.
+                prefs.rotatePassword()
+                emit(state, "Paired with $name (password rotated)")
+            }, this).also { it.start() }
         }
         running = true
         return START_NOT_STICKY

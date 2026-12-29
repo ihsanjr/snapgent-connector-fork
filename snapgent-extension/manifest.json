@@ -42,7 +42,7 @@
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["core/guard.js", "core/handoff.js", "background.js"]
+    "scripts": ["core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "background.js"]
   },
   "icons": {
     "16": "icon16.png",
@@ -80,7 +80,7 @@
   "content_scripts": [
     {
       "matches": ["https://chat.deepseek.com/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/deepseek.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/deepseek.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
@@ -92,13 +92,13 @@
     },
     {
       "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/chatgpt.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/chatgpt.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://claude.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/claude.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/claude.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
@@ -110,55 +110,55 @@
     },
     {
       "matches": ["https://gemini.google.com/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/gemini.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/gemini.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://www.google.com/ai*", "https://www.google.com/aimode*", "https://www.google.com/search*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/aimode.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/aimode.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://www.kimi.ai/*", "https://kimi.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/kimi.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/kimi.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://chat.z.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/glm.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/glm.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://arena.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/arena.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/arena.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://www.meta.ai/*", "https://meta.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/meta.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/meta.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://ptero.pro/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/ptero.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/ptero.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://grok.com/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/grok.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/grok.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://chat.mistral.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/mistral.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/mistral.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
@@ -170,13 +170,13 @@
     },
     {
       "matches": ["https://chat.qwen.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/qwen.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/qwen.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://coder.qwen.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/qwen-coder.js", "core/main.js"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "core/handoff.js", "core/target-resolver.js", "core/sdd.js", "core/queue.js", "core/steps.js", "core/look.js", "providers/qwen-coder.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     }

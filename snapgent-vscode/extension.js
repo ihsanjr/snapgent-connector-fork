@@ -7,6 +7,7 @@ const vscode = require('vscode');
 
 const STATE_DIR = path.join(os.homedir(), '.snapgent');
 const STATE_FILE = path.join(STATE_DIR, 'active-workspace.json');
+const WORKSPACES_DIR = path.join(STATE_DIR, 'workspaces');
 const DIAGNOSTICS_FILE = path.join(STATE_DIR, 'diagnostics.json');
 const AUTH_TOKEN_FILE = path.join(STATE_DIR, 'auth-token');
 const APPROVER_TOKEN_FILE = path.join(STATE_DIR, 'approver-token');
@@ -343,9 +344,43 @@ async function copyDiagnosticsToClipboard() {
   );
 }
 
+let lastHelloSignature = '';
+
+function workspaceStateFileFor(ideId) {
+  return path.join(WORKSPACES_DIR, `${ideId}.json`);
+}
+
+function writeJsonAtomic(filePath, payload) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpFile = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), 'utf8');
+  fs.renameSync(tmpFile, filePath);
+}
+
+function removeOwnedWorkspaceFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) {
+      return;
+    }
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (raw && raw.pid === process.pid) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Ignore cleanup errors on shutdown
+  }
+}
+
 function syncActiveWorkspace(silent = true) {
+  const ideId = detectIdeId();
+  const ideStateFile = workspaceStateFileFor(ideId);
   const workspacePath = getPrimaryWorkspacePath();
   if (!workspacePath) {
+    removeOwnedWorkspaceFile(ideStateFile);
+    removeOwnedWorkspaceFile(STATE_FILE);
+    if (bridgeState.connected && lastHelloSignature !== 'none|') {
+      sendClientHello();
+    }
     addLog('warn', 'No open workspace folder to sync');
     if (!silent) {
       vscode.window.showWarningMessage('Snapgent: No open workspace folder to sync');
@@ -353,19 +388,23 @@ function syncActiveWorkspace(silent = true) {
     return false;
   }
 
+  const activeEditor = getActiveEditorContext();
   const payload = {
-    ide: detectIdeId(),
+    ide: ideId,
     workspace: workspacePath,
-    active_editor: getActiveEditorContext(),
+    active_editor: activeEditor,
+    pid: process.pid,
     updated_at: Date.now(),
   };
 
   try {
-    fs.mkdirSync(STATE_DIR, { recursive: true });
-    const tmpFile = `${STATE_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), 'utf8');
-    fs.renameSync(tmpFile, STATE_FILE);
+    writeJsonAtomic(STATE_FILE, payload);
+    writeJsonAtomic(ideStateFile, payload);
     bridgeState.lastSyncAt = payload.updated_at;
+    const nextSig = `${workspacePath}|${activeEditor ? activeEditor.relative_path : ''}`;
+    if (bridgeState.connected && nextSig !== lastHelloSignature) {
+      sendClientHello();
+    }
     addLog('info', `Synced workspace: ${path.basename(workspacePath)}`);
     if (!silent) {
       vscode.window.showInformationMessage(`Snapgent: Synced workspace (${path.basename(workspacePath)})`);
@@ -452,11 +491,17 @@ async function probeBridgeAuthError(port, token) {
 }
 
 function sendClientHello() {
+  const workspacePath = getPrimaryWorkspacePath();
+  const activeEditor = getActiveEditorContext();
+  const activeFile = activeEditor ? activeEditor.relative_path : null;
+  lastHelloSignature = `${workspacePath || 'none'}|${activeFile || ''}`;
   sendBridgeMessage({
     type: 'client_hello',
     client_type: detectIdeId(),
     client_version: COMPANION_VERSION,
     focused: Boolean(vscode.window.state && vscode.window.state.focused),
+    workspace: workspacePath || null,
+    active_file: activeFile,
   });
 }
 
@@ -2132,6 +2177,8 @@ function activate(context) {
 
 function deactivate() {
   isDisposing = true;
+  removeOwnedWorkspaceFile(workspaceStateFileFor(detectIdeId()));
+  removeOwnedWorkspaceFile(STATE_FILE);
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;

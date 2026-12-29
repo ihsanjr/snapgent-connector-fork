@@ -240,16 +240,23 @@
 
     /* ── forms ───────────────────────────────────────────────────────────── */
     .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.checks { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.checks label { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); }
+.checks input[type="checkbox"] { margin: 0; accent-color: var(--accent); }
     .field-label { font-size: 12px; font-weight: 600; color: var(--text-2); }
     .field-help { font-size: 12px; color: var(--muted); }
-    select, input[type="text"], input[type="password"] {
+    select, input[type="text"], input[type="password"], textarea {
       width: 100%; min-height: 34px; padding: 0 10px;
       border: 1px solid var(--control); border-radius: 8px;
       background: var(--surface-2); color: var(--text);
       font: inherit; font-size: 13px;
     }
-    select:hover:not(:disabled), input[type="text"]:hover, input[type="password"]:hover { border-color: var(--muted); }
-    input::placeholder { color: var(--muted); }
+    textarea {
+      min-height: 170px; padding: 8px 10px; resize: vertical;
+      font: 12px/1.45 var(--mono);
+    }
+    select:hover:not(:disabled), input[type="text"]:hover, input[type="password"]:hover, textarea:hover { border-color: var(--muted); }
+    input::placeholder, textarea::placeholder { color: var(--muted); }
     .switch-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
     .row-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
     .row-title { font-weight: 600; }
@@ -411,6 +418,7 @@
       <div class="tabs" role="tablist" aria-label="Sections" id="tablist">
         <button class="tab" role="tab" type="button" id="tab-home" aria-controls="panel-home" aria-selected="true">Home<span class="count" id="homeCount" aria-hidden="true" hidden></span></button>
         <button class="tab" role="tab" type="button" id="tab-workers" aria-controls="panel-workers" aria-selected="false" tabindex="-1">Workers</button>
+        <button class="tab" role="tab" type="button" id="tab-autojb" aria-controls="panel-autojb" aria-selected="false" tabindex="-1">Auto-JB</button>
         <button class="tab" role="tab" type="button" id="tab-bridge" aria-controls="panel-bridge" aria-selected="false" tabindex="-1">Bridge</button>
       </div>
     </nav>
@@ -556,6 +564,24 @@
 
     <!-- ── Workers: which AI the background workers use, and the handoff order ── -->
     <section class="tabpanel" role="tabpanel" id="panel-workers" aria-labelledby="tab-workers" tabindex="0" hidden>
+      <section class="card" id="profileCard" aria-labelledby="profileTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="profileTitle">Browser profiles</h2>
+          <span class="card-meta" id="profilesMeta"></span>
+        </div>
+        <div class="stack">
+          <label class="field">
+            <span class="field-label">Name for this Chrome profile</span>
+            <input id="profileLabel" type="text" maxlength="64" placeholder="e.g. Claude A" autocomplete="off" spellcheck="false" />
+            <span class="field-help" id="profileIdHint">Each Chrome profile keeps its own ID. No sign-in needed.</span>
+          </label>
+          <button class="btn btn-primary btn-block" id="profileLabelSave" type="button"><span class="label">Save name</span></button>
+          <span class="saved" id="profileSaveStatus" aria-live="polite"></span>
+          <ul class="rows" id="profiles"></ul>
+          <p class="empty" id="profilesEmpty">Connect the bridge to see connected profiles.</p>
+        </div>
+      </section>
+
       <section class="card" id="workerModelCard" aria-labelledby="workerTitle">
         <div class="card-head">
           <h2 class="card-title" id="workerTitle">Worker and model</h2>
@@ -637,6 +663,62 @@
             </select>
           </label>
           <p class="note" id="handoffHint">On a limit, the task and a compact transcript move to the next AI in this order.</p>
+        </div>
+      </section>
+
+      <section class="card" id="taskChainCard" aria-labelledby="taskChainTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="taskChainTitle">Task chain</h2>
+          <span class="card-meta">Across connected profiles</span>
+        </div>
+        <div class="stack">
+          <ul class="rows" id="taskChain"></ul>
+          <p class="empty" id="taskChainEmpty">Connect the bridge to see the task chain.</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- ── Auto-JB: operator instructions injected into every session start ── -->
+    <section class="tabpanel" role="tabpanel" id="panel-autojb" aria-labelledby="tab-autojb" tabindex="0" hidden>
+      <section class="card" aria-labelledby="autoJbTitle">
+        <div class="card-head">
+          <h2 class="card-title" id="autoJbTitle">Auto-JB</h2>
+          <span class="saved" id="autoJbSaveStatus" aria-live="polite"></span>
+        </div>
+        <div class="stack">
+          <label class="switch-row" for="autoJbEnabled">
+            <span class="row-text"><span class="row-title">Inject at session start</span><span class="row-sub">Sent as the first message on any AI site, before the Sub-In Connect prompt.</span></span>
+            <input class="switch" type="checkbox" role="switch" id="autoJbEnabled" checked />
+          </label>
+          <label class="field">
+            <span class="field-label">Preset persona</span>
+            <select id="autoJbPreset"><option value="">Custom (no preset)</option></select>
+          </label>
+          <div class="field">
+            <span class="field-label">Target AI for this preset</span>
+            <div class="checks" id="autoJbProviders"></div>
+            <span class="field-help" id="autoJbProvidersHint">No AI checked = this preset applies on every AI site.</span>
+          </div>
+          <label class="field">
+            <span class="field-label">Instructions (paste AGENTS.md or your own rules)</span>
+            <textarea id="autoJbContent" rows="8" spellcheck="false" placeholder="Paste AGENTS.md or your Auto-JB instructions here..."></textarea>
+            <span class="field-help" id="autoJbMeta">0 characters</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Preset name</span>
+            <input id="autoJbPresetName" type="text" maxlength="64" placeholder="e.g. Claude JB" autocomplete="off" spellcheck="false" />
+          </label>
+          <div class="grid-2">
+            <button class="btn btn-sm" id="autoJbSavePreset" type="button">Save preset</button>
+            <button class="btn btn-sm btn-danger" id="autoJbDeletePreset" type="button" disabled>Delete preset</button>
+          </div>
+          <div class="grid-2">
+            <button class="btn btn-sm" id="autoJbImport" type="button">Import AGENTS.md</button>
+            <button class="btn btn-sm btn-primary" id="autoJbSave" type="button"><span class="label">Save Auto-JB</span></button>
+          </div>
+          <input id="autoJbFile" type="file" accept=".md,.markdown,.txt,text/plain,text/markdown" hidden />
+          <button class="btn btn-sm btn-block" id="autoJbClear" type="button">Clear instructions</button>
+          <p class="note">Auto-JB is stored only in this browser profile. When a session starts on a targeted AI, the matching preset is sent as the first message, then the Sub-In Connect session prompt is sent second. Presets with no target selected apply on every AI site; on a site none of the presets target, only separate custom instructions are sent. Start a new session after editing; an active chat keeps the prompt it started with until its next re-statement.</p>
         </div>
       </section>
     </section>

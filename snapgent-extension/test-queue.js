@@ -89,6 +89,15 @@ ok("a text that carries a message of the user is known", Q.hasNote("Output of 'x
 }
 {
   const q = Q.create();
+  const plain = q.add("plain", "k");
+  const urg = q.add("urg", "k");
+  q.sendNow(urg.id);
+  ok("moveUp blocks swapping non-urgent above urgent",
+    q.moveUp(plain.id) === false && texts(q).join() === "urg,plain" &&
+    q.shift("k", { urgentOnly: true }) === "urg");
+}
+{
+  const q = Q.create();
   q.sendNow(q.add("for chat a", "a").id);
   ok("urgent item from another chat is dropped, not injected",
     q.takeUrgent("b").length === 0 && q.size() === 0 && !q.hasUrgent("b"));
@@ -155,7 +164,7 @@ ok("queueClean starts true", /const A = \{[\s\S]{0,4000}?\n    queueClean: true,
     /if \(A\.subagent[^)]*\) return text;/.test(body) && /ZSQueue\.injectNote\(/.test(body) && /diag\("queue\.inject"/.test(body));
 }
 ok("note is appended after withSysResend",
-  /toSend = withSysResend\(toSend\);\s*\n\s*toSend = withUserNotes\(toSend\);[\s\S]{0,400}submitAndGetBase\(toSend, images\)/.test(src));
+  /toSend = withSysResend\(toSend\);\s*\n\s*toSend = withUserNotes\(toSend\);[\s\S]{0,1200}submitAndGetBase\(toSend, images\)/.test(src));
 ok("parse-error and multi-tool feedback carry user notes",
   src.includes("submitAndGetBase(withUserNotes(ZS.FEEDBACK.parseError(") &&
   src.includes("submitAndGetBase(withUserNotes(ZS.FEEDBACK.multiTool("));

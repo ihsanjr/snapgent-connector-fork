@@ -12,7 +12,10 @@ import fnmatch
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -35,6 +38,9 @@ MAX_PATHS = 20
 MAX_SEARCHED_BYTES = 5 * 1024 * 1024
 SEARCH_SECONDS = 30.0
 PLACES_SECONDS = 10.0
+COMMAND_SECONDS = 30
+MAX_COMMAND_SECONDS = 120
+COMMAND_OUTPUT_CHARS = 40_000
 IGNORED = {"node_modules", ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache",
            ".gradle", ".next", ".nuxt", ".cache", "site-packages"}
 _HIDDEN_FROM_AI = re.compile(r"\[REDACTED_[A-Z_]+\]")
@@ -90,6 +96,13 @@ TOOLS: List[Dict[str, Any]] = [
     _tool("copy_file", "Copy a file or a folder. Never overwrites. destination is the full new path with the name.",
           {"source": _PATH, "destination": _PATH}),
     _tool("delete_file", f"Delete a file or a folder. The user is asked first. It can be brought back for {KEPT_DAYS} days.", {"path": _PATH}),
+    _tool("run_command", "Run a shell command on the user's computer and return its exit code and output. The user is "
+                        "always asked first. Windows runs it with cmd.exe; other systems with /bin/sh. Output is cut "
+                        f"after {COMMAND_OUTPUT_CHARS:,} characters.",
+          {"command": {"type": "string", "description": "The command line to run"}},
+          {"cwd": {**_PATH, "description": "Folder to run in, like C:/Users/name/project. The home folder when left out."},
+           "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": MAX_COMMAND_SECONDS,
+                               "description": "Seconds before the command is stopped, 30 when left out"}}),
     _tool("list_changes", "List what was changed through these tools, newest first, with the ids for undo_change.", {}),
     _tool("undo_change", "Take one change back. Refused when the file was changed after that.",
           {"id": {"type": "string", "description": "An id from list_changes"}}),
@@ -230,6 +243,13 @@ class FilesServer:
             self._there(self._at(args["path"]))
         if name == "create_file" and os.path.lexists(self._at(args["path"]).real):
             raise Refused(f"{self._at(args['path']).shown} already exists. Change it with edit_file, or replace it with write_file.")
+        if name == "run_command":
+            if not str(args.get("command") or "").strip():
+                raise Refused("'command' is empty.")
+            folder = self._at(args.get("cwd") or self.places.home)
+            if not os.path.isdir(folder.real):
+                self._there(folder)
+                raise Refused(f"{folder.shown} is not a folder.")
         if name in ("move_file", "copy_file"):
             source, target = self._at(args["source"], follow=name == "copy_file"), self._at(args["destination"])
             if os.path.isdir(target.real) and not os.path.samefile(source.real, target.real):
@@ -559,6 +579,65 @@ class FilesServer:
         target = self._at(path, follow=False)
         return f"Deleted {target.shown}. {_undo(self.journal.delete(target.real))}"
 
+    def _run_command(self, command: str, cwd: str = "", timeout_seconds: int = COMMAND_SECONDS) -> str:
+        line = command.strip()
+        if not line:
+            raise Refused("'command' is empty.")
+        target = self._folder(cwd or self.places.home)
+        limit = float(timeout_seconds or COMMAND_SECONDS)
+        if self._until is not None:
+            limit = min(limit, max(1.0, self._until - time.time() - 1.0))
+        if os.name == "nt":
+            extra: Dict[str, Any] = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        else:
+            extra = {"start_new_session": True}
+        try:
+            proc = subprocess.Popen(
+                line, cwd=target.real, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, shell=True, **extra
+            )
+        except OSError as error:
+            raise Refused(f"Could not start the command in {target.shown}: {told(error)}") from None
+        kept = bytearray()
+        cut = False
+
+        def drain() -> None:
+            nonlocal cut
+            while proc.stdout is not None:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
+                room = COMMAND_OUTPUT_CHARS - len(kept)
+                if room > 0:
+                    kept.extend(chunk[:room])
+                    if len(chunk) > room:
+                        cut = True
+                else:
+                    cut = True
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        timed_out = False
+        try:
+            proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _stop_process(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        reader.join(timeout=2)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        output = bytes(kept).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        head = f"Timed out after {limit:g} seconds and was stopped in {target.shown}." if timed_out else (
+            f"Exit code: {proc.returncode}. Folder: {target.shown}.")
+        if cut:
+            head += f" Output was cut after {COMMAND_OUTPUT_CHARS:,} characters."
+        body = output.rstrip("\n") if output.strip() else "(no output)"
+        return f"{head}\n---\n{body}"
+
     def _list_changes(self) -> str:
         found = self.journal.listed(limit=50)
         return "\n".join(f"{item['id']}  {item['when']}  {item['what']}{'' if item['undo'] else ' (undone)'}" for item in found) \
@@ -576,6 +655,28 @@ class FilesServer:
     def _empty_history(self) -> str:
         self.journal.empty()
         return self._file_changes()
+
+
+def _stop_process(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=5, check=False
+            )
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            return
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
 
 
 class FileNotFoundErrorInWords(Refused):

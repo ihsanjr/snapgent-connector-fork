@@ -77,13 +77,58 @@ Extension popup → **Workers** tab → **Auto-handoff** card, stored as `zsHand
 
 **Move task to next AI** on the popup's **Home** tab forces a handoff from the active chat tab (reason `manual`, no countdown, ignores the hop limit).
 
+## Return home after cooldown
+
+When a provider hits `rate_limit` or `usage_limit`, `startHandoff` records it as `home: { provider, until }` using `markBrowserProviderFailure` (120 s cooldown; `rate[\s_-]?limit` and `usage[\s_-]?limit` are both matched as rate limits).
+
+- While `home` is still cooling down, subsequent failures keep `home` intact as the task hops across stand-ins.
+- Once `home.until` passes (checked by `ZSHandoff.homeReady()` and `!getBrowserProviderCooldown(home.provider)`), the stand-in checks `handoff.homeReady()` right after its next tool result — never mid-command.
+- If `home` is ready and `prefs.enabled` and `(A.handoffHop || 0) < prefs.maxHops`, it offers `cooldown_over` ("is handing the task back") with the rolling `relayLog` (last 60 entries, capped at 2,000 chars per turn) and opens a fresh tab on the original provider with:
+  `[SNAPGENT HANDOFF #N] Your cooldown ended, so this task is back with you.`
+- `A.wentHome` stops queued messages, `ZSSteps.finished`, and trailing failure handoffs from firing on the stand-in tab.
+- When the task finishes cleanly on a stand-in (`!A.wentHome && A.queueClean`), `A.handoffHome` and `A.relayLog` are cleared so a finished task does not reopen the original AI.
+- `back` in `buildPacket` is true only for `reason === "cooldown_over"`, so another failure while the original AI is still cooling never tells the wrong provider its cooldown ended.
+
+## Carrying screenshots across handoffs
+
+- `runTool` stores the last tool-returned image batch in `A.lastImages` alongside `A.pendingImages`.
+- `handoff.send` includes `images: A.lastImages || null` in `zs-handoff-request`; `background.js` keeps up to the last 4 images in memory on the `pendingHandoffs` entry (no `chrome.storage` limit hit).
+- `handoff.claim` passes `initialImages` into `startSession`, which clears older screenshots when none are provided and attaches them to the first task only when `P.supportsVision` is true (with the note `(The previous AI's last screenshot is attached to this message.)`).
+- Non-vision providers (`chatgpt`, `claude`, `grok`, `mistral`, `aimode`, `ptero`, `qwen-coder`) do not attach the image, but still retain `A.lastImages` so a later vision hop (`gemini`, `glm`, `kimi`, `meta`, `arena`) receives it.
+
+## Multiple Chrome profiles and the bridge broker
+
+Each Chrome profile keeps its own extension and identity automatically: `zs_profile_id` lives in `chrome.storage.local`, `zs_profile_label` (max 64 characters) is only a display name set in **Workers → Browser profiles**. No extra sign-in is needed.
+
+- Every extension sends `profile_id` and `profile_label` in `client_hello`; the bridge keeps a registry (`profiles` frames on every connect/disconnect and on `list_profiles`) and dedupes sockets that share a `profile_id`.
+- On a limit, `startHandoff` asks the bridge first (`handoff_request`, 12 s timeout). The bridge marks the source worker (`<profile_id>:<provider>`) cooling down and routes with `same_provider_first`: try the same AI in another profile first, then the remaining provider order, skipping workers whose `profile_id:provider` cooldown is active.
+- When another profile is picked, the bridge writes a task in the persistent ledger (`~/.snapgent/task-ledger.json`, override with `ZS_TASK_LEDGER_PATH`), sends `handoff_dispatch` to that profile's extension, and the extension opens the provider tab and claims the task like a local handoff. The reply comes back as `handoff_result` with `task_id`, `worker_id`, `profile_id` and `profile_label`.
+- If no other profile is available, or the dispatch fails/times out, the bridge answers `{ ok: false, fallback: true }` and the extension runs the original single-profile handoff untouched.
+- Per-worker cooldown durations: rate/usage/quota messages 120 s; captcha/blocked 180 s; other failures 60 s; manual moves do not cool down the source.
+- Packet v2 adds `[HANDOFF V2 task=… from_worker=… to_worker=…]` to the packet header so the receiving tab knows which `profile_id:provider` worker owns the task. `home` now carries `profile_id` and `worker_id`; `homeReady` only returns true when the current worker matches.
+- The task ledger is updated from both ends: the bridge sets `dispatching`/`running`/`handed_off`/`moved`, the extension reports `record_task` for local handoffs and `update_task` (`done`/`stopped`) when a task finishes. `list_tasks`/`get_task` and the `handoff_status`, `clear_worker_cooldown`, `set_handoff_routing` requests are available to approvers and the remote console. The popup's **Workers** tab shows the **Task chain** across profiles.
+- A `record_task` can be submitted by an extension for local handoffs; `list_tasks`/`handoff_status` are readable by any connected client, while `clear_worker_cooldown` and `set_handoff_routing` require the approver token.
+
+## Remote console (Android) to the bridge
+
+The Android app can act as a read/control console for the PC bridge instead of running extensions on Android (standard Chrome Android has no extensions):
+
+- New `snapgent-console/v1` protocol on the bridge: `client_hello` with `client_type: "snapgent-console"`, `console_state` request returns profiles, tasks, cooldowns, routing, approval mode, emergency-stop state and (only for the approver token) pending approvals; `console_action` supports `approve`, `move`, `stop`, `emergency_stop` and `clear_emergency_stop`.
+- All console actions require the approver token; a caller token is read-only and receives an explicit error for actions. Approval payloads (`pending_approvals`) are omitted for caller tokens.
+- On the phone, `ConsoleProtocol.kt` + `ConsoleClient.kt` speak the protocol over the bridge WebSocket (`snapgent-auth.<token>` subprotocol, same as the extension). `MainActivity` adds a **PC bridge console** card: bridge URL (for example `ws://192.168.1.20:8765`), approver token, live profile list, task chain with **Move** buttons, approvals with Approve/Deny, **Stop running tasks**, and emergency-stop toggles.
+- `ConsoleProtocolTest.kt` pins the wire shapes and snapshot parsing; `test_bridge.py::ConsoleProtocolTests` covers token isolation, approval resolution, stop and move.
+
 ## Limits
 
 - The next AI sees a summary, not the full chat. Very long tool outputs are cut.
+- Cooldown return uses the extension's internal timer (120 s for rate/usage limits), not the reset time shown on the site, so it may return before the account resets. Return trips count toward `maxHops`.
+- Screenshot carry-over covers images returned by MCP tools (`r.images`), not images generated directly inside the chat site's reply UI.
 - Each provider needs you to be signed in. Handoff cannot log in for you.
 - Detection of usage-cap text depends on wording; a new site message may need a new pattern in `USAGE_LIMIT_RES`.
 - Google AI Mode is last in the default order because its bootstrap is slower.
 
 ## Tests
 
-`node snapgent-extension/test-handoff.js` covers the trigger table, packet shape and budget, provider selection, prefs normalisation and the wiring in `manifest.json`, `background.js` and `core/main.js`.
+`node snapgent-extension/test-handoff.js` covers the trigger table, packet shape and budget, `homeReady` / `cooldown_over` return packets, provider selection, prefs normalisation, and the wiring in `manifest.json`, `background.js` and `core/main.js`.
+
+Live-verified on 2026-12-29: forward handoff (`claude -> chatgpt`, `files/list_dir` executed), return home (`chatgpt -> claude`, **Move now** shown after `list_dir`, Claude received transcript without repeating `list_dir`), and screenshot carry-over (skipped on ChatGPT `supportsVision: false`, attached and read as green on Gemini `supportsVision: true`). See [docs/superpowers/specs/2026-12-29-relay-home-images-qr-design.md](superpowers/specs/2026-12-29-relay-home-images-qr-design.md).

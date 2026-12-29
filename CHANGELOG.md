@@ -54,6 +54,20 @@ All notable changes to snapgentV3 Free are documented here.
   card opens the project page.
 
 ### Added
+- **Auto-reload while developing.** When the bridge runs from source (`bridge.py`), it watches the
+  Python files, `config.json` and `snapgent-extension/`. A change to an MCP server module restarts
+  the MCP servers, a change to `config.json` reloads the config and servers, and a change to a
+  bridge module restarts the whole bridge through `start.bat` so the new code takes effect without
+  another launch. A change under `snapgent-extension/` tells the extension to reload itself; an
+  idle AI tab refreshes once the extension is back, while a busy tab keeps its stale-page banner.
+  Turn it off with `ZS_AUTO_RELOAD=0` or `--no-auto-reload`; the packaged `bridge.exe` stays off.
+- **Shell commands in My files.** The target gains `run_command`: the AI names a command, a folder
+  and an optional time limit (30 seconds by default, up to 120), and the command runs with your
+  shell (`cmd.exe` on Windows, `/bin/sh` elsewhere). Every call waits for your approval outside
+  the page; output is cut after 40,000 characters and a command that runs too long is stopped.
+  Protected and system folders cannot be the working folder. The Sub-In Connect folder is allowed
+  as the working folder, but a command there still asks first; the file tools never change that
+  folder. Turbo mode is the only mode that skips the approval prompt.
 - **My files: the whole computer, with no editor open.** A new target lets the AI list, search,
   read, create, change, move, copy and delete files on every drive. It needs no VS Code, no open
   folder and no workspace; the launcher registers it at every start. Reading, creating, editing and

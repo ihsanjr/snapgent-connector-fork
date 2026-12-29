@@ -241,5 +241,74 @@ class TrustedStoreTests(unittest.TestCase):
                 self.assertEqual(rp.load_trusted(), {})
 
 
+class QrScanTests(unittest.TestCase):
+    def test_scan_parses_valid_qr_and_invokes_pair(self):
+        import argparse
+        payload = json.dumps({"v": 1, "relay": "wss://relay.example/ws", "rk": "secret", "id": "123456789", "pw": "abcd2345"})
+        args = argparse.Namespace(image="qr.png", name="desk")
+        with patch.object(snapgent_remote, "_read_qr", return_value=payload), \
+                patch.object(snapgent_remote, "_cmd_pair", return_value=0) as mock_pair:
+            self.assertEqual(snapgent_remote._cmd_scan(args), 0)
+        pair_args = mock_pair.call_args[0][0]
+        self.assertEqual(pair_args.relay, "wss://relay.example/ws")
+        self.assertEqual(pair_args.id, "123456789")
+        self.assertEqual(pair_args.password, "abcd2345")
+        self.assertEqual(pair_args.relay_key, "secret")
+        self.assertEqual(pair_args.name, "desk")
+
+    def test_scan_rejects_invalid_payloads_and_missing_cv2(self):
+        import argparse
+        args = argparse.Namespace(image="qr.png", name="")
+        for bad in ("", "not json", "[]", json.dumps({"v": 2, "relay": "wss://r/ws", "id": "123456789", "pw": "ab"}),
+                    json.dumps({"v": 1, "relay": "http://r/ws", "id": "123456789", "pw": "ab"}),
+                    json.dumps({"v": 1, "relay": "wss://r/ws", "id": "123456789"})):
+            with patch.object(snapgent_remote, "_read_qr", return_value=bad):
+                self.assertEqual(snapgent_remote._cmd_scan(args), 1)
+        with patch.object(snapgent_remote, "_read_qr", side_effect=ImportError("no cv2")):
+            self.assertEqual(snapgent_remote._cmd_scan(args), 1)
+
+    def test_scan_rejects_expired_qr_and_accepts_fresh_exp(self):
+        import argparse
+        import time
+        args = argparse.Namespace(image="qr.png", name="")
+        expired = json.dumps({
+            "v": 1, "relay": "wss://r/ws", "id": "123456789", "pw": "abcd2345",
+            "exp": int(time.time() * 1000) - 5000,
+        })
+        with patch.object(snapgent_remote, "_read_qr", return_value=expired), \
+                patch.object(snapgent_remote, "_cmd_pair") as mock_pair:
+            self.assertEqual(snapgent_remote._cmd_scan(args), 1)
+            mock_pair.assert_not_called()
+        fresh = json.dumps({
+            "v": 1, "relay": "wss://r/ws", "id": "123456789", "pw": "abcd2345",
+            "exp": int(time.time() * 1000) + 60000,
+        })
+        with patch.object(snapgent_remote, "_read_qr", return_value=fresh), \
+                patch.object(snapgent_remote, "_cmd_pair", return_value=0) as mock_pair:
+            self.assertEqual(snapgent_remote._cmd_scan(args), 0)
+            mock_pair.assert_called_once()
+
+    def test_bridge_pair_payload_and_deep_link(self):
+        from urllib.parse import parse_qs, urlparse
+        payload = snapgent_remote.build_bridge_pair_payload(
+            "ws://127.0.0.1:17613", "tok_abc", readonly=True, ttl_seconds=90, now_ms=1_000_000
+        )
+        self.assertEqual(payload["v"], 1)
+        self.assertEqual(payload["kind"], "bridge")
+        self.assertEqual(payload["mode"], "readonly")
+        self.assertEqual(payload["exp"], 1_090_000)
+        link = snapgent_remote.build_bridge_deep_link(payload)
+        parsed = urlparse(link)
+        self.assertEqual(parsed.scheme, "subin")
+        self.assertEqual(parsed.netloc, "bridge")
+        qs = parse_qs(parsed.query)
+        self.assertEqual(qs["url"], ["ws://127.0.0.1:17613"])
+        self.assertEqual(qs["token"], ["tok_abc"])
+        self.assertEqual(qs["mode"], ["readonly"])
+        self.assertEqual(qs["exp"], ["1090000"])
+        with self.assertRaises(ValueError):
+            snapgent_remote.build_bridge_pair_payload("http://bad", "tok")
+
+
 if __name__ == "__main__":
     unittest.main()

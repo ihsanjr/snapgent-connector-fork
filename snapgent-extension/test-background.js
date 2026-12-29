@@ -27,6 +27,7 @@ const alarmsCreated = [];
 const alarmsCleared = [];
 const sessionStorageData = {};
 const localStorageData = {};
+let extensionReloadCalls = 0;
 const noEvent = { addListener: () => { }, removeListener: () => { } };
 let commandHandler = null;
 global.chrome = {
@@ -39,6 +40,7 @@ global.chrome = {
     onStartup: noEvent,
     onInstalled: noEvent,
     sendMessage: () => Promise.resolve(),
+    reload: () => { extensionReloadCalls += 1; },
   },
   tabs: {
     query: (_f, cb) => cb && cb([]),
@@ -1707,6 +1709,27 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
     ok("stream: no pending request is registered", pending.size === before);
   }
 
+  // ── bridge profile registry (2026-12-29) ─────────────────────────────
+  // The bridge lists connected Chrome profiles; each profile keeps its own
+  // label in its own chrome.storage.local and sees the same list.
+  {
+    handleBridgeMessage({ type: "profiles", profiles: [
+      { profile_id: "prof-a", label: "Claude A", focused: true },
+      { profile_id: "prof-b", label: "Claude B", focused: false },
+    ] });
+    const listed = statusObj(false).profiles;
+    ok("profiles: a profiles frame lands in the popup status",
+      Array.isArray(listed) && listed.length === 2 && listed[0].label === "Claude A" && listed[1].profile_id === "prof-b");
+    handleBridgeMessage({ type: "connected", profiles: [
+      { profile_id: "prof-a", label: "Claude Alpha", focused: true },
+    ] });
+    ok("profiles: the connected frame carries the current registry",
+      statusObj(false).profiles.length === 1 && statusObj(false).profiles[0].label === "Claude Alpha");
+    ok("profiles: statusObj exposes this profile's id, label and registry",
+      "profileId" in statusObj(false) && "profileLabel" in statusObj(false) &&
+      Array.isArray(statusObj(false).profiles));
+  }
+
   // ── approval mode survives an extension reload (report 2026-12-02) ───
   // The bridge keeps its mode when the extension reloads. A fresh service
   // worker only hears the "connected" frame, so it must take the mode from
@@ -1721,6 +1744,13 @@ const { send, failAllPending, resolvePending, handleBridgeMessage, pending, SUBA
     handleBridgeMessage({ type: "connected", approval_mode: "ask" });
     ok("approval mode: a reset back to ask is taken too",
       statusObj(false).approvalMode === "ask");
+  }
+
+  // ── auto-reload: the bridge asks the extension to reload ──────────────
+  {
+    handleBridgeMessage({ type: "extension_reload", reason: "core/main.js" });
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    ok("auto-reload: an extension_reload frame reloads the extension", extensionReloadCalls === 1);
   }
 })().catch((e) => {
   console.error(e);

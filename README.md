@@ -212,7 +212,7 @@ The same scripts run inside the **Sub-In Connect desktop app** (`snapgent-app/`)
 
 | Target | Server | Set up by | Notes |
 |---|---|---|---|
-| My files | `files_mcp.py` | always | Any file on any drive, no editor and no workspace; files only, no terminal. [Rules and undo](docs/FILES.md) |
+| My files | `files_mcp.py` | always | Any file on any drive, no editor and no workspace; shell commands ask first. [Rules and undo](docs/FILES.md) |
 | VS Code / VSCodium / Insiders | `vscode_mcp.py` | always | Uses the folder open in the editor |
 | Antigravity IDE | `antigravity_mcp.py` | when Antigravity is installed | Same tool set as VS Code (`ide_mcp.py`) |
 | Android phone | `android_mcp.py` | when `adb` is found | USB/LAN via adb, or the internet via Sub-In Remote |
@@ -277,6 +277,13 @@ node snapgent-vscode/test-extension.js
 cd snapgent-android && gradlew.bat testDebugUnitTest assembleDebug
 ```
 
+While the bridge runs from source (`python bridge.py` via `start.bat`), it reloads automatically:
+a change to `*.py` or `config.json` restarts the MCP servers, a change to a bridge module restarts
+the whole bridge, and a change under `snapgent-extension/` reloads the extension (idle AI tabs
+refresh themselves; busy tabs show the existing reload banner). Packaged `bridge.exe` builds keep
+auto-reload off. Disable it for a source run with `set ZS_AUTO_RELOAD=0` or
+`python bridge.py --no-auto-reload`.
+
 ```
 snapgent-connector-fork/
 ├── snapgent-extension/      # unpacked MV3 extension (Chrome, Edge, Firefox)
@@ -287,6 +294,7 @@ snapgent-connector-fork/
 ├── snapgent-vscode/         # VS Code companion
 ├── snapgent-android/        # Sub-In Remote Android app (Kotlin)
 ├── bridge.py                # WebSocket bridge, approvals, live view
+├── auto_reload.py           # source/config/extension watcher for auto-reload
 ├── ai_gateway.py            # OpenAI-compatible gateway
 ├── snapgent_security.py     # tokens, origin/host checks, tool classification
 ├── ide_mcp.py               # shared VS Code / Antigravity MCP server

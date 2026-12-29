@@ -187,6 +187,285 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                     await manager.stop_servers()
 
     @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
+    async def test_profile_registry_lists_connected_extensions(self):
+        # Each Chrome profile runs its own extension with its own storage, so
+        # profile_id/profile_label identify it without any extra sign-in.
+        async def recv_type(client, wanted, timeout=5.0):
+            while True:
+                msg = json.loads(await asyncio.wait_for(client.recv(), timeout))
+                if msg.get("type") == wanted:
+                    return msg
+
+        manager = bridge.Bridge()
+        async with bridge.websockets.serve(manager.handle_client, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with bridge.websockets.connect(f"ws://127.0.0.1:{port}") as first:
+                initial = json.loads(await first.recv())
+                self.assertEqual(initial["type"], "connected")
+                self.assertEqual(initial["profiles"], [])
+
+                await first.send(json.dumps({
+                    "type": "client_hello",
+                    "client_type": "extension",
+                    "client_version": "3.12.0",
+                    "profile_id": "prof-a",
+                    "profile_label": "Claude A",
+                    "capabilities": ["browser_chat_pure_inference"],
+                }))
+                ack = await recv_type(first, "client_hello_ack")
+                self.assertTrue(ack["ok"])
+                first_profiles = await recv_type(first, "profiles")
+                self.assertEqual(
+                    [p["profile_id"] for p in first_profiles["profiles"]], ["prof-a"]
+                )
+
+                async with bridge.websockets.connect(f"ws://127.0.0.1:{port}") as second:
+                    joined = json.loads(await second.recv())
+                    self.assertEqual([p["profile_id"] for p in joined["profiles"]], ["prof-a"])
+                    await second.send(json.dumps({
+                        "type": "client_hello",
+                        "client_type": "extension",
+                        "client_version": "3.12.0",
+                        "profile_id": "prof-b",
+                        "profile_label": "Claude B",
+                        "capabilities": ["browser_chat_pure_inference"],
+                    }))
+                    await recv_type(second, "client_hello_ack")
+                    seen_by_second = await recv_type(second, "profiles")
+                    seen_by_first = await recv_type(first, "profiles")
+                    expected = [("prof-a", "Claude A"), ("prof-b", "Claude B")]
+                    for msg in (seen_by_second, seen_by_first):
+                        self.assertEqual(
+                            [(p["profile_id"], p["label"]) for p in msg["profiles"]],
+                            expected,
+                        )
+
+                    # Renaming a profile updates the registry for every client.
+                    await first.send(json.dumps({
+                        "type": "client_hello",
+                        "client_type": "extension",
+                        "profile_id": "prof-a",
+                        "profile_label": "Claude Alpha",
+                    }))
+                    await recv_type(first, "client_hello_ack")
+                    renamed_first = await recv_type(first, "profiles")
+                    renamed_second = await recv_type(second, "profiles")
+                    for msg in (renamed_first, renamed_second):
+                        self.assertEqual(
+                            [(p["profile_id"], p["label"]) for p in msg["profiles"]],
+                            [("prof-a", "Claude Alpha"), ("prof-b", "Claude B")],
+                        )
+
+                    # A connected profile stays focused first; the other follows.
+                    await second.send(json.dumps({"id": 7, "type": "list_profiles"}))
+                    listing = await recv_type(second, "profiles")
+                    self.assertEqual(listing["id"], 7)
+                    self.assertEqual(
+                        [p["profile_id"] for p in listing["profiles"]], ["prof-a", "prof-b"]
+                    )
+
+                remaining = await recv_type(first, "profiles")
+                self.assertEqual(
+                    [p["profile_id"] for p in remaining["profiles"]], ["prof-a"]
+                )
+
+    @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
+    async def test_cross_profile_handoff_same_provider_first_and_worker_cooldown(self):
+        async def recv_type(client, wanted, timeout=5.0):
+            while True:
+                msg = json.loads(await asyncio.wait_for(client.recv(), timeout))
+                if msg.get("type") == wanted:
+                    return msg
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(bridge, "TASK_LEDGER_PATH", Path(temp_dir) / "ledger.json"):
+                manager = bridge.Bridge()
+                async with bridge.websockets.serve(manager.handle_client, "127.0.0.1", 0) as server:
+                    port = server.sockets[0].getsockname()[1]
+                    async with bridge.websockets.connect(f"ws://127.0.0.1:{port}") as first, \
+                            bridge.websockets.connect(f"ws://127.0.0.1:{port}") as second:
+                        await first.recv()
+                        await second.recv()
+                        for ws, pid, label in ((first, "prof-a", "Claude A"), (second, "prof-b", "Claude B")):
+                            await ws.send(json.dumps({
+                                "type": "client_hello",
+                                "client_type": "extension",
+                                "client_version": "3.12.0",
+                                "profile_id": pid,
+                                "profile_label": label,
+                                "focused": pid == "prof-a",
+                                "capabilities": ["browser_chat_pure_inference"],
+                            }))
+                            await recv_type(ws, "client_hello_ack")
+                        # Drain registry broadcasts from both sockets.
+                        for ws in (first, second):
+                            while True:
+                                msg = json.loads(await asyncio.wait_for(ws.recv(), 5.0))
+                                if msg.get("type") != "profiles":
+                                    break
+                                if len(msg.get("profiles", [])) == 2:
+                                    break
+                        # Drain any leftover profiles frames.
+                        while True:
+                            try:
+                                await asyncio.wait_for(first.recv(), 0.1)
+                            except asyncio.TimeoutError:
+                                break
+                        while True:
+                            try:
+                                await asyncio.wait_for(second.recv(), 0.1)
+                            except asyncio.TimeoutError:
+                                break
+
+                        await first.send(json.dumps({
+                            "id": 101,
+                            "type": "handoff_request",
+                            "packet": "[SNAPGENT HANDOFF #1] task",
+                            "goal": "fix the bug",
+                            "fromProvider": "claude",
+                            "fromName": "Claude",
+                            "reason": "rate_limit",
+                            "target": "vscode",
+                            "hop": 0,
+                            "chain": ["claude"],
+                            "order": ["chatgpt", "gemini", "claude"],
+                            "profile_id": "prof-a",
+                        }))
+                        dispatch = await recv_type(second, "handoff_dispatch")
+                        self.assertEqual(dispatch["provider"], "claude")
+                        self.assertEqual(dispatch["fromProvider"], "claude")
+                        self.assertEqual(dispatch["from_worker_id"], "prof-a:claude")
+                        self.assertEqual(dispatch["task_home_worker"], "prof-b:claude")
+                        await second.send(json.dumps({
+                            "type": "handoff_dispatch_result",
+                            "dispatch_id": dispatch["dispatch_id"],
+                            "id": dispatch["dispatch_id"],
+                            "ok": True,
+                            "tabId": 55,
+                            "hop": 1,
+                            "to": "claude",
+                        }))
+                        result = await recv_type(first, "handoff_result")
+                        self.assertEqual(result["id"], 101)
+                        self.assertTrue(result["ok"])
+                        self.assertEqual(result["profile_id"], "prof-b")
+                        self.assertEqual(result["to"], "claude")
+                        self.assertEqual(result["worker_id"], "prof-b:claude")
+                        self.assertEqual(result["hop"], 1)
+                        self.assertTrue(result["task_id"].startswith("task_"))
+
+                        # Source worker is cooling down; target worker is free.
+                        self.assertEqual(manager.worker_cooldowns.cooldown_until("prof-a", "claude") > 0, True)
+                        self.assertEqual(manager.worker_cooldowns.cooldown_until("prof-b", "claude"), 0)
+
+                        ledger = manager.task_ledger
+                        task = ledger.get(result["task_id"])
+                        self.assertEqual(task["status"], "running")
+                        self.assertEqual(task["worker_id"], "prof-b:claude")
+                        self.assertEqual(task["from_worker_id"], "prof-a:claude")
+
+                        # Per-worker cooldown: cooling prof-b's Claude makes the
+                        # next handoff fall through to the order (chatgpt).
+                        manager.worker_cooldowns.mark("prof-b", "claude", "429")
+                        await first.send(json.dumps({
+                            "id": 102,
+                            "type": "handoff_request",
+                            "packet": "[SNAPGENT HANDOFF #2] task",
+                            "fromProvider": "claude",
+                            "reason": "rate_limit",
+                            "hop": 1,
+                            "chain": ["claude"],
+                            "order": ["chatgpt", "gemini", "claude"],
+                            "profile_id": "prof-a",
+                        }))
+                        dispatch2 = await recv_type(second, "handoff_dispatch")
+                        self.assertEqual(dispatch2["provider"], "chatgpt")
+                        self.assertEqual(dispatch2["task_home_worker"], "prof-b:chatgpt")
+                        await second.send(json.dumps({
+                            "type": "handoff_dispatch_result",
+                            "dispatch_id": dispatch2["dispatch_id"],
+                            "ok": True,
+                            "tabId": 56,
+                        }))
+                        result2 = await recv_type(first, "handoff_result")
+                        self.assertEqual(result2["id"], 102)
+                        self.assertTrue(result2["ok"])
+                        self.assertEqual(result2["to"], "chatgpt")
+                        self.assertEqual(result2["worker_id"], "prof-b:chatgpt")
+
+                        # Settings and task listing are visible to console clients.
+                        await first.send(json.dumps({"id": 103, "type": "handoff_status"}))
+                        status = await recv_type(first, "handoff_status")
+                        self.assertEqual(status["routing"], "same_provider_first")
+                        self.assertTrue(any(c["worker_id"] == "prof-b:claude" for c in status["cooldowns"]))
+                        await first.send(json.dumps({"id": 104, "type": "list_tasks"}))
+                        tasks = await recv_type(first, "tasks")
+                        self.assertEqual(len(tasks["tasks"]), 2)
+                        self.assertTrue(all(t["worker_id"].startswith("prof-b:") for t in tasks["tasks"]))
+
+    @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
+    async def test_handoff_without_other_profile_falls_back_to_local(self):
+        async def recv_type(client, wanted, timeout=5.0):
+            while True:
+                msg = json.loads(await asyncio.wait_for(client.recv(), timeout))
+                if msg.get("type") == wanted:
+                    return msg
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(bridge, "TASK_LEDGER_PATH", Path(temp_dir) / "ledger.json"):
+                manager = bridge.Bridge()
+                async with bridge.websockets.serve(manager.handle_client, "127.0.0.1", 0) as server:
+                    port = server.sockets[0].getsockname()[1]
+                    async with bridge.websockets.connect(f"ws://127.0.0.1:{port}") as only:
+                        await only.recv()
+                        await only.send(json.dumps({
+                            "type": "client_hello",
+                            "client_type": "extension",
+                            "profile_id": "prof-only",
+                            "profile_label": "Only",
+                            "capabilities": ["browser_chat_pure_inference"],
+                        }))
+                        await recv_type(only, "client_hello_ack")
+                        await only.send(json.dumps({
+                            "id": 201,
+                            "type": "handoff_request",
+                            "packet": "[SNAPGENT HANDOFF #1] task",
+                            "fromProvider": "claude",
+                            "reason": "rate_limit",
+                            "hop": 0,
+                            "chain": ["claude"],
+                        }))
+                        result = await recv_type(only, "handoff_result")
+                        self.assertEqual(result["id"], 201)
+                        self.assertFalse(result["ok"])
+                        self.assertTrue(result["fallback"])
+                        # The source worker still cooled down locally.
+                        self.assertGreater(manager.worker_cooldowns.cooldown_until("prof-only", "claude"), 0)
+
+    @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
+    async def test_task_ledger_persists_and_expires(self):
+        from handoff_broker import TaskLedger
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "ledger.json"
+            ledger = TaskLedger(path, ttl_ms=60_000)
+            task = ledger.create(
+                worker_id_value="prof-b:claude",
+                profile_id="prof-b",
+                provider="claude",
+                packet="[SNAPGENT HANDOFF #1] task",
+                goal="do the thing",
+                chain=["claude"],
+                hop=1,
+            )
+            self.assertEqual(ledger.update(task["task_id"], status="running")["status"], "running")
+            reloaded = TaskLedger(path, ttl_ms=60_000)
+            self.assertEqual(reloaded.get(task["task_id"])["status"], "running")
+            self.assertEqual(reloaded.get(task["task_id"])["goal"], "do the thing")
+            # Expired entries are pruned on read.
+            reloaded._entries[task["task_id"]]["expires_at"] = 1
+            self.assertIsNone(reloaded.get(task["task_id"]))
+
+    @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
     async def test_repeated_identical_call_is_answered_from_previous_result(self):
         # Regression: when ChatGPT re-renders a turn it re-sends the very same tool
         # call, so `list_dir` ran again every ~30 s. A back-to-back identical call
@@ -1073,6 +1352,599 @@ class OriginGuardTests(unittest.IsolatedAsyncioTestCase):
             1008,
             f"{type(caught.exception).__name__}: {caught.exception}",
         )
+
+
+@unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
+class ConsoleProtocolTests(unittest.IsolatedAsyncioTestCase):
+    """Android remote console protocol: snapgent-console/v1 over the gated bridge."""
+
+    CALLER_AUTH = [bridge.WS_SUBPROTOCOL, f"snapgent-auth.{TEST_CALLER_TOKEN}"]
+    APPROVER_AUTH = [bridge.WS_SUBPROTOCOL, f"snapgent-auth.{TEST_APPROVER_TOKEN}"]
+
+    @contextlib.asynccontextmanager
+    async def _bridge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(bridge, "TASK_LEDGER_PATH", Path(tmp) / "ledger.json"):
+                manager = bridge.Bridge(
+                    auth_token=TEST_CALLER_TOKEN,
+                    approver_token=TEST_APPROVER_TOKEN,
+                    token_path=Path(tmp) / "auth-token",
+                )
+                server = await bridge._serve_bridge(manager, 0)
+                try:
+                    port = next(s for s in server.sockets if s.family == socket.AF_INET).getsockname()[1]
+                    yield manager, port
+                finally:
+                    server.close()
+                    await server.wait_closed()
+
+    async def _hello(self, ws, client_id_suffix=""):
+        await ws.recv()  # initial connected frame
+        await ws.send(json.dumps({
+            "type": "client_hello",
+            "client_type": "snapgent-console",
+            "client_version": "1.0.0",
+            "capabilities": ["console"],
+        }))
+        while True:
+            msg = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            if msg.get("type") == "client_hello_ack":
+                return msg
+
+    async def _recv_type(self, ws, wanted, timeout=5.0):
+        while True:
+            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout))
+            if msg.get("type") == wanted:
+                return msg
+
+    async def test_caller_token_reads_state_but_cannot_act(self):
+        async with self._bridge() as (manager, port):
+            url = f"ws://127.0.0.1:{port}"
+            async with bridge.websockets.connect(url, subprotocols=self.CALLER_AUTH) as caller, \
+                    bridge.websockets.connect(url, subprotocols=self.APPROVER_AUTH) as approver:
+                await self._hello(caller)
+                await self._hello(approver)
+                # Queue one pending approval from the approver side.
+                approval_task = asyncio.create_task(
+                    manager.request_tool_approval(
+                        "vscode", "run_terminal", {"command": "pwd"}, "shell", "needs a check",
+                        timeout_s=10,
+                    )
+                )
+                req = await self._recv_type(approver, "approval_request", 5)
+                approval_id = req["approval_id"]
+                args_hash = req["args_hash"]
+
+                await caller.send(json.dumps({"id": 1, "type": "console_state"}))
+                caller_state = await self._recv_type(caller, "console_state")
+                self.assertTrue(caller_state["ok"])
+                self.assertEqual(caller_state["protocol"], "snapgent-console/v1")
+                self.assertFalse(caller_state["can_approve"])
+                self.assertEqual(caller_state["pending_approvals"], [])
+
+                # Caller token cannot approve, stop, or move.
+                await caller.send(json.dumps({
+                    "id": 2, "type": "console_action", "action": "approve",
+                    "approval_id": approval_id, "args_hash": args_hash, "approved": True,
+                }))
+                rejected = await self._recv_type(caller, "console_action_result")
+                self.assertFalse(rejected["ok"])
+                self.assertIn("Approver token required", rejected["error"])
+                await caller.send(json.dumps({
+                    "id": 3, "type": "console_action", "action": "stop",
+                }))
+                rejected_stop = await self._recv_type(caller, "console_action_result")
+                self.assertFalse(rejected_stop["ok"])
+
+                # Approver sees the pending approval and can resolve it.
+                await approver.send(json.dumps({"id": 4, "type": "console_state"}))
+                approver_state = await self._recv_type(approver, "console_state")
+                self.assertTrue(approver_state["can_approve"])
+                self.assertEqual([a["approval_id"] for a in approver_state["pending_approvals"]], [approval_id])
+                await approver.send(json.dumps({
+                    "id": 5, "type": "console_action", "action": "approve",
+                    "approval_id": approval_id, "args_hash": args_hash, "approved": True,
+                }))
+                approved = await self._recv_type(approver, "console_action_result")
+                self.assertTrue(approved["ok"])
+                self.assertTrue(approved["approved"])
+                outcome = await asyncio.wait_for(approval_task, 5)
+                self.assertTrue(outcome["approved"])
+
+    async def test_approver_stop_marks_running_tasks_and_snapshot_lists_profiles(self):
+        async with self._bridge() as (manager, port):
+            url = f"ws://127.0.0.1:{port}"
+            async with bridge.websockets.connect(url, subprotocols=self.APPROVER_AUTH) as approver:
+                await self._hello(approver)
+                manager.task_ledger.create(
+                    worker_id_value="prof-b:claude",
+                    profile_id="prof-b",
+                    provider="claude",
+                    packet="[SNAPGENT HANDOFF #1] task",
+                    goal="fix",
+                    chain=["claude"],
+                    hop=1,
+                )
+                await approver.send(json.dumps({"id": 10, "type": "console_state"}))
+                state = await self._recv_type(approver, "console_state")
+                self.assertEqual(len(state["tasks"]), 1)
+                self.assertEqual(state["tasks"][0]["status"], "dispatching")
+
+                await approver.send(json.dumps({
+                    "id": 11, "type": "console_action", "action": "stop", "reason": "stop from android",
+                }))
+                stopped = await self._recv_type(approver, "console_action_result")
+                self.assertTrue(stopped["ok"])
+                self.assertEqual(stopped["stopped_tasks"], 1)
+                task = manager.task_ledger.list(limit=10)[0]
+                self.assertEqual(task["status"], "stopped")
+
+                await approver.send(json.dumps({
+                    "id": 12, "type": "console_action", "action": "emergency_stop",
+                }))
+                es = await self._recv_type(approver, "console_action_result")
+                self.assertTrue(es["emergency_stopped"])
+                await approver.send(json.dumps({
+                    "id": 13, "type": "console_action", "action": "clear_emergency_stop",
+                }))
+                cleared = await self._recv_type(approver, "console_action_result")
+                self.assertFalse(cleared["emergency_stopped"])
+
+                await approver.send(json.dumps({"id": 14, "type": "console_action", "action": "move", "task_id": "missing"}))
+                no_task = await self._recv_type(approver, "console_action_result")
+                self.assertFalse(no_task["ok"])
+                self.assertEqual(no_task["error"], "Task not found.")
+
+                manager.worker_cooldowns.mark("prof-b", "claude", "rate_limit")
+                await approver.send(json.dumps({"id": 15, "type": "console_state"}))
+                cd_state = await self._recv_type(approver, "console_state")
+                self.assertEqual(len(cd_state["cooldowns"]), 1)
+                await approver.send(json.dumps({
+                    "id": 16, "type": "console_action", "action": "clear_cooldown",
+                    "profile_id": "prof-b", "provider": "claude",
+                }))
+                cd_cleared = await self._recv_type(approver, "console_action_result")
+                self.assertTrue(cd_cleared["ok"])
+                self.assertEqual(cd_cleared["cleared"], 1)
+                self.assertEqual(manager.worker_cooldowns.snapshot(), [])
+
+    async def test_console_dispatch_and_auto_jb_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(bridge, "AUTO_JB_PATH", Path(tmp) / "auto-jb.json"), \
+                    patch.object(bridge, "TASK_LEDGER_PATH", Path(tmp) / "ledger.json"):
+                manager = bridge.Bridge(
+                    auth_token=TEST_CALLER_TOKEN,
+                    approver_token=TEST_APPROVER_TOKEN,
+                    token_path=Path(tmp) / "auth-token",
+                )
+                server = await bridge._serve_bridge(manager, 0)
+                try:
+                    port = next(s for s in server.sockets if s.family == socket.AF_INET).getsockname()[1]
+                    url = f"ws://127.0.0.1:{port}"
+                    async with bridge.websockets.connect(url, subprotocols=self.APPROVER_AUTH) as ext, \
+                            bridge.websockets.connect(url, subprotocols=self.APPROVER_AUTH) as phone, \
+                            bridge.websockets.connect(url, subprotocols=self.CALLER_AUTH) as caller:
+                        await ext.recv()
+                        await ext.send(json.dumps({
+                            "type": "client_hello", "client_type": "extension", "client_version": "3.12.0",
+                            "profile_id": "prof-a", "profile_label": "Main Chrome", "focused": True,
+                        }))
+                        await self._recv_type(ext, "client_hello_ack")
+                        await self._hello(phone)
+                        await self._hello(caller)
+
+                        # Dispatch a fresh task from phone to gemini on prof-a.
+                        dispatch_task = asyncio.create_task(phone.send(json.dumps({
+                            "id": 20, "type": "console_action", "action": "dispatch",
+                            "provider": "gemini", "profile_id": "prof-a", "target": "files",
+                            "prompt": "Summarize README.md",
+                        })))
+                        await dispatch_task
+                        frame = await self._recv_type(ext, "handoff_dispatch", 5)
+                        self.assertEqual(frame["provider"], "gemini")
+                        self.assertEqual(frame["target"], "files")
+                        self.assertEqual(frame["packet"], "Summarize README.md")
+                        await ext.send(json.dumps({
+                            "type": "handoff_dispatch_result",
+                            "dispatch_id": frame["dispatch_id"], "id": frame["dispatch_id"],
+                            "ok": True, "tabId": 42, "hop": 1,
+                        }))
+                        res = await self._recv_type(phone, "console_action_result", 5)
+                        self.assertTrue(res["ok"])
+                        self.assertEqual(res["provider"], "gemini")
+                        self.assertEqual(res["profile_id"], "prof-a")
+                        self.assertEqual(res["tab_id"], 42)
+
+                        # Extension pushes full Auto-JB state; caller cannot overwrite it.
+                        await ext.send(json.dumps({
+                            "id": 21, "type": "set_auto_jb",
+                            "auto_jb": {
+                                "enabled": True,
+                                "activePreset": "Fast",
+                                "content": "custom text",
+                                "presets": [{"name": "Fast", "content": "hello world", "providers": ["gemini"]}],
+                            },
+                        }))
+                        ajb_res = await self._recv_type(ext, "auto_jb_state", 5)
+                        self.assertTrue(ajb_res["ok"])
+                        await caller.send(json.dumps({
+                            "id": 22, "type": "set_auto_jb", "auto_jb": {"enabled": False}, "partial": True,
+                        }))
+                        denied = await self._recv_type(caller, "auto_jb_state", 5)
+                        self.assertFalse(denied["ok"])
+
+                        # Phone toggles Auto-JB OFF without wiping presets/content.
+                        await phone.send(json.dumps({
+                            "id": 23, "type": "console_action", "action": "set_auto_jb",
+                            "enabled": False, "activePreset": "Fast",
+                        }))
+                        p_res = await self._recv_type(phone, "console_action_result", 5)
+                        self.assertTrue(p_res["ok"])
+                        self.assertFalse(p_res["auto_jb"]["enabled"])
+                        self.assertEqual(p_res["auto_jb"]["activePreset"], "Fast")
+                        self.assertEqual(p_res["auto_jb"]["content_chars"], len("custom text"))
+                        ext_update = await self._recv_type(ext, "auto_jb_updated", 5)
+                        self.assertFalse(ext_update["auto_jb"]["enabled"])
+                        self.assertEqual(len(ext_update["auto_jb"]["presets"]), 1)
+
+                        # Snapshot exposes providers list and compact auto_jb summary (no full prompt text).
+                        await phone.send(json.dumps({"id": 24, "type": "console_state"}))
+                        snap = await self._recv_type(phone, "console_state", 5)
+                        self.assertIn("gemini", snap["providers"])
+                        self.assertNotIn("content", snap["auto_jb"])
+                        self.assertEqual(snap["auto_jb"]["presets"][0]["name"], "Fast")
+
+                        # Second profile merges its own presets WITHOUT wiping Profile A's "Fast".
+                        await ext.send(json.dumps({
+                            "id": 25, "type": "merge_auto_jb",
+                            "auto_jb": {
+                                "enabled": True,
+                                "activePreset": "Deep",
+                                "content": "",
+                                "presets": [{"name": "Deep", "content": "deep prompt", "providers": ["claude"]}],
+                            },
+                        }))
+                        m_res = await self._recv_type(ext, "auto_jb_state", 5)
+                        self.assertTrue(m_res["ok"])
+                        self.assertTrue(m_res["changed"])
+                        merged_names = sorted(p["name"] for p in m_res["auto_jb"]["presets"])
+                        self.assertEqual(merged_names, ["Deep", "Fast"])
+
+                        # Explicit delete creates a tombstone so an old profile snapshot won't resurrect it.
+                        await ext.send(json.dumps({"id": 26, "type": "delete_auto_jb_preset", "name": "Fast"}))
+                        d_res = await self._recv_type(ext, "auto_jb_state", 5)
+                        self.assertEqual([p["name"] for p in d_res["auto_jb"]["presets"]], ["Deep"])
+                        await ext.send(json.dumps({
+                            "id": 27, "type": "merge_auto_jb",
+                            "auto_jb": {"enabled": True, "presets": [{"name": "Fast", "content": "stale copy", "providers": ["gemini"]}]},
+                        }))
+                        r_res = await self._recv_type(ext, "auto_jb_state", 5)
+                        self.assertFalse(r_res["changed"])
+                        self.assertEqual([p["name"] for p in r_res["auto_jb"]["presets"]], ["Deep"])
+                finally:
+                    server.close()
+                    await server.wait_closed()
+
+
+class AuditRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def test_android_health_socket_query_and_exception_safety(self):
+        import threading
+        import android_mcp
+
+        srv = android_mcp.AndroidMCPServer(android_mcp.AndroidController())
+        # _adb_server_listening must be callable on both class and instance.
+        self.assertIsInstance(srv._adb_server_listening(host="127.0.0.1", port=1, timeout=0.05), bool)
+
+        # Fake ADB wire server on loopback returning 1 online + 1 offline device.
+        payload = b"emulator-5554\tdevice\n192.168.1.9:5555\toffline\n"
+        wire = b"OKAY" + f"{len(payload):04x}".encode("ascii") + payload
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        received = []
+
+        def _serve_once():
+            conn, _ = listener.accept()
+            with conn:
+                received.append(conn.recv(32))
+                conn.sendall(wire)
+
+        t = threading.Thread(target=_serve_once, daemon=True)
+        t.start()
+        try:
+            listening, count = srv._query_adb_devices(host="127.0.0.1", port=port, timeout=1.0)
+        finally:
+            t.join(timeout=2.0)
+            listener.close()
+        self.assertEqual(received[0], b"000chost:devices")
+        self.assertTrue(listening)
+        self.assertEqual(count, 1)
+
+        # _health() must not spawn ctl.list_devices() and handle() must never crash on _health() error.
+        with patch.object(srv, "_remote_active", return_value=False), \
+             patch.object(srv, "_query_adb_devices", return_value=(True, 1)), \
+             patch.object(srv.ctl, "list_devices", side_effect=AssertionError("must not spawn adb")):
+            res = srv.handle({"jsonrpc": "2.0", "id": 1, "method": "snapgent/health"})
+            self.assertTrue(res["result"]["ready"])
+            self.assertEqual(res["result"]["reason"], "adb_device")
+            self.assertEqual(res["result"]["adb_devices"], 1)
+
+        with patch.object(srv, "_health", side_effect=RuntimeError("boom")):
+            res = srv.handle({"jsonrpc": "2.0", "id": 2, "method": "snapgent/health"})
+            self.assertFalse(res["result"]["ready"])
+            self.assertEqual(res["result"]["reason"], "health_error")
+
+    def test_task_ledger_update_resolved_target_and_sdd(self):
+        import handoff_broker as hb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = hb.TaskLedger(Path(tmp) / "ledger.json")
+            task = ledger.create(
+                worker_id_value="prof-a:gemini",
+                profile_id="prof-a",
+                provider="gemini",
+                packet="pkt",
+                target="vscode",
+            )
+            long_target = "  " + ("x" * 150) + "  "
+            updated = ledger.update(
+                task["task_id"],
+                resolved_target=long_target,
+                sdd={"active": True, "stage": "draft", "slug": "auth", "specPath": "specs/auth.md", "draftVersion": 2},
+            )
+            self.assertIsNotNone(updated)
+            self.assertEqual(len(updated["resolved_target"]), 120)
+            self.assertEqual(updated["sdd"]["slug"], "auth")
+            updated2 = ledger.update(task["task_id"], sdd="not-a-dict")
+            self.assertIsNone(updated2["sdd"])
+
+    async def test_sdd_approve_targets_owning_profile_only(self):
+        import handoff_broker as hb
+
+        class _FakeWS:
+            def __init__(self):
+                self.sent = []
+
+            async def send(self, payload):
+                self.sent.append(json.loads(payload))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = bridge.Bridge()
+            mgr.security["requireAuth"] = False
+            mgr.task_ledger = hb.TaskLedger(Path(tmp) / "ledger.json")
+            ws_a, ws_b, console_ws = _FakeWS(), _FakeWS(), _FakeWS()
+            mgr.clients.update({ws_a, ws_b, console_ws})
+            mgr._client_meta[ws_a] = {"client_id": "ext-a", "client_type": "extension", "profile_id": "prof-a", "can_approve": True}
+            mgr._client_meta[ws_b] = {"client_id": "ext-b", "client_type": "extension", "profile_id": "prof-b", "can_approve": True}
+            mgr._client_meta[console_ws] = {"client_id": "con-1", "client_type": "snapgent-console", "can_approve": True}
+
+            task = mgr.task_ledger.create(
+                worker_id_value="prof-a:gemini",
+                profile_id="prof-a",
+                provider="gemini",
+                packet="pkt",
+                status="running",
+            )
+            await mgr._handle_console_action(console_ws, {"id": 1, "action": "sdd_approve", "task_id": task["task_id"], "notes": "ship it"})
+            self.assertEqual(len(ws_a.sent), 1)
+            self.assertEqual(ws_a.sent[0]["type"], "sdd_command")
+            self.assertEqual(ws_a.sent[0]["task_id"], task["task_id"])
+            self.assertEqual(len(ws_b.sent), 0)
+            self.assertTrue(console_ws.sent[-1]["ok"])
+
+            # Disconnect owning profile -> must fail cleanly.
+            mgr.clients.remove(ws_a)
+            mgr._client_meta.pop(ws_a, None)
+            await mgr._handle_console_action(console_ws, {"id": 2, "action": "sdd_approve", "task_id": task["task_id"]})
+            self.assertFalse(console_ws.sent[-1]["ok"])
+            self.assertEqual(console_ws.sent[-1]["error"], "Target Chrome profile is not connected.")
+
+    async def test_broker_handoff_and_move_preserve_resolved_target_and_sdd(self):
+        import handoff_broker as hb
+
+        class _FakeWS:
+            def __init__(self):
+                self.sent = []
+
+            async def send(self, payload):
+                msg = json.loads(payload)
+                self.sent.append(msg)
+                if msg.get("type") == "handoff_dispatch":
+                    fut = mgr._handoff_pending.pop(msg["dispatch_id"], None)
+                    if fut and not fut.done():
+                        fut.set_result({"ok": True, "tabId": 77})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = bridge.Bridge()
+            mgr.security["requireAuth"] = False
+            mgr.task_ledger = hb.TaskLedger(Path(tmp) / "ledger.json")
+            ws_src, ws_dst, console_ws = _FakeWS(), _FakeWS(), _FakeWS()
+            mgr.clients.update({ws_src, ws_dst, console_ws})
+            mgr._client_meta[ws_src] = {
+                "client_id": "ext-a", "client_type": "extension", "profile_id": "prof-a",
+                "capabilities": ["gemini", "claude"], "can_approve": True,
+            }
+            mgr._client_meta[ws_dst] = {
+                "client_id": "ext-b", "client_type": "extension", "profile_id": "prof-b",
+                "capabilities": ["claude", "gemini"], "can_approve": True,
+            }
+            mgr._client_meta[console_ws] = {"client_id": "con-1", "client_type": "snapgent-console", "can_approve": True}
+
+            res = await mgr._broker_handoff(ws_src, {
+                "profile_id": "prof-a",
+                "fromProvider": "gemini",
+                "packet": "handoff packet",
+                "goal": "build feature",
+                "target": "vscode",
+                "companion": "android",
+                "targetMode": "dual",
+                "projectRoot": "/repo",
+                "sddState": {
+                    "active": True,
+                    "stage": "implement",
+                    "slug": "feat-x",
+                    "specPath": "specs/feat-x.md",
+                    "draftVersion": 3,
+                    "extraNoise": "dropped",
+                },
+            })
+            self.assertTrue(res["ok"])
+            dispatched = [m for m in ws_src.sent + ws_dst.sent if m.get("type") == "handoff_dispatch"]
+            self.assertEqual(len(dispatched), 1)
+            self.assertEqual(dispatched[0]["resolved_target"], "vscode+android")
+            self.assertEqual(dispatched[0]["targetMode"], "dual")
+            self.assertEqual(dispatched[0]["companion"], "android")
+            self.assertEqual(dispatched[0]["projectRoot"], "/repo")
+            self.assertEqual(dispatched[0]["sdd"]["slug"], "feat-x")
+            self.assertNotIn("extraNoise", dispatched[0]["sdd"])
+
+            created_task = mgr.task_ledger.get(res["task_id"])
+            self.assertEqual(created_task["resolved_target"], "vscode+android")
+            self.assertEqual(created_task["sdd"]["draftVersion"], 3)
+
+            # Now move the task via console_action and verify resolved_target + sddState are forwarded.
+            captured = {}
+
+            async def _spy_handoff(_ws, req):
+                captured.update(req)
+                return {"ok": True}
+
+            with patch.object(mgr, "_broker_handoff", side_effect=_spy_handoff):
+                await mgr._handle_console_action(console_ws, {"id": 9, "action": "move", "task_id": created_task["task_id"]})
+            self.assertEqual(captured["resolved_target"], "vscode+android")
+            self.assertEqual(captured["sdd"]["slug"], "feat-x")
+            self.assertEqual(captured["sddState"]["slug"], "feat-x")
+
+    async def test_call_tool_emergency_stop_before_cache_and_server_scoped_sig(self):
+        class _FakeWS:
+            def __init__(self):
+                self.sent = []
+
+            async def send(self, payload):
+                self.sent.append(json.loads(payload))
+
+        class _FakeServer:
+            def __init__(self, sid):
+                self.server_id = sid
+                self.alive = True
+                self.ready = True
+                self.tools = [{"name": "ping_tool"}]
+                self.calls = 0
+
+            async def call_tool(self, tool_name, arguments, timeout=120.0, meta=None):
+                self.calls += 1
+                return {"content": [{"type": "text", "text": f"{self.server_id}:{self.calls}"}]}
+
+        mgr = bridge.Bridge()
+        mgr.security["requireAuth"] = False
+        srv_a = _FakeServer("vscode")
+        srv_b = _FakeServer("antigravity")
+        mgr.servers = {"vscode": srv_a, "antigravity": srv_b}
+        mgr._rebuild_catalog()
+        ws = _FakeWS()
+        mgr._client_meta[ws] = {"client_id": "c1", "can_approve": True}
+
+        # Call against vscode, then identical call against antigravity -> must NOT cross-serve cache.
+        await mgr._call_tool(ws, {"id": 1, "name": "ping_tool", "arguments": {}, "allowed_servers": ["vscode"], "turn": "t1"})
+        await mgr._call_tool(ws, {"id": 2, "name": "ping_tool", "arguments": {}, "allowed_servers": ["antigravity"], "turn": "t1"})
+        self.assertEqual(srv_a.calls, 1)
+        self.assertEqual(srv_b.calls, 1)
+        self.assertIn("vscode:1", ws.sent[0]["text"])
+        self.assertIn("antigravity:1", ws.sent[1]["text"])
+
+        # Enable emergency_stopped -> repeat of cached call must be blocked, NOT served from cache.
+        mgr.emergency_stopped = True
+        await mgr._call_tool(ws, {"id": 3, "name": "ping_tool", "arguments": {}, "allowed_servers": ["antigravity"], "turn": "t1"})
+        self.assertFalse(ws.sent[2]["ok"])
+        self.assertEqual(ws.sent[2]["kind"], "emergency_stopped")
+
+    async def test_default_subagent_target_auto_and_console_state_refreshes_health(self):
+        class _FakeWS:
+            def __init__(self):
+                self.sent = []
+
+            async def send(self, payload):
+                self.sent.append(json.loads(payload))
+
+        mgr = bridge.Bridge()
+        with patch.object(mgr, "_server_status", return_value=[
+            {"id": "vscode", "alive": True, "ready": True, "focused": True},
+            {"id": "files", "alive": True, "ready": True, "focused": False},
+        ]):
+            self.assertEqual(mgr._default_subagent_target("auto"), "vscode")
+            self.assertEqual(mgr._default_subagent_target("AUTO"), "vscode")
+            self.assertEqual(mgr._default_subagent_target("none"), "vscode")
+            self.assertEqual(mgr._default_subagent_target("files"), "files")
+
+        ws = _FakeWS()
+        mgr._client_meta[ws] = {"client_id": "con-1", "can_approve": True}
+        refreshed = []
+
+        async def _spy_refresh(force=False):
+            refreshed.append(force)
+
+        with patch.object(mgr, "_refresh_health_cache", side_effect=_spy_refresh):
+            await mgr._handle_request(ws, {"id": 42, "type": "console_state"})
+        self.assertEqual(len(refreshed), 1)
+        self.assertEqual(ws.sent[-1]["type"], "console_state")
+
+
+class AutoAdbReverseTests(unittest.TestCase):
+    def test_parse_online_serials_and_reverse_match(self):
+        text = "1459125593002032\tdevice\nemulator-5554\toffline\nabc\tunauthorized\n\n"
+        self.assertEqual(bridge._parse_adb_online_serials(text), ["1459125593002032"])
+        self.assertTrue(bridge._adb_reverse_has_port("host-1 tcp:17613 tcp:17613\n", 17613))
+        self.assertFalse(bridge._adb_reverse_has_port("host-1 tcp:176130 tcp:176130\n", 17613))
+        self.assertFalse(bridge._adb_reverse_has_port("", 17613))
+
+    def test_sync_starts_daemon_and_reverses_only_missing_devices(self):
+        calls = []
+        state = {"up": False}
+
+        def wire_devices():
+            return ["dev-already", "dev-new"] if state["up"] else None
+
+        def wire_list(serial):
+            return "host-1 tcp:17613 tcp:17613\n" if serial == "dev-already" else ""
+
+        def run_adb(cmd, _timeout):
+            calls.append(cmd)
+            if cmd[1:] == ["start-server"]:
+                state["up"] = True
+            return 0, ""
+
+        applied, last_start = bridge._sync_adb_reverse_once(
+            17613,
+            "adb",
+            last_start_at=-1e9,
+            now=100.0,
+            wire_devices_fn=wire_devices,
+            wire_list_fn=wire_list,
+            run_adb_fn=run_adb,
+        )
+        self.assertEqual(applied, ["dev-new"])
+        self.assertEqual(last_start, 100.0)
+        self.assertEqual(calls, [
+            ["adb", "start-server"],
+            ["adb", "-s", "dev-new", "reverse", "tcp:17613", "tcp:17613"],
+        ])
+
+    def test_sync_respects_start_retry_backoff(self):
+        calls = []
+        applied, last_start = bridge._sync_adb_reverse_once(
+            17613,
+            "adb",
+            last_start_at=100.0,
+            now=110.0,
+            start_retry_s=30.0,
+            wire_devices_fn=lambda: None,
+            wire_list_fn=lambda _s: "",
+            run_adb_fn=lambda cmd, _t: (calls.append(cmd), (0, ""))[1],
+        )
+        self.assertEqual(applied, [])
+        self.assertEqual(last_start, 100.0)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

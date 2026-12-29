@@ -30,6 +30,26 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_RELAY_KEY, "") ?: ""
         set(value) = sp.edit().putString(KEY_RELAY_KEY, value.trim()).apply()
 
+    /** PC bridge console endpoint, e.g. ws://192.168.1.20:8765. */
+    var bridgeUrl: String
+        get() = sp.getString(KEY_BRIDGE_URL, "") ?: ""
+        set(value) = sp.edit().putString(KEY_BRIDGE_URL, value.trim()).apply()
+
+    /** Bridge approver token (needed for Move/Stop/Approve actions). */
+    var bridgeToken: String
+        get() = sp.getString(KEY_BRIDGE_TOKEN, "") ?: ""
+        set(value) = sp.edit().putString(KEY_BRIDGE_TOKEN, value.trim()).apply()
+
+    /** Active UI palette id: "forest", "oled", or "cream". */
+    var themeMode: String
+        get() = sp.getString(KEY_THEME_MODE, "forest") ?: "forest"
+        set(value) = sp.edit().putString(KEY_THEME_MODE, value.trim().lowercase()).apply()
+
+    /** Last opened bottom navigation tab ("console", "activity", "phone", "settings"). */
+    var lastTab: String
+        get() = sp.getString(KEY_LAST_TAB, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_TAB, value.trim().lowercase()).apply()
+
     data class Trusted(val kid: String, val key: ByteArray, val name: String, val createdAt: Long)
 
     fun trusted(): List<Trusted> {
@@ -71,5 +91,9 @@ class Prefs(context: Context) {
         private const val KEY_RELAY = "relay_url"
         private const val KEY_RELAY_KEY = "relay_key"
         private const val KEY_TRUSTED = "trusted"
+        private const val KEY_BRIDGE_URL = "bridge_url"
+        private const val KEY_BRIDGE_TOKEN = "bridge_token"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_LAST_TAB = "last_tab"
     }
 }

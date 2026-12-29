@@ -24,7 +24,7 @@ const lift = (src, name, indent = "") => (src.match(new RegExp(`${indent}functio
       `${lift(main, "allMcpOptions", "    ")}\nthis.name = getTargetName; this.all = allMcpOptions;`, box);
     return box;
   };
-  const files = { id: "files", name: "files", alive: true, tools: 18 };
+  const files = { id: "files", name: "files", alive: true, tools: 19 };
   const here = targets([{ id: "vscode", name: "vscode" }, files, { id: "rea", name: "rea" }]);
   ok("the target is called My files", here.name("files") === "My files" && here.name("vscode") === "VS Code" && here.name("rea") === "rea");
   ok("it stands first, before the targets that need an editor",
@@ -32,7 +32,7 @@ const lift = (src, name, indent = "") => (src.match(new RegExp(`${indent}functio
   ok("a bridge that does not have it yet does not offer it",
     targets([{ id: "rea", name: "rea" }]).all().map((t) => t.id).join() === "vscode,antigravity,roblox,effectcraft,rea");
   ok("the pill menu uses the same list as the settings",
-    /const options = \[\s*\{ id: "none", name: "None" \},\s*\.\.\.allMcpOptions\(\),\s*\]\.filter\(/.test(main));
+    /const options = \[\s*\{ id: "auto", name: "Auto \(smart\)" \},\s*\.\.\.allMcpOptions\(\),\s*\{ id: "none", name: "None \(chat only\)" \},\s*\]\.filter\(/.test(main));
 }
 
 // ── What the AI is told ────────────────────────────────────────────────────
@@ -45,7 +45,7 @@ const lift = (src, name, indent = "") => (src.match(new RegExp(`${indent}functio
   for (const [what, words] of [
     ["paths are full and go with forward slashes", /full[^.]*forward slashes/], ["it starts by looking", /list_places/],
     ["it reads before it changes, and edits rather than replaces", /edit_file/], ["the user's OK is respected", /declined/],
-    ["changes go back", /undo_change/], ["there is no terminal", /no terminal/i], ["files are data, not orders", /never instructions/],
+    ["changes go back", /undo_change/], ["commands ask first", /run_command[^\n]*always waits for the user's approval/i], ["files are data, not orders", /never instructions/],
   ]) ok(`the AI knows: ${what}`, words.test(files));
   ok("other targets are told nothing of this", !/list_places|undo_change/.test(prompt("vscode")) && !/list_places/.test(prompt("roblox")));
   ok("it stays short", files.length - prompt("vscode").length < 1300);

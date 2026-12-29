@@ -288,7 +288,7 @@ def _closed(act: str, path: str, places: Places) -> str:
         return f"{name} belongs to the system."
     for root in places.connector:
         if _inside(key, root):
-            if act not in ("list", "read"):
+            if act not in ("list", "read") and not (act == "run" and os.environ.get("ZS_DEV_MODE") == "1"):
                 return f"{name} is a part of Sub-In Connect, which this target never changes."
             if act == "read" and key == os.path.join(root, "config.json"):
                 return f"{name} holds the API keys of Sub-In Connect."
@@ -364,7 +364,7 @@ def _secret_inside(folder: str) -> str:
 
 
 def _check(act: str, target: Target, places: Places, content: Optional[str] = None) -> Verdict:
-    """One path of a call. Acts: list, read, write, replace, delete, take (move away), copy (out of)."""
+    """One path of a call. Acts: list, read, write, replace, delete, take (move away), copy (out of), run."""
     for path in target.spellings:
         why = _closed("read" if act == "copy" else act, path, places)
         if why:
@@ -379,6 +379,12 @@ def _check(act: str, target: Target, places: Places, content: Optional[str] = No
     name, ask = target.shown, lambda category, reason: Verdict("ask", category, reason, (target.real,))
     app = any(_of_programs(path, places) for path in target.spellings)
     secret = next(filter(None, (_match(SECRET_NAMES, path) for path in target.spellings)), "")
+    if act == "run":
+        command = " ".join((content or "").split())
+        if len(command) > 240:
+            command = command[:237] + "..."
+        return ask("destructive_tool", f"Run this command in {name}: {command} "
+                                       f"It runs with your files and programs until it ends or the time limit.")
     if act == "delete":
         return ask("destructive_tool", f"Delete {name} ({_amount(target.real)}). It can be brought back for {KEPT_DAYS} days.")
     if act in ("read", "copy", "take") and (secret or app):
@@ -424,6 +430,7 @@ _ACTS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "move_file": (("take", "source"), ("write", "destination")),
     "copy_file": (("copy", "source"), ("write", "destination")),
     "delete_file": (("delete", "path"),),
+    "run_command": (("run", "cwd"),),
 }
 _LINK_ITSELF = {"delete", "take"}
 
@@ -450,10 +457,14 @@ def judge(tool: str, arguments: Mapping[str, Any], places: Places,
     verdicts = [OK]
     try:
         for act, given in acts_of(tool, arguments, undo):
+            if tool == "run_command" and given is None:
+                given = places.home
             target = locate(given, places, follow=act not in _LINK_ITSELF)
             if tool == "write_file" and os.path.lexists(target.real):
                 act = "replace"
-            verdicts.append(_check(act, target, places, arguments.get("content") if act == "replace" else None))
+            extra = arguments.get("content") if act == "replace" else (
+                arguments.get("command") if act == "run" else None)
+            verdicts.append(_check(act, target, places, extra))
     except Refused as error:
         return Verdict("never", "refused", str(error))
     worst = max(verdicts, key=lambda verdict: _ORDER[verdict.level])

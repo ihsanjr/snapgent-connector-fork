@@ -54,7 +54,7 @@ The relay URL is then `wss://<random>.trycloudflare.com/ws`. Tailscale Funnel (`
 
 ## 2. Install the app
 
-Build it (or take the `snapgent-remote-debug-apk` artifact from CI):
+Build it (or take the `snapgent-remote-debug-apk` artifact from CI). Gradle 8.11.1 requires JDK 17 or 21 (JDK 25 fails with `25.0.5.1`; on this Windows dev PC use `C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot`):
 
 ```
 cd snapgent-android
@@ -83,6 +83,32 @@ Paired with samsung SM-A525F (Android 14).
 ```
 
 The computer now holds a random 256-bit pairing key in `~/.snapgent/remote-devices.json`, and the phone lists it under **Paired computers** (remove it there to revoke). After pairing, the password is no longer needed; tap **New password** on the phone if you shared it anywhere.
+
+**Or pair by QR code / deep link (one-time).** The app includes a **Show pairing QR (one-time)** button (uses `com.google.zxing:core:3.5.3`) that displays a JSON v1 QR containing `relay`, `rk`, `id`, current `pw`, and a 120 s `exp` TTL with a live countdown, **Copy link** (`subin://remote?...`), and **Regenerate** buttons. The password automatically rotates both when the QR expires and immediately after a successful pairing (`RemoteService.kt`):
+
+```
+python -m pip install --user opencv-python
+python snapgent_remote.py scan                 # reads from webcam (30 s window)
+python snapgent_remote.py scan --image qr.png  # reads from a screenshot file
+```
+
+Expired QRs carrying `exp` are rejected cleanly by `snapgent_remote.py scan`. Delete any QR screenshot immediately after pairing. Live-verified on 2026-12-29 against a TECNO CM5 (Android 16) over local `snapgent_relay.py` + `adb reverse tcp:21118 tcp:21118` (`device_id 129247675`).
+
+**PC → Phone bridge pairing (one-tap).** Avoid typing the 64-char bridge token on the phone:
+
+```
+python snapgent_remote.py bridge-pair                     # prints subin://bridge?... link + JSON code (120 s TTL)
+python snapgent_remote.py bridge-pair --readonly          # caller auth-token (read-only console)
+python snapgent_remote.py bridge-pair --push-adb          # beams the pairing link straight to a USB-connected phone
+python snapgent_remote.py bridge-pair --out bridge-qr.png # writes a QR PNG (requires qrcode)
+```
+
+In the app, **Settings → Paste code** (or the onboarding card on **Console** / the slide-out sidebar drawer) auto-reads the clipboard (accepts JSON or `subin://bridge?...` / `subin://remote?...`), fills URL + token, and connects automatically. The app is organized into four bottom-navigation tabs with a sticky status top bar (`PC` / `HP` live dots + theme toggle) and a slide-out left sidebar drawer:
+
+- **Console**: pending approvals float to the top as an amber callout card when waiting; **Send task to AI** uses custom modal pickers (AI provider, Chrome profile, MCP target), multiline prompt, live **Auto-JB auto-pick** preview (mirroring `core/config.js` `resolveAutoJbContent` with one-tap ON/OFF toggle; full preset management stays on PC and union-merges via `~/.snapgent/auto-jb.json` / `delete_auto_jb_preset`), and contextual **Safety controls** (**Stop tasks** + 2-tap armed **Emergency stop** with 3 s timeout, or one-tap **Clear emergency stop** when active).
+- **Activity**: live routing pill, **Chrome profiles** (`FOCUSED` / `APPROVER` pills), **Task chain** with status pills and **Move**, and **Worker cooldowns** with **Clear** / **Clear all cooldowns**.
+- **Phone**: remote session hero card (**Start** / **Stop** / contextual **End session**), smart readiness strip (compact green pills when Accessibility and background battery exemption are both on; expands an amber setup card only when needed), pairing identity with **masked password** (`Show` / `Hide`), one-time 120 s QR, copy/rotate buttons, and **Paired computers**.
+- **Settings**: 3-theme live switcher (**Forest Ink**, **OLED Black**, **Warm Cream** matching `popup.html`), **PC bridge connection** (auto-connects on launch when configured), **Phone relay server**, and security notice.
 
 ## 4. Use it
 
@@ -125,6 +151,12 @@ Limits of the design:
 ## Protocol reference
 
 `remote_protocol.py` documents the handshake and frame format and is the reference implementation; `snapgent-android/app/src/main/java/dev/snapgent/remote/Protocol.kt` mirrors it. `test_remote.py` and `ProtocolTest.kt` assert the same known-answer vectors, so a change on one side that breaks the other fails a test.
+
+## Bridge console on the phone
+
+The Android app also includes a **PC bridge console** card that connects directly to the PC Sub-In Connect bridge WebSocket (not through the relay). Enter the bridge address (`ws://<pc-ip>:8765`) and the approver token; the phone then shows all connected Chrome profiles, the cross-profile task chain, pending approvals and emergency-stop state, and can approve/deny tool calls, move a task to the next worker, stop all running tasks, or trigger/clear emergency stop. Actions require the approver token; a caller token can only read state.
+
+The cards are independent: the phone-control session through the relay and the PC bridge console can run at the same time. See `docs/CONTEXT-RELAY.md` for the `snapgent-console/v1` frame reference.
 
 ## Limits
 

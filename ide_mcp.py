@@ -3,6 +3,8 @@
 
 import argparse
 import base64
+import ctypes
+import errno
 import fnmatch
 import json
 import os
@@ -10,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -71,7 +74,7 @@ VSCODE_PROFILE = IDEProfile(
         "~/.var/app/com.vscodium.codium/config/VSCodium",
         "~/snap/codium/current/.config/VSCodium",
     ),
-    require_active_on_list=True,
+    require_active_on_list=False,
 )
 
 ANTIGRAVITY_PROFILE = IDEProfile(
@@ -183,17 +186,83 @@ def active_folder_for(profile: IDEProfile, storage_paths: Optional[List[Path]] =
     return None
 
 
-def snapgent_active_workspace(expected_ide: str = "vscode") -> Optional[Path]:
-    env_ws = os.environ.get("ZS_WORKSPACE", "").strip()
-    if env_ws:
-        try:
-            candidate = Path(env_ws).resolve()
-            if candidate.is_dir():
-                return candidate
-        except (OSError, ValueError):
-            pass
+_EXE_CHECK_CACHE: Dict[str, Tuple[float, Optional[bool]]] = {}
 
-    state_file = Path.home() / ".snapgent" / "active-workspace.json"
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            kernel32.GetExitCodeProcess.restype = ctypes.c_int
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            kernel32.GetLastError.argtypes = []
+            kernel32.GetLastError.restype = ctypes.c_uint32
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            ERROR_ACCESS_DENIED = 5
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                return int(kernel32.GetLastError()) == ERROR_ACCESS_DENIED
+            try:
+                exit_code = ctypes.c_uint32(0)
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return int(exit_code.value) == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return getattr(exc, "errno", None) == errno.EPERM
+
+
+def _ide_exe_running(profile: Optional[IDEProfile], ttl_s: float = 5.0) -> Optional[bool]:
+    if profile is None:
+        return None
+    if sys.platform != "win32":
+        return None
+    now = time.monotonic()
+    cached = _EXE_CHECK_CACHE.get(profile.ide_id)
+    if cached and (now - cached[0]) < ttl_s:
+        return cached[1]
+    try:
+        result = subprocess.run(
+            ["tasklist", "/NH"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        if result.returncode != 0:
+            return None
+        listing = (result.stdout or "").lower()
+        running = any(exe.lower() in listing for exe in profile.win_executables)
+    except (subprocess.SubprocessError, OSError):
+        running = None
+    _EXE_CHECK_CACHE[profile.ide_id] = (now, running)
+    return running
+
+
+def _load_valid_workspace_file(
+    state_file: Path,
+    expected_ide: str,
+    profile: Optional[IDEProfile],
+    max_legacy_age_ms: int = 60_000,
+) -> Optional[Path]:
     if not state_file.is_file():
         return None
     try:
@@ -212,7 +281,39 @@ def snapgent_active_workspace(expected_ide: str = "vscode") -> Optional[Path]:
         candidate = Path(workspace).resolve()
     except (OSError, ValueError):
         return None
-    return candidate if candidate.is_dir() else None
+    if not candidate.is_dir():
+        return None
+    raw_pid = data.get("pid")
+    if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+        return candidate if _pid_alive(raw_pid) else None
+    exe_alive = _ide_exe_running(profile)
+    if exe_alive is False:
+        return None
+    if exe_alive is True:
+        return candidate
+    updated_at = data.get("updated_at")
+    if isinstance(updated_at, (int, float)) and (time.time() * 1000.0 - float(updated_at)) <= max_legacy_age_ms:
+        return candidate
+    return None
+
+
+def snapgent_active_workspace(expected_ide: str = "vscode", state_dir: Optional[Path] = None) -> Optional[Path]:
+    env_ws = os.environ.get("ZS_WORKSPACE", "").strip()
+    if env_ws:
+        try:
+            candidate = Path(env_ws).resolve()
+            if candidate.is_dir():
+                return candidate
+        except (OSError, ValueError):
+            pass
+
+    base_dir = state_dir if state_dir is not None else (Path.home() / ".snapgent")
+    ide_key = str(expected_ide or "vscode").strip().lower()
+    profile = PROFILES.get(ide_key)
+    per_ide = _load_valid_workspace_file(base_dir / "workspaces" / f"{ide_key}.json", ide_key, profile)
+    if per_ide is not None:
+        return per_ide
+    return _load_valid_workspace_file(base_dir / "active-workspace.json", ide_key, profile)
 
 
 def resolve_workspace_root(profile: IDEProfile) -> Path:
@@ -403,15 +504,17 @@ class IDEMCPServer:
             "path": str(root),
             "is_git_repository": (root / ".git").exists(),
         }
-        state = _read_snapgent_state("active-workspace.json")
-        if state and isinstance(state.get("active_editor"), dict):
-            ws = state.get("workspace")
-            if isinstance(ws, str) and ws.strip():
-                try:
-                    if Path(ws).resolve() == root:
-                        info["active_editor"] = state["active_editor"]
-                except (OSError, ValueError):
-                    pass
+        for state_name in (f"workspaces/{self.profile.ide_id}.json", "active-workspace.json"):
+            state = _read_snapgent_state(state_name)
+            if state and isinstance(state.get("active_editor"), dict):
+                ws = state.get("workspace")
+                if isinstance(ws, str) and ws.strip():
+                    try:
+                        if Path(ws).resolve() == root:
+                            info["active_editor"] = state["active_editor"]
+                            break
+                    except (OSError, ValueError):
+                        pass
         return info
 
     def get_diagnostics(self, severity: str = "", file: str = "") -> Dict[str, Any]:

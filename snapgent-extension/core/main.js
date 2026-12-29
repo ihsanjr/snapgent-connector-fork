@@ -293,17 +293,79 @@
     try { chrome.storage.local.set({ [REMOTE_COMMANDS_KEY]: value }); } catch {}
     return value;
   }
-  let selectedTargetId = "none";
+  const TARGET_MIGRATED_KEY = "zsTargetMigratedV2";
+  const SESSION_TARGETS_KEY = "zsSessionTargets";
+  const SDD_SESSIONS_KEY = "zsSddSessions";
+  const SESSION_CACHE_CAP = 300;
+  let selectedTargetId = "auto";
+  let sessionTargetsCache = {};
+  let sddSessionsCache = {};
+  function currentConvKey() {
+    try { return (typeof P.conversationKey === "function" && P.conversationKey()) || ""; } catch { return ""; }
+  }
+  function capMapObj(obj, max = SESSION_CACHE_CAP) {
+    const entries = Object.entries(obj || {});
+    if (entries.length <= max) return obj || {};
+    entries.sort((a, b) => ((Number(b[1] && b[1].updatedAt) || 0) - (Number(a[1] && a[1].updatedAt) || 0)));
+    return Object.fromEntries(entries.slice(0, max));
+  }
+  function saveSessionTarget(st) {
+    const key = currentConvKey();
+    if (!key || !st) return;
+    sessionTargetsCache = capMapObj({ ...sessionTargetsCache, [key]: { ...st, updatedAt: Date.now() } });
+    try { chrome.storage.local.set({ [SESSION_TARGETS_KEY]: sessionTargetsCache }); } catch { }
+  }
+  function saveSddState(st) {
+    const key = currentConvKey();
+    if (typeof A !== "undefined") A.sddState = st || null;
+    if (key) {
+      const next = { ...sddSessionsCache };
+      if (st) next[key] = st;
+      else delete next[key];
+      sddSessionsCache = capMapObj(next);
+      try { chrome.storage.local.set({ [SDD_SESSIONS_KEY]: sddSessionsCache }); } catch { }
+    }
+    if (typeof ui !== "undefined" && ui.renderSddBar) ui.renderSddBar();
+    if (typeof A !== "undefined" && A.taskId) {
+      bg({
+        type: "zs-task-update",
+        task_id: A.taskId,
+        resolved_target: formatResolvedTargetId(),
+        sdd: st ? { slug: st.slug, stage: st.stage, draftVersion: st.draftVersion, specPath: st.specPath } : null,
+      }).catch(() => { });
+    }
+  }
   try {
-    chrome.storage.local.get(TARGET_STORAGE_KEY, (result) => {
-      const saved = result && result[TARGET_STORAGE_KEY];
-      if (typeof saved === "string" && saved) {
+    chrome.storage.local.get([TARGET_STORAGE_KEY, TARGET_MIGRATED_KEY, SESSION_TARGETS_KEY, SDD_SESSIONS_KEY], (result) => {
+      const r = result || {};
+      if (r[SESSION_TARGETS_KEY] && typeof r[SESSION_TARGETS_KEY] === "object") {
+        sessionTargetsCache = r[SESSION_TARGETS_KEY];
+      }
+      if (r[SDD_SESSIONS_KEY] && typeof r[SDD_SESSIONS_KEY] === "object") {
+        sddSessionsCache = r[SDD_SESSIONS_KEY];
+      }
+      const key = currentConvKey();
+      const migrated = !!r[TARGET_MIGRATED_KEY];
+      const saved = r[TARGET_STORAGE_KEY];
+      if (!migrated) {
+        selectedTargetId = (!saved || saved === "none") ? "auto" : saved;
+        try { chrome.storage.local.set({ [TARGET_MIGRATED_KEY]: true, [TARGET_STORAGE_KEY]: selectedTargetId }); } catch { }
+      } else if (typeof saved === "string" && saved) {
         selectedTargetId = saved;
-        refreshActiveToolNames();
-        if (ui.setTarget) {
-          ui.setTarget(saved);
-          bg({ type: "status" }).then((status) => status && ui.setStatus(status));
-        }
+      } else {
+        selectedTargetId = "auto";
+      }
+      if (typeof A !== "undefined" && key && sessionTargetsCache[key] && typeof ZSTarget !== "undefined") {
+        A.targetState = ZSTarget.normalizeSessionState(sessionTargetsCache[key]);
+      }
+      if (typeof A !== "undefined" && key && sddSessionsCache[key]) {
+        A.sddState = sddSessionsCache[key];
+      }
+      refreshActiveToolNames();
+      if (typeof ui !== "undefined" && ui.setTarget) {
+        ui.setTarget(selectedTargetId);
+        if (ui.renderSddBar) ui.renderSddBar();
+        bg({ type: "status" }).then((status) => status && ui.setStatus(status));
       }
     });
   } catch (error) {
@@ -338,6 +400,10 @@
 
   const A = {
     running: false,
+    targetState: null,
+    pendingTargetDelta: "",
+    badToolTargetStreak: 0,
+    sddState: null,
     // The queue may send its next item only after a clean finish. Nothing has
     // failed before the first loop, so a message queued before Start goes out.
     queueClean: true,
@@ -414,6 +480,10 @@
     // upcoming submitAndGetBase/typeAndSend call to attach as the LAST step
     // before sending (see the comment in runTool's r.images branch).
     pendingImages: null,
+    lastImages: null,
+    handoffHome: null,
+    relayLog: [],
+    wentHome: false,
     // BARE names of tools observed to return images at least once this session.
     // For the KNOWN Roblox vision tool (screen_capture) toolCategory already
     // gives the "screen" chip optimistically at run time; a custom MCP tool's
@@ -1252,9 +1322,95 @@
   // How long a fetched catalogue stays good enough to reuse without a round trip.
   const TOOLS_TTL_MS = 30000;
 
+  function resolveCurrentTargetState(promptText = "", opts = {}) {
+    const servers = (A.bridge && Array.isArray(A.bridge.servers)) ? A.bridge.servers : [];
+    const existing = A.targetState || (currentConvKey() && sessionTargetsCache[currentConvKey()]) || null;
+    if (typeof ZSTarget !== "undefined") {
+      if (opts.slashTarget || promptText || !existing) {
+        const baseSession = selectedTargetId === "auto"
+          ? existing
+          : { mode: selectedTargetId === "none" ? "none" : "pinned", primary: selectedTargetId, companion: null, lockedByUser: true };
+        return ZSTarget.resolve({
+          prompt: promptText,
+          slashTarget: opts.slashTarget || null,
+          sessionTarget: opts.forceAuto ? null : baseSession,
+          servers,
+          mcpEnabled,
+          isSdd: !!(opts.isSdd || (A.sddState && A.sddState.active)),
+        });
+      }
+      return ZSTarget.normalizeSessionState(existing) || ZSTarget.resolve({
+        prompt: "", servers, mcpEnabled, isSdd: !!(A.sddState && A.sddState.active),
+      });
+    }
+    const fallback = selectedTargetId === "auto" ? "vscode" : selectedTargetId;
+    return { mode: selectedTargetId === "none" ? "none" : "pinned", primary: fallback, companion: null, pendingCompanion: null, projectRoot: null, reason: "", fallbackFrom: null, lockedByUser: selectedTargetId !== "auto", warning: "" };
+  }
+
+  function allowedTargets() {
+    const st = A.targetState || resolveCurrentTargetState("");
+    if (typeof ZSTarget !== "undefined") {
+      return ZSTarget.allowedListFromState(st).filter((id) => isMcpEnabled(id));
+    }
+    return st && st.primary && st.primary !== "none" && isMcpEnabled(st.primary) ? [st.primary] : [];
+  }
+
+  function effectivePrimary() {
+    const list = allowedTargets();
+    if (list.length) return list[0];
+    if (selectedTargetId && selectedTargetId !== "auto" && selectedTargetId !== "none") return selectedTargetId;
+    return "none";
+  }
+
+  function formatResolvedTargetId() {
+    const list = allowedTargets();
+    return list.join("+") || "none";
+  }
+
+  function applyTargetSwitchNoReload(nextState, { persistDefault = false, announce = true } = {}) {
+    const prev = A.targetState || { primary: effectivePrimary(), companion: null };
+    A.targetState = nextState;
+    A.badToolTargetStreak = 0;
+    if (persistDefault) {
+      selectedTargetId = nextState.mode === "none"
+        ? "none"
+        : (nextState.mode === "auto" ? "auto" : nextState.primary);
+      try { chrome.storage.local.set({ [TARGET_STORAGE_KEY]: selectedTargetId }); } catch { }
+    }
+    saveSessionTarget(nextState);
+    refreshActiveToolNames();
+    if (ui.setTarget) ui.setTarget(selectedTargetId);
+    if (A.started && announce && typeof ZSTarget !== "undefined") {
+      const buildDelta = () => {
+        const extra = allowedTargets().includes("files") && ZS.FILES_RULES ? ZS.FILES_RULES : "";
+        return ZSTarget.buildSwitchDelta({
+          prev,
+          next: nextState,
+          tools: activeTools(),
+          extraRules: extra,
+        });
+      };
+      A.pendingTargetDelta = buildDelta();
+      ensureTools(true).then(() => {
+        if (A.targetState === nextState && A.pendingTargetDelta) {
+          A.pendingTargetDelta = buildDelta();
+        }
+      }).catch(() => { });
+    }
+    if (nextState.projectRoot && allowedTargets().some((id) => id === "vscode" || id === "antigravity" || id === "files")) {
+      loadWorkspaceSkills().catch(() => { });
+    }
+    if (typeof ui !== "undefined" && ui.renderBar) ui.renderBar();
+    if (A.taskId) {
+      bg({ type: "zs-task-update", task_id: A.taskId, resolved_target: formatResolvedTargetId() }).catch(() => { });
+    }
+  }
+
   function activeTools() {
-    if (selectedTargetId === "none" || !isMcpEnabled(selectedTargetId)) return [];
-    return A.toolList.filter((tool) => (tool.server || "roblox") === selectedTargetId);
+    const allowed = allowedTargets();
+    if (!allowed.length) return [];
+    const allowedSet = new Set(allowed);
+    return A.toolList.filter((tool) => allowedSet.has(tool.server || "roblox"));
   }
 
   function refreshActiveToolNames() {
@@ -1273,7 +1429,7 @@
   // writing"). A short TTL collapses those three calls into one, and the caller
   // keeps the catalogue it already has instead of stalling for a fresh one.
   async function ensureTools(force) {
-    if (selectedTargetId === "none") return [];
+    if (selectedTargetId === "none" && !allowedTargets().length) return [];
     if (!force && A.toolList.length && Date.now() - A.toolsAt < TOOLS_TTL_MS) {
       diag("tools.cached", { age: Date.now() - A.toolsAt, n: A.toolList.length });
       return A.toolList;
@@ -1298,7 +1454,9 @@
     // turn is a legitimate repeat and must run for real.
     const turnKeyForCache = typeof turn === "string" && turn ? turn : undefined;
     if (!name) return ZS.FEEDBACK.parseError("malformed");
-    if (selectedTargetId === "none") {
+    const allowedNow = allowedTargets();
+    const primaryNow = effectivePrimary();
+    if (!allowedNow.length && name !== "request_target_switch") {
       return `ERROR: no MCP target is selected, so '${name}' was not run. Do NOT retry. Ask the user to select an MCP target in the snapgentV3 bar first.`;
     }
     // SCROLL-AWAY RULE (final choke point): while the user is scrolling up
@@ -1388,13 +1546,14 @@
       const provider = typeof args.provider === "string" && args.provider.trim()
         ? args.provider.trim().toLowerCase()
         : P.id;
+      const subTarget = effectivePrimary();
       const res = await bg({
         type: "spawn_subagent",
         task,
         provider,
         model: typeof args.model === "string" ? args.model.trim() : undefined,
         fallback: args.fallback !== false,
-        target_server: selectedTargetId,
+        target_server: (subTarget && subTarget !== "auto" && subTarget !== "none") ? subTarget : "",
         auto_close: args.auto_close !== false,
         temporary: Boolean(args.temporary || args.auto_delete),
         timeout: typeof args.timeout === "number" ? args.timeout : 240000,
@@ -1415,13 +1574,14 @@
       const defaultProvider = typeof args.provider === "string" && args.provider.trim()
         ? args.provider.trim().toLowerCase()
         : P.id;
+      const subTarget = effectivePrimary();
       const res = await bg({
         type: "spawn_subagents",
         tasks,
         provider: defaultProvider,
         model: typeof args.model === "string" ? args.model.trim() : undefined,
         fallback: args.fallback !== false,
-        target_server: selectedTargetId,
+        target_server: (subTarget && subTarget !== "auto" && subTarget !== "none") ? subTarget : "",
         auto_close: args.auto_close !== false,
         temporary: Boolean(args.temporary || args.auto_delete),
         timeout: typeof args.timeout === "number" ? args.timeout : 240000,
@@ -1441,41 +1601,67 @@
     // Virtual command: list the MCP server(s) snapgentV3 is currently connected
     // to, with each one's REAL per-server health (from the bridge, never the
     // merged tool count - a dead server must not borrow another's numbers).
+    if (name === "request_target_switch") {
+      const reqServer = String(args.server || "").trim().toLowerCase();
+      const reqMode = args.mode === "replace_primary" ? "replace_primary" : "add_companion";
+      const reqReason = String(args.reason || "Requested by the AI.").trim().slice(0, 200);
+      if (!reqServer || !/^[a-z0-9_-]{1,40}$/.test(reqServer)) {
+        return "ERROR: request_target_switch requires a valid server id.";
+      }
+      const knownServers = (A.bridge && Array.isArray(A.bridge.servers)) ? A.bridge.servers : [];
+      if (!knownServers.some((sv) => sv && sv.id === reqServer)) {
+        return `ERROR: server "${reqServer}" is not available on the bridge.`;
+      }
+      if (!isMcpEnabled(reqServer)) {
+        return `ERROR: server "${reqServer}" is disabled in MCP settings.`;
+      }
+      // Security invariant: ALWAYS prompt the user with NO auto-approve countdown
+      // (timeout=0) and never bypass even when approval_mode === "turbo".
+      const title = reqMode === "replace_primary"
+        ? `Switch MCP target to ${ui.getTargetName(reqServer)}?`
+        : `Add ${ui.getTargetName(reqServer)} as companion target?`;
+      const choice = await ui.actionBanner("info", title, reqReason, ["Switch", "Deny"], 0, "Deny");
+      if (choice === "Deny" || !choice) {
+        return `Target switch to "${reqServer}" was denied by the user. Continue using: ${allowedTargets().join(", ") || "none"}.`;
+      }
+      const cur = A.targetState || resolveCurrentTargetState("");
+      const nextState = reqMode === "replace_primary"
+        ? { ...cur, primary: reqServer, companion: null, lockedByUser: true, mode: "pinned", reason: `user:${reqServer}`, updatedAt: Date.now() }
+        : { ...cur, companion: reqServer === cur.primary ? null : reqServer, pendingCompanion: null, reason: `${cur.reason || cur.primary}+${reqServer}`, updatedAt: Date.now() };
+      applyTargetSwitchNoReload(nextState, { persistDefault: false, announce: false });
+      await ensureTools(true);
+      return `Target approved (${choice}): active target(s) are now ${allowedTargets().join(" + ")}. Call list_commands to inspect newly available tools.`;
+    }
     if (name === "list_mcp_servers") {
       await ensureTools();
-      // Isolation: the AI only ever sees the server selected in the dropdown (and only
-      // if its toggle is on). Other servers, enabled or not, are invisible to it.
+      const allowedSet = new Set(allowedTargets());
       const servers = ((A.bridge && A.bridge.servers) || [])
-        .filter((sv) => sv.id === selectedTargetId && isMcpEnabled(sv.id));
+        .filter((sv) => allowedSet.has(sv.id) && isMcpEnabled(sv.id));
       const lines = servers.length
         ? servers.map((sv) => {
           const label = sv.id === "files"
             ? "My files (the user's files on this computer, no editor needed)"
-            : sv.id === "vscode" ? "VS Code (default target)"
+            : sv.id === "vscode" ? "VS Code"
+            : sv.id === "antigravity" ? "Antigravity IDE"
             : sv.id === "roblox" ? "Roblox Studio" : `${sv.id} (addon)`;
-          return `- ${sv.id}: ${label} - ${sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)"}`;
+          return `- ${sv.id}: ${label} - ${sv.ready === false ? `not ready (${sv.reason || "offline"})` : (sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)")}`;
         })
-        : ["- vscode: VS Code (default target) - unknown (bridge did not report server health)"];
+        : allowedTargets().map((id) => `- ${id}: unknown (bridge did not report server health)`);
       return (
         `Output of 'list_mcp_servers':\n` +
         `Connected MCP servers (${lines.length}):\n${lines.join("\n")}\n` +
-        `Use list_commands with a "server" param (one of the ids above) to see that server's exact commands. Without "server", list_commands defaults to "${selectedTargetId}".`
+        `Use list_commands with a "server" param (one of the ids above) to see that server's exact commands. Without "server", list_commands defaults to "${effectivePrimary()}".`
       );
     }
-    // Virtual command: list available commands with full details. Defaults to
-    // the primary Roblox server - a DIFFERENT server's tools only ever show up
-    // if the model explicitly asks via {"server": "<id>"} (see list_mcp_servers).
     if (name === "list_commands" || name === "list_tools") {
       await ensureTools();
-      const target = (selectedTargetId || "vscode").trim();
+      const allowedList = allowedTargets();
+      const target = (effectivePrimary() || "vscode").trim();
       const asked = typeof args.server === "string" ? args.server.trim() : "";
-      // Isolation: only the server selected in the dropdown can be listed. A request
-      // for any other server gets a generic refusal that does not reveal whether that
-      // server exists, is connected, or is toggled on.
-      if (asked && asked !== target) {
-        return `Output of '${name}':\nERROR: server "${asked}" is not available. Only the selected target "${target}" can be used in this session. Do NOT try other servers; ask the user to switch the target in the snapgentV3 selector if needed.`;
+      if (asked && !allowedList.includes(asked)) {
+        return `Output of '${name}':\nERROR: server "${asked}" is not available. Active session target(s): ${allowedList.join(", ")}. Call request_target_switch if you need another server.`;
       }
-      const requested = target;
+      const requested = asked || target;
       if (!isMcpEnabled(requested)) {
         return `Output of '${name}':\nERROR: MCP server "${requested}" is disabled by the user. Do NOT use it. Tell the user to enable it in the MCP settings if it is needed.`;
       }
@@ -1550,16 +1736,44 @@
     //    even when that catalogue is empty).
     // The name sent to the bridge is NOT rewritten: the bridge only knows a "server/"
     // prefix for tools whose names collide across servers.
-    if (!isMcpEnabled(selectedTargetId)) {
-      return `ERROR: the selected MCP server "${selectedTargetId}" is disabled by the user, so '${name}' was not run. Do NOT retry. Tell the user to enable it in the MCP settings.`;
+    // Hard code-enforced SDD write-lock / path-jail during spec & plan stages.
+    if (A.sddState && A.sddState.active && typeof ZSSdd !== "undefined") {
+      const gate = ZSSdd.checkToolAllowed(A.sddState, name, args);
+      if (!gate.allowed) {
+        diag("sdd.blocked", { tool: name, stage: A.sddState.stage, reason: gate.reason });
+        return gate.feedback;
+      }
     }
-    if (name.includes("/") && name.split("/")[0] !== selectedTargetId) {
-      return `ERROR: '${name}' was not run. Only the selected target "${selectedTargetId}" can be used in this session. Use plain command names from list_commands.`;
+    const allowedExec = allowedTargets();
+    if (!allowedExec.length) {
+      return `ERROR: no enabled MCP server is active for this session, so '${name}' was not run. Do NOT retry.`;
+    }
+    if (name.includes("/") && !allowedExec.includes(name.split("/")[0])) {
+      A.badToolTargetStreak = (A.badToolTargetStreak || 0) + 1;
+      if (A.badToolTargetStreak >= 2 && typeof ZSTarget !== "undefined") {
+        A.pendingTargetDelta = ZSTarget.buildSwitchDelta({
+          prev: {},
+          next: A.targetState || { primary: primaryNow },
+          tools: activeTools(),
+          fullReminder: true,
+        });
+      }
+      return `ERROR: '${name}' was not run. Active session target(s): ${allowedExec.join(", ")}. Call request_target_switch if you need another server.`;
     }
     if (!A.toolNames.size) await ensureTools();
     if (!knownTool(name)) {
+      A.badToolTargetStreak = (A.badToolTargetStreak || 0) + 1;
+      if (A.badToolTargetStreak >= 2 && typeof ZSTarget !== "undefined") {
+        A.pendingTargetDelta = ZSTarget.buildSwitchDelta({
+          prev: {},
+          next: A.targetState || { primary: primaryNow },
+          tools: activeTools(),
+          fullReminder: true,
+        });
+      }
       return ZS.FEEDBACK.unknownTool(name, [...A.toolNames]);
     }
+    A.badToolTargetStreak = 0;
     // The Roblox MCP REQUIRES datamodel_type on execute_luau (enum Edit/Client/
     // Server). The ###LUA### parser already fills it in, but the model may also
     // write the JSON form without it - default to "Edit" so the call never
@@ -1599,7 +1813,7 @@
       }).catch(() => {});
     }, 1000);
     bg({ type: "stream", frame: { phase: "tool_start", tool: name, id: callId, tok: A.genTok || 0 } }).catch(() => {});
-    let r = await Promise.race([bg({ type: "call_tool", name, arguments: args, timeout, server: selectedTargetId, turn: turnKeyForCache }), hardCap, stopWatch]);
+    let r = await Promise.race([bg({ type: "call_tool", name, arguments: args, timeout, server: primaryNow, allowed_servers: allowedExec, turn: turnKeyForCache }), hardCap, stopWatch]);
     clearInterval(loadingTick);
     clearInterval(stopTimer);
     bg({
@@ -1620,7 +1834,7 @@
     // (Studio closed / no place / MCP option disabled) - with an explanatory
     // text instead of a result. Surface it as a proper environment ERROR so the
     // model stops and tells the user, instead of treating it as tool output.
-    if (r.ok && selectedTargetId === "roblox" && /Unable to find an active Studio instance|previously active Studio has disconnected/i.test(r.text || "")) {
+    if (r.ok && allowedExec.includes("roblox") && /Unable to find an active Studio instance|previously active Studio has disconnected/i.test(r.text || "")) {
       ui.banner("warn", "Studio offline",
         "Open a place, enable MCP.");
       return ZS.FEEDBACK.studioOffline;
@@ -1641,6 +1855,21 @@
     if (r.ok && bareName === "execute_luau" && r.text &&
       /\b(?:ExecuteLuauTool|CommandExecution):\d+:/.test(r.text)) {
       r = { ok: false, error: r.text.replace(/^(?:\S*(?:ExecuteLuauTool|CommandExecution):\d+:\s*)+/, "").trim() || r.text };
+    }
+    if (r.ok && A.sddState && A.sddState.active && typeof ZSSdd !== "undefined" && ZSSdd.WRITE_TOOLS.has(bareName)) {
+      const wrotePaths = (typeof ZSSdd.collectWritePaths === "function")
+        ? ZSSdd.collectWritePaths(bareName, args)
+        : [args.path || args.file_path || args.target_file || args.file].filter(Boolean);
+      const normPaths = wrotePaths.map((p) => String(p || "").replace(/\\/g, "/").toLowerCase());
+      const specSuffix = A.sddState.specPath ? A.sddState.specPath.replace(/\\/g, "/").toLowerCase() : "";
+      const planSuffix = A.sddState.planPath ? A.sddState.planPath.replace(/\\/g, "/").toLowerCase() : "";
+      if (specSuffix && normPaths.some((p) => p.endsWith(specSuffix)) &&
+          (A.sddState.stage === ZSSdd.STAGES.DRAFT || A.sddState.stage === ZSSdd.STAGES.REVISION)) {
+        saveSddState(ZSSdd.transition(A.sddState, "draft_written"));
+      } else if (planSuffix && normPaths.some((p) => p.endsWith(planSuffix)) &&
+          A.sddState.stage === ZSSdd.STAGES.PLAN) {
+        saveSddState(ZSSdd.transition(A.sddState, "plan_written"));
+      }
     }
     if (r.ok) {
       if (r.images && r.images.length && !P.supportsVision) {
@@ -1665,6 +1894,7 @@
         // let the provider attach them as the LAST step, right before the send
         // click, so nothing mutates the editor afterward.
         A.pendingImages = r.images;
+        A.lastImages = r.images;
         diag("images.stashed", { count: r.images.length });
         const caption = r.text && r.text.trim()
           ? r.text.trim()
@@ -1726,7 +1956,7 @@
       diag("bridge.disconnectedRetry", { name });
       await new Promise((res) => setTimeout(res, 1200));
       const retry = await Promise.race([
-        bg({ type: "call_tool", name, arguments: args, timeout, server: selectedTargetId, turn: turnKeyForCache }),
+        bg({ type: "call_tool", name, arguments: args, timeout, server: primaryNow, allowed_servers: allowedExec, turn: turnKeyForCache }),
         hardCap,
       ]);
       // The retry itself has to be judged by the same rule. A second attempt
@@ -1891,8 +2121,12 @@
     }
     A.queueFlushing = true;
     try {
-      const text = ui.queue.shift({ urgentOnly: gated });
+      let text = ui.queue.shift({ urgentOnly: gated });
       if (!text) return;
+      if (A.pendingTargetDelta) {
+        text = A.pendingTargetDelta + "\n\n" + text;
+        A.pendingTargetDelta = "";
+      }
       diag("queue.send", { text: text.slice(0, 60), left: ui.queue.size() });
       const base = await submitAndGetBase(text);
       await agentLoop(base);
@@ -2257,6 +2491,10 @@
           // without it looking like a new result to act on. Errors don't count
           // (they already restate what's wrong) and list_commands is redundant.
           let toSend = feedback;
+          if (A.pendingTargetDelta) {
+            toSend = A.pendingTargetDelta + "\n\n" + toSend;
+            A.pendingTargetDelta = "";
+          }
           if (!isErr && call.tool !== "list_commands" && A.toolList.length) {
             A.toolCallsSinceReminder++;
             if (A.toolCallsSinceReminder >= REMIND_TOOLS_EVERY) {
@@ -2267,8 +2505,8 @@
               // what the model gets when it lists commands itself. Anti-drift only
               // needs the primary Roblox set; addon commands were listed on demand
               // and the bridge routes by name regardless.
-              toSend += ZS.toolsReminder(activeTools(), ui.getTargetName(), selectedTargetId);
-              if (selectedTargetId === "roblox") toSend += "\n" + ZS.memoryNudge();
+              toSend += ZS.toolsReminder(activeTools(), ui.getTargetName(effectivePrimary()), effectivePrimary());
+              if (allowedTargets().includes("roblox")) toSend += "\n" + ZS.memoryNudge();
               diag("tools.reminder", { after: REMIND_TOOLS_EVERY });
             }
           }
@@ -2283,6 +2521,11 @@
           const images = A.pendingImages;
           A.pendingImages = null;
           diag("images.consumed", { count: images ? images.length : 0 });
+          if (!A.subagent && !A.userStopped && handoff.homeReady()) {
+            const moved = await handoff.offer("cooldown_over", { extraTurns: [{ role: "tool", text: feedback }] });
+            if (moved && moved.ok) { A.wentHome = true; break; }
+            A.handoffHome = null; // declined or failed: stay here
+          }
           base = await submitAndGetBase(toSend, images);
         }
       }
@@ -2292,7 +2535,7 @@
     } finally {
       clearPendingTurnObserver();
       steps.closeOpen("stopped"); // an error or a chat left behind: nothing runs any more
-      A.queueClean = !A.stop && !A.userStopped && !A.lastError && !A.subagent; A.running = false;
+      A.queueClean = !A.wentHome && !A.stop && !A.userStopped && !A.lastError && !A.subagent; A.running = false;
       A.stop = false;
       // Keep the "Stopping…" state while the site's stream is still draining
       // after a user stop: the loop often ends BEFORE the native stop takes
@@ -2315,12 +2558,19 @@
       diag("loop.end"); setTimeout(() => { queueMaybeFlush().catch(() => { }); }, 800);
       if (!A.subagent && !A.userStopped && typeof ZSHandoff !== "undefined") {
         const handoffReason = ZSHandoff.reasonFor(A.lastLoopRes, { errorCode: A.lastErrorCode });
-        if (handoffReason) setTimeout(() => { handoff.offer(handoffReason).catch(() => { }); }, 300);
-        const end = ZSSteps.finished({ ...A.run, clean: A.queueClean, kind: A.lastLoopRes && A.lastLoopRes.kind,
+        if (!A.wentHome && handoffReason) setTimeout(() => { handoff.offer(handoffReason).catch(() => { }); }, 300);
+        const end = A.wentHome ? null : ZSSteps.finished({ ...A.run, clean: A.queueClean, kind: A.lastLoopRes && A.lastLoopRes.kind,
           handoff: handoffReason, queued: ui.queue ? ui.queue.size() : 0, now: Date.now() });
         A.done = end && { ...end, key: P.conversationKey() };
         if (A.done) chime();
       }
+      if (!A.wentHome && A.queueClean) { A.handoffHome = null; A.relayLog = []; } // task finished here
+      if (A.taskId && (A.queueClean || A.userStopped)) {
+        const finishedTaskId = A.taskId;
+        bg({ type: "zs-task-update", task_id: finishedTaskId, status: A.queueClean ? "done" : "stopped" }).catch(() => { });
+        if (A.queueClean) A.taskId = "";
+      }
+      A.wentHome = false;
       A.run = null;
       ui.setStarted(); // the bar says how it ended
     }
@@ -2646,9 +2896,17 @@
       const findTool = tools.find((t) => bareToolName(t.name) === "find_files");
       const readTool = tools.find((t) => bareToolName(t.name) === "read_file");
       if (!findTool || !readTool) return;
+      const primary = effectivePrimary();
+      const rootDir = (A.targetState && A.targetState.projectRoot) || null;
+      const skillDir = (primary === "files" && rootDir)
+        ? `${rootDir.replace(/\\/g, "/").replace(/\/+$/, "")}/.snapgent/skills`
+        : ".snapgent/skills";
       const found = await bg({
         type: "call_tool", name: findTool.name,
-        arguments: { path: ".snapgent/skills", pattern: "**/SKILL.md" }, timeout: 5000
+        arguments: { path: skillDir, pattern: "**/SKILL.md" },
+        server: primary,
+        allowed_servers: allowedTargets(),
+        timeout: 5000
       });
       if (!found || !found.ok || !found.text) return;
       let paths;
@@ -2659,7 +2917,10 @@
         if (typeof p !== "string") continue;
         const r = await bg({
           type: "call_tool", name: readTool.name,
-          arguments: { path: p }, timeout: 5000
+          arguments: { path: p },
+          server: primary,
+          allowed_servers: allowedTargets(),
+          timeout: 5000
         });
         if (!r || !r.ok || !r.text) continue;
         const fm = r.text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
@@ -2705,7 +2966,10 @@
     if (allSkills.some((s) => s.name === v.name)) return { ok: false, error: `A skill named "${v.name}" already exists.` };
     const r = await bg({
       type: "call_tool", name: createTool.name,
-      arguments: { path: `.snapgent/skills/${v.name}/SKILL.md`, content: text }, timeout: 8000
+      arguments: { path: `.snapgent/skills/${v.name}/SKILL.md`, content: text },
+      server: effectivePrimary(),
+      allowed_servers: allowedTargets(),
+      timeout: 8000
     });
     if (!r || !r.ok) return { ok: false, error: (r && (r.error || r.text)) || "Write failed." };
     setSkillEnabled(v.name, false);
@@ -2743,20 +3007,50 @@
     persistGlobalSkills();
   }
 
+  // ── Auto-JB (persisted) ───────────────────────────────────────────────────
+  // Instructions saved from the popup Auto-JB tab. startSession sends them as
+  // their own first turn, then sends the Sub-In Connect prompt second.
+  let autoJbState = ZS.normalizeAutoJb(null);
+  let autoJbLoaded = Promise.resolve();
+  try {
+    autoJbLoaded = new Promise((resolve) => {
+      chrome.storage.local.get("zsAutoJb", (r) => {
+        if (r && r.zsAutoJb) autoJbState = ZS.normalizeAutoJb(r.zsAutoJb);
+        resolve();
+      });
+    });
+  } catch { }
+  try {
+    if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === "local" && changes.zsAutoJb) {
+          autoJbState = ZS.normalizeAutoJb(changes.zsAutoJb.newValue);
+        }
+      });
+    }
+  } catch { }
+  function getAutoJb() { return autoJbState; }
+  function autoJbPrompt() { return ZS.autoJbBlock(getAutoJb(), (typeof P !== "undefined" && P && P.id) || ""); }
+
   function systemPrompt() {
+    const primary = effectivePrimary();
+    const allowed = allowedTargets();
+    const dualNote = allowed.length > 1
+      ? `\n\nCompanion target active: ${allowed[1]} (${ui.getTargetName(allowed[1])}). Tools from both ${allowed[0]} and ${allowed[1]} are available (colliding names use server/tool prefix). To request another server mid-session, call {"command":"request_target_switch","params":{"server":"<id>","mode":"add_companion","reason":"..."}}.`
+      : "";
     const raw = ZS.buildSystemPrompt({
       siteName: P.displayName,
-      customPrompt: ui.getCustomPrompt(),
+      customPrompt: ui.getCustomPrompt() + dualNote,
       providerNotes: P.promptExtra || "",
-      targetServer: selectedTargetId,
-      targetName: ui.getTargetName(),
+      targetServer: primary,
+      targetName: ui.getTargetName(primary),
       skills: workspaceSkills,
       antislopRules: antislopWordRules(),
     });
     return typeof P.formatSystemPrompt === "function"
       ? P.formatSystemPrompt(raw, {
-        targetServer: selectedTargetId,
-        targetName: ui.getTargetName(),
+        targetServer: primary,
+        targetName: ui.getTargetName(primary),
         siteName: P.displayName,
         subagent: Boolean(A.subagent),
       })
@@ -2923,7 +3217,7 @@
       "described. Just carry on with the task; do not acknowledge this note.)\n" +
       prompt;
     const rider = typeof P.formatSystemPrompt === "function"
-      ? P.formatSystemPrompt(rawRider, { isResend: true, targetServer: selectedTargetId, siteName: P.displayName })
+      ? P.formatSystemPrompt(rawRider, { isResend: true, targetServer: effectivePrimary(), siteName: P.displayName })
       : rawRider;
     const cap = P.sendCharBudget || Infinity;
     if (text.length + rider.length > cap) {
@@ -2956,8 +3250,16 @@
   async function startSession(opts = {}) {
     if (A.running || A.starting) return;
     const resumingTurn1 = Boolean(opts && opts._resumingTurn1);
-    if (selectedTargetId === "none") {
-      ui.toast("Select an MCP target first.");
+    if (selectedTargetId === "auto" && !(opts && opts.preserveTargetState && A.targetState)) {
+      const autoState = resolveCurrentTargetState(opts.initialUserTask || "", { isSdd: !!opts.isSdd });
+      A.targetState = autoState;
+      saveSessionTarget(autoState);
+      refreshActiveToolNames();
+      if (ui.setTarget) ui.setTarget(selectedTargetId);
+    }
+    const primaryAtStart = effectivePrimary();
+    if (primaryAtStart === "none") {
+      ui.toast((A.targetState && A.targetState.warning) || "Select an MCP target first.");
       return;
     }
     // "Start session" is allowed on a blank conversation, or when explicitly
@@ -2977,6 +3279,8 @@
     const myGen = ++A.startGen;   // identity of THIS bootstrap
     A.startingKey = null;          // unknown until the conversation gets an id
     const alive = () => A.startGen === myGen; // false once superseded/aborted
+    await autoJbLoaded;
+    if (!alive()) return;
     let mayOwnPendingObs = false;
     A.toolCallsSinceReminder = 0; // fresh reminder cadence for the new session
     diag("session.start", { allowExisting: !!(opts && opts.allowExisting), target: selectedTargetId });
@@ -2990,36 +3294,44 @@
       // the model makes seconds later)
       if (!alive()) return;
       const selectedTools = activeTools();
-      const vscodeServer = (A.bridge && A.bridge.servers || []).find((server) => server.id === selectedTargetId);
-      if ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && A.bridge && A.bridge.connected &&
+      const vscodeServer = (A.bridge && A.bridge.servers || []).find((server) => server.id === primaryAtStart);
+      if ((primaryAtStart === "vscode" || primaryAtStart === "antigravity") && A.bridge && A.bridge.connected &&
         vscodeServer && vscodeServer.alive &&
         !selectedTools.some((tool) => bareToolName(tool.name) === "list_dir")) {
-        ui.banner("warn", "VS Code workspace required",
-          "Open a project folder in VS Code, then try again.");
+        ui.banner("warn", `${ui.getTargetName(primaryAtStart)} workspace required`,
+          "Open a project folder in the IDE, then try again.");
         return;
       }
       if (!activeTools().length) {
-        ui.banner("warn", `${ui.getTargetName()} tools unavailable`,
+        ui.banner("warn", `${ui.getTargetName(primaryAtStart)} tools unavailable`,
           `Is the server online?`);
         return;
       }
-      if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") {
+      const bridgeHasReady = !!(vscodeServer && typeof vscodeServer.ready === "boolean");
+      if ((primaryAtStart === "vscode" || primaryAtStart === "antigravity") && bridgeHasReady && !vscodeServer.ready) {
+        ui.banner("warn", `${ui.getTargetName(primaryAtStart)} workspace required`,
+          "Open a project folder in the IDE, then try again.");
+        return;
+      }
+      if ((primaryAtStart === "vscode" || primaryAtStart === "antigravity") && !bridgeHasReady) {
         const workspaceTool = activeTools().find((tool) => bareToolName(tool.name) === "list_dir");
         if (!workspaceTool) {
-          ui.banner("warn", "VS Code workspace required",
-            "Open a project folder in VS Code, then try again.");
+          ui.banner("warn", `${ui.getTargetName(primaryAtStart)} workspace required`,
+            "Open a project folder in the IDE, then try again.");
           return;
         }
         const probe = await bg({
           type: "call_tool",
           name: workspaceTool.name,
           arguments: { path: "." },
+          server: primaryAtStart,
+          allowed_servers: allowedTargets(),
           timeout: 5000,
         });
         if (!alive()) return;
         if (!probe || !probe.ok) {
-          ui.banner("warn", "VS Code workspace required",
-            "Open a project folder in VS Code, then try again.");
+          ui.banner("warn", `${ui.getTargetName(primaryAtStart)} workspace required`,
+            "Open a project folder in the IDE, then try again.");
           return;
         }
       }
@@ -3030,7 +3342,10 @@
           `Try a new chat or reload.`);
         return;
       }
-      if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") await loadWorkspaceSkills();
+      if (primaryAtStart === "vscode" || primaryAtStart === "antigravity" ||
+          (primaryAtStart === "files" && A.targetState && A.targetState.projectRoot)) {
+        await loadWorkspaceSkills();
+      }
       if (!alive()) return;
       const prompt = (resumingTurn1 && typeof opts._pendingPrompt === "string" && opts._pendingPrompt)
         ? opts._pendingPrompt
@@ -3065,6 +3380,28 @@
         if (typeof P.waitForTurn1Ready === "function") {
           await P.waitForTurn1Ready({ modelPreset: (opts && opts.modelPreset) || "" });
           if (!alive()) return;
+        }
+      }
+      // Auto-JB goes first as its own plain-text turn. The Sub-In Connect
+      // bootstrap prompt follows as the second turn, so the two are never
+      // merged into one message.
+      const autoJb = autoJbPrompt();
+      if (autoJb) {
+        diag("start.autoJb.send", { chars: autoJb.length });
+        mayOwnPendingObs = true;
+        const autoJbBase = await submitAndGetBase(autoJb);
+        if (!alive()) { clearPendingTurnObserver(); mayOwnPendingObs = false; return; }
+        const autoJbRes = await waitForResponse(autoJbBase);
+        mayOwnPendingObs = false;
+        if (!alive()) { clearPendingTurnObserver(); return; }
+        if (A.stop || autoJbRes.kind === "stopped") {
+          diag("start.aborted", { kind: autoJbRes.kind, stage: "autoJb" });
+          return;
+        }
+        if (autoJbRes.kind === "fast_fail") {
+          diag("start.fastFail", { errorCode: autoJbRes.errorCode, error: autoJbRes.error, stage: "autoJb" });
+          ui.banner("warn", "Start did not complete", autoJbRes.error || autoJbRes.errorCode || "Provider error.");
+          return;
         }
       }
       mayOwnPendingObs = true;
@@ -3150,13 +3487,17 @@
         }
       }
       A.started = true;
+      A.lastImages = (opts && opts.initialImages) || null; // drops an older task's screenshot
       rememberSession(P.conversationKey()); // survives virtualization AND reloads
+      if (A.targetState) saveSessionTarget(A.targetState);
+      if (A.sddState) saveSddState(A.sddState);
       ui.setStarted(true);
       ui.toast(`Agent on.`);
       diag("session.ready", { key: P.conversationKey() });
       if (opts && typeof opts.initialUserTask === "string" && opts.initialUserTask.trim()) {
         mayOwnPendingObs = true;
-        const taskBase = await submitAndGetBase(opts.initialUserTask.trim());
+        const taskBase = await submitAndGetBase(opts.initialUserTask.trim(),
+          P.supportsVision ? A.lastImages : null);
         if (!alive()) { clearPendingTurnObserver(); mayOwnPendingObs = false; return; }
         await agentLoop(taskBase);
         mayOwnPendingObs = false;
@@ -4506,17 +4847,15 @@
       if (swName) swName.textContent = P.displayName || P.id;
       setTarget(selectedTargetId);
       targetSelect.addEventListener("change", () => {
-        // Switching is always allowed (even while a session is running).
-        // After the new target is persisted, reload the page so the whole
-        // extension restarts cleanly against the newly selected MCP server.
-        selectedTargetId = targetSelect.value || "none";
-        const reloadPage = () => { try { location.reload(); } catch { } };
-        try {
-          chrome.storage.local.set({ [TARGET_STORAGE_KEY]: selectedTargetId }, reloadPage);
-        } catch (error) {
-          console.error("[snapgentV3] Could not save selected MCP target:", error);
-          reloadPage();
-        }
+        // Zero-reload hot-swap: switching targets updates this tab's binding
+        // immediately without wiping history or stepping on other tabs.
+        const chosen = targetSelect.value || "auto";
+        const nextState = resolveCurrentTargetState("", {
+          slashTarget: chosen,
+          forceAuto: chosen === "auto",
+        });
+        applyTargetSwitchNoReload(nextState, { persistDefault: true, announce: true });
+        if (nextState.warning) toast(nextState.warning);
       });
       menuEl = root.querySelector("#zs-menu");
       // Custom MCP target dropdown (same look as the Switch AI menu). The hidden
@@ -4670,6 +5009,7 @@
       { id: "effectcraft", name: "EffectCraft" },
     ];
     function getTargetName(id = selectedTargetId) {
+      if (id === "auto") return "Auto (smart)";
       if (id === "none") return "None";
       const builtIn = BUILT_IN_TARGETS.find((item) => item.id === id);
       if (builtIn) return builtIn.name;
@@ -4677,14 +5017,15 @@
       return server ? server.name : id;
     }
     const targetNameHtml = () =>
-      getTargetName().replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+      getTargetName(effectivePrimary()).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 
     function setTarget(id = selectedTargetId) {
       if (!targetSelect) return;
       const options = [
-        { id: "none", name: "None" },
+        { id: "auto", name: "Auto (smart)" },
         ...allMcpOptions(),
-      ].filter((option) => option.id === "none" || isMcpEnabled(option.id));
+        { id: "none", name: "None (chat only)" },
+      ].filter((option) => option.id === "auto" || option.id === "none" || isMcpEnabled(option.id));
       if (!options.some((option) => option.id === id)) {
         options.push({ id, name: getTargetName(id) });
       }
@@ -4696,13 +5037,28 @@
         targetSelect.dataset.optionsKey = optionsKey;
       }
       targetSelect.value = id;
-      targetSelect.disabled = false; // never locked: the user may switch MCP target at any time
-      // Through the cached button, not #zs-root: a provider's barMount() (Gemini)
-      // moves #zs-bar into the site's composer, where root.querySelector cannot
-      // reach it and the pill kept saying "None".
+      targetSelect.disabled = false;
       const nameEl = targetBtn && targetBtn.querySelector("#zs-target-name");
       if (nameEl) {
-        const name = (options.find((option) => option.id === id) || { name: id }).name;
+        let name = (options.find((option) => option.id === id) || { name: id }).name;
+        const st = A.targetState || (id === "auto" ? resolveCurrentTargetState("") : null);
+        if (id === "auto" && st && typeof ZSTarget !== "undefined") {
+          name = ZSTarget.formatPillLabel(st, (sid) => getTargetName(sid));
+          targetBtn.title = st.fallbackFrom
+            ? `${getTargetName(st.fallbackFrom)} not ready - using ${getTargetName(st.primary)}`
+            : (st.warning || st.reason || "Automatic MCP target selection");
+          let dot = targetBtn.querySelector(".zs-target-dot");
+          if (!dot) {
+            dot = document.createElement("span");
+            dot.className = "zs-target-dot";
+            targetBtn.insertBefore(dot, nameEl);
+          }
+          dot.hidden = !(st.fallbackFrom || st.warning);
+        } else {
+          const dot = targetBtn.querySelector(".zs-target-dot");
+          if (dot) dot.hidden = true;
+          targetBtn.title = "Choose which MCP server receives commands";
+        }
         if (nameEl.textContent !== name) {
           nameEl.textContent = name;
           targetBtn.setAttribute("aria-label", `MCP target: ${name}. Change`);
@@ -4713,22 +5069,19 @@
 
     function renderTargetMenu() {
       if (!targetMenuEl || !targetSelect) return;
-      // Skip the rewrite when nothing changed: periodic status updates call
-      // setTarget() -> renderTargetMenu() and would otherwise destroy the buttons
-      // between mouse-down and mouse-up, so the click never fires.
       const menuKey = selectedTargetId + "|" + [...targetSelect.options].map((o) => `${o.value}:${o.textContent}:${serverMeta(o.value)}`).join("|");
       if (targetMenuEl.dataset.menuKey === menuKey && targetMenuEl.childElementCount) return;
       targetMenuEl.dataset.menuKey = menuKey;
       const rows = [...targetSelect.options].map((o) => {
         const cur = o.value === selectedTargetId;
-        const meta = serverMeta(o.value);
+        const meta = o.value === "auto" ? "Picks best ready server(s) per tab" : (o.value === "none" ? "Chat only - no tools" : serverMeta(o.value));
         return `<button type="button" role="menuitemradio" aria-checked="${cur}" class="zs-site-opt zs-target-opt${cur ? " zs-target-cur" : ""}" data-id="${esc(o.value)}"><span class="zs-site-name"><span>${esc(o.textContent)}</span>${meta ? `<span class="zs-site-host">${esc(meta)}</span>` : ""}</span>${cur ? TICK_ICON : ""}</button>`;
       }).join("");
       const active = document.activeElement;
       const focused = (active && active.closest && active.closest("#zs-target-menu") && active.dataset.id) || null;
       targetMenuEl.innerHTML =
         `<div class="zs-menu-sec"><div class="zs-sec-label">Where the tools run</div>${rows}</div>` +
-        `<div class="zs-menu-foot"><span>Reloads the page</span><button type="button" role="menuitem" class="zs-btn zs-btn-quiet" id="zs-target-manage">${TUNE_ICON}Manage</button></div>`;
+        `<div class="zs-menu-foot"><span>Switches instantly (no reload)</span><button type="button" role="menuitem" class="zs-btn zs-btn-quiet" id="zs-target-manage">${TUNE_ICON}Manage</button></div>`;
       if (focused !== null) {
         const again = [...targetMenuEl.querySelectorAll(".zs-target-opt")].find((b) => b.dataset.id === focused);
         if (again) again.focus({ preventScroll: true });
@@ -4977,16 +5330,10 @@
       const rows = allMcpOptions()
         .map((o) => toggleRow(esc(o.name), esc(serverMeta(o.id)), `data-id="${esc(o.id)}"`, isMcpEnabled(o.id))).join("");
       const { pop, show } = openPanel(() => {
-        // If the active target was just disabled, move to the first enabled one
-        // and reload so the whole extension restarts against it.
-        if (!isMcpEnabled(selectedTargetId)) {
-          const next = allMcpOptions().find((o) => isMcpEnabled(o.id));
-          if (next) {
-            selectedTargetId = next.id;
-            const reloadPage = () => { try { location.reload(); } catch { } };
-            try { chrome.storage.local.set({ [TARGET_STORAGE_KEY]: selectedTargetId }, reloadPage); } catch { reloadPage(); }
-            return;
-          }
+        if (selectedTargetId !== "auto" && selectedTargetId !== "none" && !isMcpEnabled(selectedTargetId)) {
+          const nextState = resolveCurrentTargetState("", { slashTarget: "auto", forceAuto: true });
+          applyTargetSwitchNoReload(nextState, { persistDefault: true, announce: true });
+          return;
         }
         setTarget(selectedTargetId);
       });
@@ -5148,19 +5495,19 @@
           box.addEventListener("change", () => setSkillEnabled(box.dataset.name, box.checked)));
       };
       render();
-      if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") {
+      const pSkills = effectivePrimary();
+      if (pSkills === "vscode" || pSkills === "antigravity" || (pSkills === "files" && A.targetState && A.targetState.projectRoot)) {
         loadWorkspaceSkills().then(() => { if (pop.isConnected && mode === "list") render(); });
       }
     }
 
     // Skills section of the Switch AI menu: the bundled Antislop row first, then
-    // the workspace skills (VS Code only). Rows that do not apply to the selected
-    // MCP target are dimmed and disabled. Switching target reloads the page, so
-    // this only needs to be right when the menu is built.
+    // the workspace skills (VS Code, Antigravity, or My files with a projectRoot).
     const SKILLS_NOTE = "A change counts from the next chat.";
     function skillsSectionHtml() {
       const bundled = antislopNames();
-      const wsOk = selectedTargetId === "vscode" || selectedTargetId === "antigravity";
+      const pSkills = effectivePrimary();
+      const wsOk = pSkills === "vscode" || pSkills === "antigravity" || (pSkills === "files" && A.targetState && A.targetState.projectRoot);
       const row = (attrs, name, meta, checked, dim) =>
         toggleRow(esc(name), esc(dim ? "Not available for this MCP target" : meta), attrs, checked,
           { cls: dim ? " zs-skill-dim" : "", off: dim });
@@ -5312,6 +5659,7 @@
       if (!bar) return;
       setTarget(selectedTargetId);
       updateStepsBtn();
+      const primary = effectivePrimary();
       // indicator = an optional leading spinner; msg = the wrappable text.
       let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false, hint = "", works = false;
       const toolCount = (n) => (n ? `<span class="zs-state-more"> · ${n} tools</span>` : "");
@@ -5347,8 +5695,8 @@
         toneClass = "starting";
         indicator = `<span class="zs-spin"></span>`;
         msg = `<b>Gateway</b> · running prompt…`;
-      } else if (A.started && selectedTargetId !== "roblox") {
-        const server = (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
+      } else if (A.started && primary !== "roblox") {
+        const server = (A.bridge.servers || []).find((item) => item.id === primary);
         const tools = activeTools().length || (server && server.tools) || 0;
         if (!A.bridge.connected) {
           toneClass = "warn"; warn = true;
@@ -5369,10 +5717,10 @@
         // server's per-server health count (Roblox + addons like Blender) - NOT the
         // Roblox-only count, which made the total drop to just 27 after a reload.
         const selectedServer = A.bridge &&
-          (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
+          (A.bridge.servers || []).find((item) => item.id === primary);
         const tools = activeTools().length ||
           (selectedServer && selectedServer.tools) ||
-          (selectedTargetId === "roblox" && A.bridge && A.bridge.tools) || 0;
+          (primary === "roblox" && A.bridge && A.bridge.tools) || 0;
         // "N tools" only means StudioMCP itself is up - it advertises its full
         // catalogue even with no Studio/place attached (see probe_studio() in
         // bridge.py), so showing it while Studio/place isn't actually usable
@@ -5422,12 +5770,12 @@
           label = `Start`; kind = "start"; disabled = true;
           hint = "Select an MCP target first";
         } else {
-          const selectedServer = (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
-          const ideTarget = selectedTargetId === "vscode" || selectedTargetId === "antigravity";
+          const selectedServer = (A.bridge.servers || []).find((item) => item.id === primary);
+          const ideTarget = primary === "vscode" || primary === "antigravity";
           const vscodeWorkspaceMissing = ideTarget &&
             !!A.bridge.connected && !!selectedServer && !!selectedServer.alive &&
             !(selectedServer.tools > 0);
-          if (selectedTargetId !== "roblox" &&
+          if (primary !== "roblox" &&
               (!bridgeOk || (ideTarget && !workspaceReady))) {
             toneClass = "warn"; warn = true;
             if (A.bridge.connected && ideTarget && (bridgeOk || vscodeWorkspaceMissing) && workspaceProbePending) {
@@ -5473,11 +5821,11 @@
                       : `Open <b>Studio</b>`;
             label = `Start`; kind = "start";
           }
-          if (selectedTargetId === "roblox") disabled = !bridgeOk && !addonOk;
+          if (primary === "roblox") disabled = !bridgeOk && !addonOk;
         }
       } else {
-        const ideTarget = selectedTargetId === "vscode" || selectedTargetId === "antigravity";
-        const targetReady = selectedTargetId === "roblox"
+        const ideTarget = primary === "vscode" || primary === "antigravity";
+        const targetReady = primary === "roblox"
           ? bridgeOk
           : (bridgeOk && (!ideTarget || workspaceReady));
         if (targetReady) {
@@ -5486,7 +5834,7 @@
           label = `Start here`;
           kind = "start-existing";
           disabled = false;
-        } else if (selectedTargetId === "roblox" && addonOk) {
+        } else if (primary === "roblox" && addonOk) {
           toneClass = "warn";
           warn = true;
           msg = `No agent · Studio offline`;
@@ -5601,8 +5949,9 @@
       A.statusKnown = true;
       if (!bar) return;
       const servers = s.servers || [];
-      if (selectedTargetId !== "roblox") {
-        const selected = servers.find((item) => item.id === selectedTargetId);
+      const primary = effectivePrimary();
+      if (primary !== "roblox") {
+        const selected = servers.find((item) => item.id === primary);
         const serverConnected = !!s.connected && !!selected && !!selected.alive;
         const ready = serverConnected &&
           ((selected.tools || 0) > 0 || activeTools().length > 0);
@@ -5633,7 +5982,11 @@
           : 120000;
         const shouldProbeWorkspace = !A.started && !A.running && !A.subagent &&
           (!document.hidden || workspaceProbeAt === 0);
-        if ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && serverConnected &&
+        if ((primary === "vscode" || primary === "antigravity") && serverConnected &&
+          typeof selected.ready === "boolean") {
+          workspaceReady = !!selected.ready;
+          workspaceProbeFails = workspaceReady ? 0 : 1;
+        } else if ((primary === "vscode" || primary === "antigravity") && serverConnected &&
           shouldProbeWorkspace && !workspaceProbePending &&
           Date.now() - workspaceProbeAt >= probeFloor) {
           workspaceProbeAt = Date.now();
@@ -5651,6 +6004,8 @@
               type: "call_tool",
               name: workspaceTool.name,
               arguments: { path: "." },
+              server: primary,
+              allowed_servers: allowedTargets(),
               timeout: 5000,
             }).then((result) => {
               workspaceReady = !!(result && result.ok);
@@ -5659,14 +6014,11 @@
           }).catch((error) => {
             workspaceReady = false;
             workspaceProbeFails += 1;
-            console.warn("[snapgentV3] Could not verify VS Code workspace:", error);
+            console.warn("[snapgentV3] Could not verify IDE workspace:", error);
           }).finally(() => {
             workspaceProbePending = false;
-            // Do NOT call renderBar() here: this block runs *inside* renderBar(),
-            // so it would recurse and re-arm the probe immediately - one of the
-            // causes of the list_dir probe storm.
           });
-        } else if ((selectedTargetId === "vscode" || selectedTargetId === "antigravity") && !serverConnected) {
+        } else if ((primary === "vscode" || primary === "antigravity") && !serverConnected) {
           workspaceReady = false;
         }
         renderBar();
@@ -6469,9 +6821,10 @@
       const b = document.createElement("div");
       b.className = `zs-banner ${kind}`;
       b.setAttribute("role", "alert");
+      const hasClose = !actions || typeof onClose === "function";
       b.innerHTML = `<span class="zs-banner-ic" aria-hidden="true">${/\bwarn\b/.test(kind) ? ICONS.error : INFO_ICON}</span>` +
         `<div class="zs-banner-b"><div class="zs-banner-t"></div><div class="zs-banner-m"></div>${actions ? `<div class="zs-banner-acts"></div>` : ""}</div>` +
-        `${actions ? "" : `<button type="button" class="zs-icon-btn zs-banner-x" aria-label="Close" title="Close">${CLOSE_ICON}</button>`}`;
+        `${hasClose ? `<button type="button" class="zs-icon-btn zs-banner-x" aria-label="Close" title="Close">${CLOSE_ICON}</button>` : ""}`;
       b.querySelector(".zs-banner-t").textContent = title;
       b.querySelector(".zs-banner-m").textContent = msg;
       if (actions) {
@@ -6485,8 +6838,10 @@
           a.btn = btn;
           acts.appendChild(btn);
         }
-      } else {
-        b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (onClose) onClose(); });
+      }
+      if (hasClose) {
+        const xBtn = b.querySelector(".zs-banner-x");
+        if (xBtn) xBtn.addEventListener("click", () => { b.remove(); if (onClose) onClose(); });
       }
       stack().appendChild(b);
       return b;
@@ -6534,7 +6889,7 @@
           resolve(value);
         };
         const list = (actions || []).map((label, i) => ({ label, main: i === 0, run: () => finish(label) }));
-        b = message(kind, title, msg, list);
+        b = message(kind, title, msg, list, () => finish(timeoutAction));
         if (timeoutMs > 0) {
           const end = Date.now() + timeoutMs;
           // The seconds stand on the button that will press itself.
@@ -6774,16 +7129,65 @@
         const row = el("div", "zs-q-row");
         inputEl = el("textarea", "", { rows: "1", "aria-label": "Message for the agent" });
         inputEl.id = "zs-q-input";
+        let slashMenu = null, slashIdx = 0, slashItems = [];
+        function hideSlash() {
+          if (slashMenu) slashMenu.hidden = true;
+          slashItems = [];
+          slashIdx = 0;
+        }
+        function renderSlash() {
+          if (!slashMenu || typeof ZSSdd === "undefined") return;
+          const v = inputEl.value;
+          const matches = v.startsWith("/") && !v.includes("\n") ? ZSSdd.suggestCommands(v) : [];
+          if (!matches.length) { hideSlash(); return; }
+          slashItems = matches;
+          slashIdx = Math.min(slashIdx, matches.length - 1);
+          slashMenu.innerHTML = "";
+          matches.forEach((m, i) => {
+            const btn = el("button", "zs-slash-opt" + (i === slashIdx ? " zs-slash-sel" : ""), { type: "button", role: "option" });
+            const c = el("span", "zs-slash-cmd"); c.textContent = m.label;
+            const d = el("span", "zs-slash-desc"); d.textContent = m.desc;
+            put(btn, c, d);
+            btn.addEventListener("mousedown", (ev) => {
+              ev.preventDefault();
+              inputEl.value = m.cmd;
+              autoGrow(); markText(); hideSlash();
+              inputEl.focus({ preventScroll: true });
+            });
+            slashMenu.appendChild(btn);
+          });
+          const pr = queuePanel.getBoundingClientRect();
+          slashMenu.style.left = `${Math.max(8, pr.left)}px`;
+          slashMenu.style.bottom = `${Math.max(8, window.innerHeight - pr.top + 6)}px`;
+          slashMenu.hidden = false;
+        }
         inputEl.addEventListener("keydown", (e) => {
           e.stopPropagation();
           if (e.isComposing) return;
+          if (slashMenu && !slashMenu.hidden && slashItems.length) {
+            if (e.key === "Escape") { e.preventDefault(); hideSlash(); return; }
+            if (e.key === "ArrowDown") { e.preventDefault(); slashIdx = (slashIdx + 1) % slashItems.length; renderSlash(); return; }
+            if (e.key === "ArrowUp") { e.preventDefault(); slashIdx = (slashIdx - 1 + slashItems.length) % slashItems.length; renderSlash(); return; }
+            if (e.key === "Tab") { e.preventDefault(); inputEl.value = slashItems[slashIdx].cmd; autoGrow(); markText(); hideSlash(); return; }
+            if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+              const curVal = inputEl.value.trim();
+              const isPartial = !/^\/(?:sdd(?:\s+(?:approve|revise|council|verify|status|abort)|\s+\S+)|target\s+\S+)/i.test(curVal);
+              if (isPartial) {
+                e.preventDefault();
+                inputEl.value = slashItems[slashIdx].cmd;
+                autoGrow(); markText(); hideSlash();
+                return;
+              }
+            }
+          }
           if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(true); return; }
           if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(false); }
         });
         inputEl.addEventListener("keyup", stopKey);
         inputEl.addEventListener("keypress", stopKey);
         inputEl.addEventListener("paste", stopKey);
-        inputEl.addEventListener("input", () => { autoGrow(); markText(); });
+        inputEl.addEventListener("input", () => { autoGrow(); markText(); renderSlash(); });
+        inputEl.addEventListener("blur", () => setTimeout(hideSlash, 120));
         savedBtn = iconBtn("zs-q-saved", "Saved messages", ICON.saved);
         savedBtn.setAttribute("aria-haspopup", "dialog");
         savedBtn.setAttribute("aria-expanded", "false");
@@ -6798,6 +7202,10 @@
         hintEl = el("div", "zs-q-hint", { "aria-live": "polite" });
         put(queuePanel, head, listEl, row, hintEl);
         root.appendChild(queuePanel);
+        slashMenu = el("div", "", { role: "listbox", "aria-label": "Slash commands" });
+        slashMenu.id = "zs-slash-menu";
+        slashMenu.hidden = true;
+        root.appendChild(slashMenu);
         savedMenu = el("div", "", { role: "dialog", "aria-label": "Saved messages" });
         savedMenu.id = "zs-saved-menu";
         savedMenu.hidden = true;
@@ -6956,7 +7364,9 @@
       }
 
       function submit(now) {
+        hideSlash();
         if (!inputEl.value.trim()) return;
+        if (handleSlashCommand(inputEl.value)) { inputEl.value = ""; autoGrow(); markText(); return; }
         if (now && !A.started) { hint("Press Start first. Enter queues it for after Start."); return; }
         const it = q.add(inputEl.value, keyNow());
         if (!it) { hint(`The queue is full (${q.max}).`); return; }
@@ -7114,7 +7524,204 @@
       markSwitch("zs-compact", DISPLAY.compact.on);
     }
 
-    return { queue: queueApi, toggleBar: () => toggleBar(), followShown, actionBanner, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    let sddBarEl = null;
+    function ensureSddBar() {
+      if (sddBarEl && sddBarEl.isConnected) return sddBarEl;
+      if (!queuePanel || !queuePanel.parentNode) return null;
+      sddBarEl = el("div", "", { role: "region", "aria-label": "Spec-Driven Development" });
+      sddBarEl.id = "zs-sdd-bar";
+      sddBarEl.hidden = true;
+      queuePanel.appendChild(sddBarEl);
+      return sddBarEl;
+    }
+
+    function renderSddBar() {
+      const st = A.sddState;
+      const barNode = ensureSddBar();
+      if (!barNode) return;
+      if (!st || !st.active || typeof ZSSdd === "undefined") {
+        barNode.hidden = true;
+        barNode.textContent = "";
+        return;
+      }
+      barNode.hidden = false;
+      barNode.textContent = "";
+      const pill = el("span", "zs-sdd-pill");
+      pill.textContent = ZSSdd.stageLabel(st);
+      pill.title = st.specPath || st.goal || "";
+      const acts = el("div", "zs-sdd-actions");
+      const mkBtn = (label, cls, fn) => {
+        const b = el("button", "zs-sdd-btn " + cls, { type: "button" });
+        b.textContent = label;
+        b.addEventListener("click", fn);
+        acts.appendChild(b);
+      };
+      if (st.stage === ZSSdd.STAGES.GATE_1) {
+        mkBtn("Revise", "zs-sdd-hide-narrow", () => {
+          const inp = document.querySelector("#zs-q-input");
+          if (inp) { inp.value = "/sdd revise "; inp.focus(); }
+        });
+        mkBtn("Council", "zs-sdd-hide-narrow", () => handleSlashCommand("/sdd council"));
+        mkBtn("Approve → Plan", "zs-sdd-btn-primary", () => handleSlashCommand("/sdd approve"));
+      } else if (st.stage === ZSSdd.STAGES.GATE_2) {
+        mkBtn("Revise", "zs-sdd-hide-narrow", () => {
+          const inp = document.querySelector("#zs-q-input");
+          if (inp) { inp.value = "/sdd revise "; inp.focus(); }
+        });
+        mkBtn("Approve → Build", "zs-sdd-btn-primary", () => handleSlashCommand("/sdd approve"));
+      } else if (st.stage === ZSSdd.STAGES.BUILD) {
+        mkBtn("Verify", "zs-sdd-hide-narrow", () => handleSlashCommand("/sdd verify"));
+      }
+      mkBtn("Stop SDD", "", () => handleSlashCommand("/sdd abort"));
+      put(barNode, pill, acts);
+    }
+
+    function dispatchSddPrompt(prompt) {
+      if (!prompt) return;
+      if (!A.started) {
+        startSession({ initialUserTask: prompt, isSdd: true });
+        return;
+      }
+      if (ui.queue) {
+        ui.queue.add(prompt);
+        if (!A.running && !A.starting) queueMaybeFlush().catch(() => { });
+      }
+    }
+
+    function handleSlashCommand(rawText) {
+      const text = String(rawText || "").trim();
+      if (!text.startsWith("/")) return false;
+      if (typeof ZSTarget !== "undefined") {
+        const tCmd = ZSTarget.parseCommand(text);
+        if (tCmd && tCmd.kind === "target" && tCmd.spec) {
+          const nextState = resolveCurrentTargetState("", { slashTarget: tCmd.spec, forceAuto: tCmd.spec.mode === "auto" });
+          applyTargetSwitchNoReload(nextState, { persistDefault: true, announce: true });
+          toast(`Target → ${ZSTarget.formatPillLabel(nextState, (id) => getTargetName(id))}`);
+          return true;
+        }
+      }
+      if (typeof ZSSdd === "undefined") return false;
+      const cmd = ZSSdd.parseCommand(text);
+      if (!cmd) return false;
+      if (cmd.action === "status") {
+        const st = A.sddState;
+        toast(st ? `${ZSSdd.stageLabel(st)} · ${st.specPath} (${formatResolvedTargetId()})` : "No active /sdd session.");
+        return true;
+      }
+      if (cmd.action === "abort") {
+        if (A.sddState) saveSddState(ZSSdd.transition(A.sddState, "abort"));
+        toast("SDD write-lock released. Markdown files kept.");
+        return true;
+      }
+      if (cmd.action === "start") {
+        const nextTarget = resolveCurrentTargetState(cmd.goal, { slashTarget: cmd.flags.target || null, isSdd: true });
+        applyTargetSwitchNoReload(nextTarget, { persistDefault: false, announce: A.started });
+        const st = ZSSdd.createState({
+          goal: cmd.goal,
+          projectRoot: nextTarget.projectRoot,
+          targets: nextTarget,
+          fastPlan: cmd.flags.fastPlan,
+        });
+        saveSddState(st);
+        const prompt = ZSSdd.buildStagePrompt(st);
+        dispatchSddPrompt(prompt);
+        return true;
+      }
+      if (cmd.action === "revise") {
+        if (!A.sddState) { toast("Start with /sdd <goal> first."); return true; }
+        const st = ZSSdd.transition(A.sddState, "revise", { notes: cmd.notes || cmd.args });
+        saveSddState(st);
+        const prompt = ZSSdd.buildStagePrompt(st, { notes: cmd.notes || cmd.args });
+        dispatchSddPrompt(prompt);
+        return true;
+      }
+      if (cmd.action === "approve") {
+        if (!A.sddState) { toast("No active /sdd session to approve."); return true; }
+        const st = ZSSdd.transition(A.sddState, "approve", { notes: cmd.flags.notes });
+        saveSddState(st);
+        toast(`Approved → ${ZSSdd.stageLabel(st)}`);
+        const prompt = ZSSdd.buildStagePrompt(st, { notes: cmd.flags.notes });
+        dispatchSddPrompt(prompt);
+        return true;
+      }
+      if (cmd.action === "verify") {
+        if (!A.sddState) { toast("No active /sdd session."); return true; }
+        const st = ZSSdd.transition(A.sddState, "verify_start");
+        saveSddState(st);
+        const prompt = ZSSdd.buildStagePrompt(st);
+        dispatchSddPrompt(prompt);
+        return true;
+      }
+      if (cmd.action === "council") {
+        if (!A.sddState) { toast("No active /sdd session."); return true; }
+        const st = A.sddState;
+        toast(`Running read-only /sdd council${cmd.provider ? ` (${cmd.provider})` : ""}…`);
+        (async () => {
+          const primary = effectivePrimary();
+          const readTool = activeTools().find((t) => bareToolName(t.name) === "read_file");
+          let specBody = "";
+          if (st.specPath && primary && primary !== "none") {
+            try {
+              const rd = await bg({
+                type: "call_tool",
+                name: readTool ? readTool.name : "read_file",
+                arguments: { path: st.specPath },
+                server: primary,
+                allowed_servers: allowedTargets(),
+                timeout: 8000,
+              });
+              if (rd && rd.ok && rd.text) {
+                specBody = String(rd.text).slice(0, 16000);
+              }
+            } catch { }
+          }
+          const prompt = specBody
+            ? `Review the SDD draft spec at ${st.specPath} for goal "${st.goal}". List concrete defects, edge cases, and missing invariants. Read-only critique only.\n\n--- SPEC (${st.specPath}) ---\n${specBody}`
+            : `Review the SDD draft spec at ${st.specPath} for goal "${st.goal}". List concrete defects, edge cases, and missing invariants. Read-only critique only.`;
+          const r = await bg({
+            type: "zs-sdd-council",
+            provider: cmd.provider || "",
+            prompt,
+          });
+          const summary = (r && r.ok && r.result) ? String(r.result) : ((r && r.error) || "Council failed.");
+          const prov = (r && r.provider) || cmd.provider || "council";
+          saveSddState(ZSSdd.transition(A.sddState || st, "council_done", {
+            provider: prov,
+            summary,
+            ok: !!(r && r.ok),
+          }));
+          if (r && r.ok) {
+            toast("Council review attached to Gate 1.");
+            const preview = summary.length > 600 ? summary.slice(0, 600) + "..." : summary;
+            const choice = await actionBanner(
+              "info",
+              `Council critique (${prov})`,
+              preview,
+              ["Feed to Revise", "Dismiss"],
+              0,
+              "Dismiss"
+            );
+            if (choice === "Feed to Revise") {
+              const inp = document.querySelector("#zs-q-input");
+              const critiqueOneLine = summary.replace(/\s+/g, " ").trim().slice(0, 1200);
+              if (inp) {
+                inp.value = `/sdd revise ${critiqueOneLine}`;
+                inp.dispatchEvent(new Event("input", { bubbles: true }));
+                inp.focus();
+              } else {
+                handleSlashCommand(`/sdd revise ${critiqueOneLine}`);
+              }
+            }
+          } else {
+            banner("warn", `Council error (${prov})`, summary.slice(0, 300));
+          }
+        })().catch(() => { });
+        return true;
+      }
+      return false;
+    }
+
+    return { queue: queueApi, renderSddBar, handleSlashCommand, toggleBar: () => toggleBar(), followShown, actionBanner, setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, updateSubagentProgress, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The
@@ -7404,7 +8011,8 @@
     A.lastFastFailed = false;
     diag("subagent.start", { subagentId: msg.subagentId, allowTools, target: selectedTargetId, resumingTurn1 });
     try {
-      if (allowTools && msg.targetServer && typeof msg.targetServer === "string") {
+      if (allowTools && msg.targetServer && typeof msg.targetServer === "string" &&
+          msg.targetServer !== "auto" && msg.targetServer !== "none") {
         selectedTargetId = msg.targetServer;
       }
       if (resumingTurn1) {
@@ -7431,7 +8039,8 @@
       }
       if (allowTools) {
         await ensureTools(true);
-        if (selectedTargetId === "vscode" || selectedTargetId === "antigravity") {
+        const subPrimary = effectivePrimary();
+        if (subPrimary === "vscode" || subPrimary === "antigravity") {
           await loadWorkspaceSkills();
         }
       }
@@ -7465,6 +8074,7 @@
         A.started = false;
         ui.setStarted(false);
       }
+      await autoJbLoaded;
       const combinedPrompt = (resumingTurn1 && typeof msg._pendingCombinedPrompt === "string")
         ? msg._pendingCombinedPrompt
         : (allowTools
@@ -7514,6 +8124,19 @@
       if (resumingTurn1 || mintedMtidInPlace) {
         bg({ type: "zs-subagent-heartbeat", subagentId: msg.subagentId, stage: "running_task" }).catch(() => { });
       }
+      const autoJb = autoJbPrompt();
+      if (autoJb) {
+        diag("subagent.autoJb.send", { subagentId: msg.subagentId, chars: autoJb.length });
+        const autoJbBase = await submitAndGetBase(autoJb);
+        const autoJbRes = await waitForResponse(autoJbBase);
+        if (A.stop || autoJbRes.kind === "stopped") return;
+        if (autoJbRes.kind === "fast_fail") {
+          const err = new Error(autoJbRes.error || autoJbRes.errorCode || "Provider error.");
+          if (autoJbRes.errorCode) err.errorCode = autoJbRes.errorCode;
+          err.fastFailed = true;
+          throw err;
+        }
+      }
       const base = await submitAndGetBase(combinedPrompt);
       if (allowTools) rememberSession(P.conversationKey());
       bg({ type: "zs-subagent-submitted", subagentId: msg.subagentId }).catch(() => { });
@@ -7557,7 +8180,50 @@
   try {
     chrome.storage.onChanged.addListener((changes, area) => { if (area === "local") ui.followShown(changes); });
   } catch { /* the next load of the page follows */ }
+  let extensionReloadWatch = null;
+  function extensionContextAlive() {
+    try {
+      return !!(chrome.runtime && chrome.runtime.id && typeof chrome.runtime.getManifest === "function" && chrome.runtime.getManifest());
+    } catch (_) {
+      return false;
+    }
+  }
+  function reloadPageWhenExtensionReloads() {
+    if (extensionReloadWatch) return;
+    let ticks = 0;
+    extensionReloadWatch = setInterval(() => {
+      ticks += 1;
+      if (!extensionContextAlive()) {
+        clearInterval(extensionReloadWatch);
+        extensionReloadWatch = null;
+        try { location.reload(); } catch (_) { }
+        return;
+      }
+      if (ticks > 240) {
+        clearInterval(extensionReloadWatch);
+        extensionReloadWatch = null;
+      }
+    }, 250);
+  }
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg && msg.type === "zs-extension-reload") {
+      const idle = !(A.running || A.starting || A.injecting || A.toolRunning);
+      if (idle) reloadPageWhenExtensionReloads();
+      try { sendResponse && sendResponse({ ok: true, reloading: idle }); } catch (_) { }
+      return;
+    }
+    if (msg && msg.type === "zs-sdd-command") {
+      if (msg.task_id && (!A.taskId || msg.task_id !== A.taskId)) {
+        sendResponse({ ok: false, ignored: true });
+        return true;
+      }
+      if (msg.command === "approve" && ui.handleSlashCommand && A.sddState && A.sddState.active) {
+        const notePart = msg.notes ? ` --notes ${msg.notes}` : "";
+        ui.handleSlashCommand(`/sdd approve${notePart}`);
+      }
+      sendResponse({ ok: true });
+      return true;
+    }
     if (msg && msg.type === "zs-subagent-start") {
       sendResponse({ ok: true, provider: P.id });
       runSubagentTask(msg);
@@ -7801,6 +8467,17 @@
       // Different conversation → recompute from scratch.
       has = markerInDom || (!!path && startedSessions.has(path));
       lastSyncPath = path;
+      if (path && sessionTargetsCache[path]) {
+        A.targetState = (typeof ZSTarget !== "undefined" && ZSTarget.normalizeSessionState)
+          ? ZSTarget.normalizeSessionState(sessionTargetsCache[path])
+          : sessionTargetsCache[path];
+      } else {
+        A.targetState = null;
+      }
+      A.sddState = (path && sddSessionsCache[path]) ? sddSessionsCache[path] : null;
+      refreshActiveToolNames();
+      if (ui.setTarget) ui.setTarget(selectedTargetId);
+      if (ui.renderSddBar) ui.renderSddBar();
     }
     if (has !== A.started) {
       A.started = has;
@@ -8295,21 +8972,35 @@
       return first ? first.text.slice(0, 3000) : "";
     }
 
-    async function send(reason) {
-      const turns = collectTurns();
+    async function send(reason, extraTurns = []) {
+      const turns = collectTurns().concat(extraTurns);
+      const relayLog = (A.relayLog || [])
+        .concat(
+          { role: "note", text: `--- ${P.displayName} worked from here ---` },
+          turns.filter((t) => !t.text.includes("[SNAPGENT HANDOFF"))
+        )
+        .slice(-60)
+        .map((t) => ({ role: t.role, text: t.text.slice(0, 2000) }));
+      const back = reason === "cooldown_over";
       const goal = A.handoffGoal || firstUserGoal(turns);
+      const ownProfile = (A.bridge && A.bridge.profileId) || "";
+      const ownWorker = ownProfile ? `${ownProfile}:${P.id}` : P.id;
       const packet = api.buildPacket({
         fromProvider: P.id,
         fromName: P.displayName,
         reason,
-        target: selectedTargetId,
+        target: effectivePrimary(),
         hop: A.handoffHop || 0,
-        turns,
+        back,
+        turns: back ? relayLog : turns,
         goal,
         lastAction: A.lastError || "",
+        taskId: A.taskId || "",
+        fromWorker: ownWorker,
         maxChars: P.sendCharBudget ? Math.min(P.sendCharBudget - 6000, 14000) : 14000,
       });
       diag("handoff.send", { reason, turns: turns.length, chars: packet.length, hop: A.handoffHop || 0 });
+      const curTarget = A.targetState || resolveCurrentTargetState("");
       const r = await bg({
         type: "zs-handoff-request",
         packet,
@@ -8317,12 +9008,22 @@
         fromProvider: P.id,
         fromName: P.displayName,
         reason,
-        target: selectedTargetId,
+        target: effectivePrimary(),
+        targetMode: curTarget.mode || selectedTargetId,
+        companion: curTarget.companion || null,
+        projectRoot: curTarget.projectRoot || null,
+        sddState: A.sddState || null,
         hop: A.handoffHop || 0,
         chain: A.handoffChain || [P.id],
+        home: A.handoffHome || null,
+        relayLog,
+        images: A.lastImages || null,
+        taskId: A.taskId || "",
       });
       if (r && r.ok) {
-        ui.banner("limit", `Continuing on ${r.to}`, `${P.displayName} ${api.describeReason(reason)}. The task moved to a new ${r.to} tab.`);
+        const where = r.profile_label || r.profile_id || "";
+        ui.banner("limit", `Continuing on ${r.to}`, `${P.displayName} ${api.describeReason(reason)}. The task moved to ${r.to}${where ? ` on ${where}` : " in a new tab"}.`);
+        A.taskId = r.task_id || "";
       } else {
         ui.banner("warn", "Handoff not possible", (r && r.error) || "The extension did not answer.");
       }
@@ -8353,7 +9054,7 @@
             return { ok: false, why: "cancelled" };
           }
         }
-        return await send(reason);
+        return await send(reason, opts.extraTurns);
       } finally {
         offering = false;
       }
@@ -8368,10 +9069,33 @@
       A.handoffHop = Number(r.hop) || 1;
       A.handoffChain = Array.isArray(r.chain) ? r.chain : [P.id];
       A.handoffGoal = r.goal || "";
+      A.handoffHome = r.home || null;
+      A.taskId = r.taskId || r.task_id || "";
+      A.relayLog = Array.isArray(r.relayLog) ? r.relayLog : [];
       if (r.target && r.target !== "none") {
-        selectedTargetId = r.target;
+        const mode = r.targetMode === "auto" ? "auto" : (r.target === "auto" ? "auto" : "pinned");
+        selectedTargetId = mode === "auto" ? "auto" : r.target;
+        A.targetState = {
+          mode,
+          primary: r.target === "auto" ? "none" : r.target,
+          companion: r.companion || null,
+          pendingCompanion: null,
+          projectRoot: r.projectRoot || null,
+          reason: "handoff",
+          fallbackFrom: null,
+          lockedByUser: mode === "pinned",
+          updatedAt: Date.now(),
+        };
+        if (r.target === "auto") A.targetState = resolveCurrentTargetState(r.goal || r.packet || "");
         refreshActiveToolNames();
         if (ui.setTarget) ui.setTarget(selectedTargetId);
+      }
+      if (r.sddState && typeof r.sddState === "object") {
+        const nextSdd = { ...r.sddState };
+        if (!nextSdd.projectRoot && A.targetState && A.targetState.projectRoot) {
+          nextSdd.projectRoot = A.targetState.projectRoot;
+        }
+        saveSddState(nextSdd);
       }
       ui.toast(`Picking up the task from ${r.fromName || r.from || "the previous AI"}…`);
       const t0 = Date.now();
@@ -8389,10 +9113,28 @@
           !editorOk ? `Log in to ${P.displayName}, then reload this tab to continue.` : "Bridge offline. Run start.bat, then reload this tab.");
         return;
       }
-      startSession({ initialUserTask: r.packet });
+      if (!r.sddState && typeof r.packet === "string" && r.packet.trim().startsWith("/") && ui.handleSlashCommand) {
+        if (ui.handleSlashCommand(r.packet)) return;
+      }
+      const images = Array.isArray(r.images) && r.images.length ? r.images : null;
+      const note = images && P.supportsVision
+        ? "\n\n(The previous AI's last screenshot is attached to this message.)" : "";
+      startSession({
+        initialUserTask: r.packet + note,
+        initialImages: images,
+        isSdd: !!(A.sddState && A.sddState.active),
+        preserveTargetState: true,
+      });
     }
 
-    return { offer, claim, collectTurns };
+    function homeReady() {
+      const ownProfile = (A.bridge && A.bridge.profileId) || "";
+      const ownWorker = ownProfile ? `${ownProfile}:${P.id}` : "";
+      return !!(api && prefs && prefs.enabled && (A.handoffHop || 0) < prefs.maxHops
+        && api.homeReady(A.handoffHome, P.id, Date.now(), ownWorker));
+    }
+
+    return { offer, claim, collectTurns, homeReady };
   })();
   setTimeout(() => { handoff.claim().catch(() => { }); }, 1500);
 

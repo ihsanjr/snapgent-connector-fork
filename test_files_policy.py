@@ -44,7 +44,7 @@ def pc(tmp_path):
 
 def level(pc, tool, **arguments):
     root, places = pc
-    full = {k: str(root / v).replace("\\", "/") if k in ("path", "source", "destination") else v
+    full = {k: str(root / v).replace("\\", "/") if k in ("path", "source", "destination", "cwd") else v
             for k, v in arguments.items()}
     return judge(tool, full, places)
 
@@ -112,6 +112,27 @@ def test_ordinary_work_needs_no_approval(pc):
         ("read_file", {"path": "home/system/bin"}), ("list_dir", {"path": "home/AppData/Local"}),
     ]:
         assert level(pc, tool, **args).level == "ok", (tool, args)
+
+
+def test_a_shell_command_always_asks_and_names_the_command(pc):
+    root, _ = pc
+    verdict = level(pc, "run_command", command="echo hello", cwd="home/work")
+    assert verdict.level == "ask" and verdict.category == "destructive_tool"
+    assert "echo hello" in verdict.reason and verdict.paths == (os.path.realpath(root / "home/work"),)
+    default = level(pc, "run_command", command="echo hello")
+    assert default.level == "ask" and default.paths == (os.path.realpath(root / "home"),)
+
+
+@pytest.mark.parametrize("folder", ["home/system", "home/code/agent/data"])
+def test_a_shell_command_never_runs_in_a_closed_place(pc, folder):
+    assert level(pc, "run_command", command="echo no", cwd=folder).level == "never"
+
+
+def test_a_shell_command_in_the_connector_folder_asks_first(pc):
+    root, _ = pc
+    verdict = level(pc, "run_command", command="git status", cwd="home/code/connector")
+    assert verdict.level == "ask" and verdict.category == "destructive_tool"
+    assert "git status" in verdict.reason and verdict.paths == (os.path.realpath(root / "home/code/connector"),)
 
 
 def test_delete_and_overwrite_ask_and_say_what_they_do(pc):

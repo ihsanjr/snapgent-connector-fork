@@ -286,6 +286,8 @@ ok("the queue panel does not throw a shadow over the bar below it", rule("#zs-qu
   ok("... the queue's key opens it with the cursor in its field, with the bar when that is hidden", /msg\.type === "zs-toggle-queue"/.test(main) &&
     /ui\.queue\.toggle\(\)/.test(main) && /function toggleQueue\(\) \{\s*const open = hudHidden \|\| collapsed;\s*showBar\(true\);/.test(main));
   ok("... that does what the hide button does", /msg\.type === "zs-toggle-bar"/.test(main) && /ui\.toggleBar\(\)/.test(main));
+  ok("auto-reload: an idle page reloads itself after the extension reloads",
+    /msg\.type === "zs-extension-reload"/.test(main) && /reloadPageWhenExtensionReloads\(\)/.test(main) && /location\.reload\(\)/.test(main));
   ok("... and the page shows the key that is really set, or where to set one", /type: "zs-shortcut"/.test(main) &&
     /chrome:\/\/extensions\/shortcuts/.test(main));
 }

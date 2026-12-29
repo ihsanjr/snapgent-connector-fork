@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -25,6 +26,9 @@ except ImportError:
     websockets = None
 
 from ai_gateway import AIGateway, start_http_gateway
+import auto_reload
+import handoff_broker as hb
+import ide_mcp
 from native_host import install_native_host, run_native_host_loop
 from snapgent_security import (
     DEFAULT_APPROVER_TOKEN_PATH,
@@ -55,6 +59,18 @@ if getattr(sys, "frozen", False):
 else:
     ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
+TASK_LEDGER_PATH = Path(
+    os.environ.get("ZS_TASK_LEDGER_PATH")
+    or str(Path.home() / ".snapgent" / "task-ledger.json")
+)
+AUTO_JB_PATH = Path(
+    os.environ.get("ZS_AUTO_JB_PATH")
+    or str(Path.home() / ".snapgent" / "auto-jb.json")
+)
+AUTO_JB_MAX_CHARS = 750_000
+AUTO_JB_PRESET_NAME_MAX = 64
+AUTO_JB_PROVIDER_MAX = 24
+HANDOFF_DISPATCH_TIMEOUT_S = 12.0
 LOG_PATH = ROOT / "logs" / "bridge_debug.log"
 HOST = "127.0.0.1"
 HOSTS = ["127.0.0.1", "::1"]
@@ -316,6 +332,23 @@ class MCPServer:
                 log(f"[{self.server_id}] MCP startup failed: {self.error}")
                 await self.stop()
                 return False
+
+    async def refresh_tools(self) -> bool:
+        if not self.alive:
+            return False
+        try:
+            result = await self._request("tools/list", {}, timeout=15)
+            raw_tools = result.get("tools", []) if isinstance(result, dict) else []
+            if not isinstance(raw_tools, list):
+                return False
+            self.tools = [
+                tool for tool in raw_tools
+                if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+            ]
+            return len(self.tools) > 0
+        except Exception as error:
+            log(f"[{self.server_id}] tool list refresh failed: {error}")
+            return False
 
     async def stop(self) -> None:
         process = self.process
@@ -588,7 +621,13 @@ class Bridge:
         self._client_lock = asyncio.Lock()
         self._catalog: List[Dict[str, Any]] = []
         self._last_studio: Optional[bool] = None
+        self._health_cache: Dict[str, Dict[str, Any]] = {}
+        self._health_cache_at: float = 0.0
+        self._health_workspace_sig: Tuple[Tuple[str, float], ...] = ()
+        self._health_lock = asyncio.Lock()
         self.hub = EventHub()
+        self._restart_lock = asyncio.Lock()
+        self.auto_reload_watcher: Optional[auto_reload.Watcher] = None
         # Replay guard state, keyed by a monotonic per-connection token instead of
         # id(websocket): the interpreter reuses an object id after a disconnect, and
         # an entry keyed by it would answer a later, unrelated connection.
@@ -597,6 +636,14 @@ class Bridge:
         self._next_client_token = 0
         self._browser_pending: Dict[str, asyncio.Future] = {}
         self._browser_pending_clients: Dict[str, Any] = {}
+        # Cross-profile handoff broker (Phase 2) and persistent task ledger
+        # (Phase 3). Both are global across every connected Chrome profile.
+        self.worker_cooldowns = hb.WorkerCooldowns()
+        self.task_ledger = hb.TaskLedger(TASK_LEDGER_PATH)
+        self.auto_jb = self._load_auto_jb()
+        self._handoff_pending: Dict[str, asyncio.Future] = {}
+        self._handoff_pending_clients: Dict[str, Any] = {}
+        self.handoff_routing = hb.ROUTING_SAME_PROVIDER_FIRST
         self._pending_approvals: Dict[str, Dict[str, Any]] = {}
         self._insomnia_cmd = Path(
             os.environ.get(
@@ -1000,6 +1047,7 @@ class Bridge:
     async def resolve_tool_approval(self, websocket: Any, request: Dict[str, Any]) -> None:
         request_id = request.get("id")
         meta = self._client_meta.get(websocket, {})
+        reply_type = str(request.get("reply_type") or "approval_decision_ack")
         if not meta.get("can_approve"):
             log(
                 f"[security] rejected approval_decision from non-approver client "
@@ -1008,7 +1056,7 @@ class Bridge:
             await self._send_client(
                 websocket,
                 {
-                    "type": "approval_decision_ack",
+                    "type": reply_type,
                     "id": request_id,
                     "ok": False,
                     "error": "Client is not authorized to resolve approvals (approver token required).",
@@ -1022,7 +1070,7 @@ class Bridge:
             await self._send_client(
                 websocket,
                 {
-                    "type": "approval_decision_ack",
+                    "type": reply_type,
                     "id": request_id,
                     "ok": False,
                     "approval_id": approval_id,
@@ -1036,7 +1084,7 @@ class Bridge:
             await self._send_client(
                 websocket,
                 {
-                    "type": "approval_decision_ack",
+                    "type": reply_type,
                     "id": request_id,
                     "ok": False,
                     "approval_id": approval_id,
@@ -1069,9 +1117,10 @@ class Bridge:
         await self._send_client(
             websocket,
             {
-                "type": "approval_decision_ack",
+                "type": reply_type,
                 "id": request_id,
                 "ok": True,
+                "action": request.get("action", "approve"),
                 "approval_id": approval_id,
                 "approved": approved,
             },
@@ -1117,12 +1166,40 @@ class Bridge:
 
         await asyncio.gather(*(_start_one(server) for server in self.servers.values()))
         self._rebuild_catalog()
+        await self._refresh_health_cache(force=True)
         self._log_health()
 
     async def stop_servers(self) -> None:
         await asyncio.gather(*(server.stop() for server in self.servers.values()))
         self.servers.clear()
         self._catalog = []
+
+    async def restart_servers(self) -> None:
+        """Reload config and respawn every MCP child, serialized with auto-reload."""
+        async with self._restart_lock:
+            await self.stop_servers()
+            self._invalidate_health_cache()
+            await self.start_servers()
+            self._rebuild_catalog()
+            await self._refresh_health_cache(force=True)
+            await self.broadcast(self._connected_message())
+
+    def sync_auto_reload_config(self) -> None:
+        """Ignore a config write this bridge just performed itself."""
+        watcher = self.auto_reload_watcher
+        if watcher is not None:
+            watcher.prime("config")
+
+    async def notify_extension_reload(
+        self, files: List[str], reason: str = ""
+    ) -> None:
+        message = {
+            "type": "extension_reload",
+            "files": list(files)[:20],
+            "reason": reason or "extension files changed",
+        }
+        for websocket, _meta in self.extension_clients():
+            await self._send_client(websocket, message)
 
     def _rebuild_catalog(self) -> None:
         entries = []
@@ -1145,15 +1222,192 @@ class Bridge:
                 }
             )
 
-    def _server_status(self) -> List[Dict[str, Any]]:
-        return [
-            {
-                "id": server.server_id,
-                "alive": bool(server.alive and server.ready),
-                "tools": len(server.tools) if (server.alive and server.ready) else 0,
-            }
-            for server in self.servers.values()
+    HEALTH_CACHE_TTL_S = 5.0
+
+    def _invalidate_health_cache(self) -> None:
+        self._health_cache_at = 0.0
+
+    @staticmethod
+    def _workspace_files_sig() -> Tuple[Tuple[str, float], ...]:
+        base = Path.home() / ".snapgent"
+        candidates = (
+            base / "active-workspace.json",
+            base / "workspaces" / "vscode.json",
+            base / "workspaces" / "antigravity.json",
+        )
+        sig: List[Tuple[str, float]] = []
+        for path in candidates:
+            try:
+                sig.append((path.name, path.stat().st_mtime))
+            except OSError:
+                sig.append((path.name, 0.0))
+        return tuple(sig)
+
+    def _companion_meta_for(self, ide_id: str) -> Optional[Dict[str, Any]]:
+        matches = [
+            meta
+            for meta in self._client_meta.values()
+            if meta.get("client_type") == ide_id
         ]
+        if not matches:
+            return None
+        matches.sort(
+            key=lambda m: (
+                0 if m.get("focused") and m.get("workspace") else (1 if m.get("workspace") else (2 if m.get("focused") else 3)),
+                -float(m.get("last_active_at") or 0.0),
+            )
+        )
+        return matches[0]
+
+    async def _refresh_health_cache(self, force: bool = False) -> None:
+        ws_sig = self._workspace_files_sig()
+        now = time.monotonic()
+        if (
+            not force
+            and self._health_cache_at > 0.0
+            and (now - self._health_cache_at) < self.HEALTH_CACHE_TTL_S
+            and ws_sig == self._health_workspace_sig
+        ):
+            return
+        async with self._health_lock:
+            ws_sig = self._workspace_files_sig()
+            now = time.monotonic()
+            if (
+                not force
+                and self._health_cache_at > 0.0
+                and (now - self._health_cache_at) < self.HEALTH_CACHE_TTL_S
+                and ws_sig == self._health_workspace_sig
+            ):
+                return
+            now_ms = int(time.time() * 1000)
+            new_cache: Dict[str, Dict[str, Any]] = {}
+            for server in list(self.servers.values()):
+                alive = bool(server.alive and server.ready)
+                tools_count = len(server.tools) if alive else 0
+                entry: Dict[str, Any] = {
+                    "ready": bool(alive and tools_count > 0),
+                    "reason": "ready" if (alive and tools_count > 0) else ("no_tools" if alive else "server_down"),
+                    "workspace": None,
+                    "active_file": None,
+                    "focused": False,
+                    "companion_connected": False,
+                    "checked_at": now_ms,
+                }
+                sid = server.server_id
+                if sid in ("vscode", "antigravity"):
+                    meta = self._companion_meta_for(sid)
+                    entry["companion_connected"] = meta is not None
+                    entry["focused"] = bool(meta and meta.get("focused"))
+                    ws_val = meta.get("workspace") if meta else None
+                    af_val = meta.get("active_file") if meta else None
+                    entry["active_file"] = af_val or None
+                    if not ws_val and not (meta and meta.get("workspace_reported")):
+                        try:
+                            resolved_ws = await asyncio.to_thread(ide_mcp.snapgent_active_workspace, sid)
+                        except Exception:
+                            resolved_ws = None
+                        ws_val = resolved_ws.as_posix() if resolved_ws is not None else None
+                    entry["workspace"] = str(ws_val).replace("\\", "/") if ws_val else None
+                    if not alive:
+                        entry["ready"] = False
+                        entry["reason"] = "server_down"
+                    elif tools_count <= 0:
+                        entry["ready"] = False
+                        entry["reason"] = "no_tools"
+                    elif entry["workspace"]:
+                        entry["ready"] = True
+                        entry["reason"] = "workspace_open"
+                    elif entry["companion_connected"]:
+                        entry["ready"] = False
+                        entry["reason"] = "no_workspace_open"
+                    else:
+                        entry["ready"] = False
+                        entry["reason"] = "ide_closed"
+                elif sid == "roblox" and alive:
+                    try:
+                        studio, _studio_app, studio_proc = await self._studio_status()
+                    except Exception:
+                        studio, studio_proc = False, None
+                    if studio is True:
+                        entry["ready"] = True
+                        entry["reason"] = "place_loaded"
+                    elif studio_proc is False:
+                        entry["ready"] = False
+                        entry["reason"] = "studio_closed"
+                    else:
+                        entry["ready"] = False
+                        entry["reason"] = "studio_not_connected"
+                elif sid == "android" and alive:
+                    try:
+                        health = await server._request("snapgent/health", {}, timeout=2)
+                        if isinstance(health, dict):
+                            entry["ready"] = bool(health.get("ready"))
+                            entry["reason"] = str(health.get("reason") or ("ready" if entry["ready"] else "no_device"))
+                        else:
+                            entry["ready"] = False
+                            entry["reason"] = "no_device"
+                    except Exception:
+                        entry["ready"] = False
+                        entry["reason"] = "no_device"
+                new_cache[sid] = entry
+            self._health_cache = new_cache
+            self._health_workspace_sig = ws_sig
+            self._health_cache_at = time.monotonic()
+
+    def _default_subagent_target(self, requested: Any = None) -> str:
+        explicit = str(requested or "").strip()
+        if explicit and explicit.lower() not in ("auto", "none"):
+            return explicit
+        statuses = self._server_status()
+        ide_ready = [
+            sv for sv in statuses
+            if sv["id"] in ("antigravity", "vscode") and sv.get("ready")
+        ]
+        if ide_ready:
+            ide_ready.sort(key=lambda sv: (0 if sv.get("focused") else 1, 0 if sv["id"] == "antigravity" else 1))
+            return ide_ready[0]["id"]
+        if any(sv["id"] == "files" and sv.get("ready") for sv in statuses):
+            return "files"
+        first_alive = next((sv["id"] for sv in statuses if sv.get("alive")), "")
+        return first_alive or "vscode"
+
+    def _server_status(self) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for server in self.servers.values():
+            alive = bool(server.alive and server.ready)
+            tools = len(server.tools) if alive else 0
+            cached = self._health_cache.get(server.server_id)
+            if cached is not None:
+                out.append(
+                    {
+                        "id": server.server_id,
+                        "alive": alive,
+                        "tools": tools,
+                        "ready": bool(alive and tools > 0 and cached.get("ready", False)),
+                        "reason": str(cached.get("reason") or ("ready" if alive else "server_down")) if alive else "server_down",
+                        "workspace": cached.get("workspace"),
+                        "active_file": cached.get("active_file"),
+                        "focused": bool(cached.get("focused", False)),
+                        "companion_connected": bool(cached.get("companion_connected", False)),
+                        "checked_at": int(cached.get("checked_at") or 0),
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        "id": server.server_id,
+                        "alive": alive,
+                        "tools": tools,
+                        "ready": bool(alive and tools > 0),
+                        "reason": "checking" if alive else "server_down",
+                        "workspace": None,
+                        "active_file": None,
+                        "focused": False,
+                        "companion_connected": False,
+                        "checked_at": 0,
+                    }
+                )
+        return out
 
     def _log_health(self) -> None:
         ids = ", ".join(self.servers) or "none"
@@ -1180,6 +1434,9 @@ class Bridge:
             "approval_mode": self.approval_mode,
             "auth_required": bool(self.security.get("requireAuth", True)),
             "pinned_extension_id": PINNED_EXTENSION_ID,
+            "profiles": self.profile_workers(),
+            "worker_cooldowns": self.worker_cooldowns.snapshot(),
+            "handoff_routing": self.handoff_routing,
         }
         if websocket is not None:
             payload["role"] = meta.get("role", "caller")
@@ -1237,8 +1494,12 @@ class Bridge:
             "client_type": inferred_type,
             "client_version": "",
             "profile_id": "",
+            "profile_label": "",
             "capabilities": [],
             "focused": False,
+            "workspace": None,
+            "active_file": None,
+            "workspace_reported": False,
             "origin": origin,
             "connected_at": now,
             "last_active_at": now,
@@ -1302,8 +1563,20 @@ class Bridge:
                     fut = self._browser_pending.pop(req_id, None)
                     if fut and not fut.done():
                         fut.set_result({"ok": False, "error": "Sub-In Connect browser extension disconnected before replying."})
+            for dispatch_id, target_client in list(self._handoff_pending_clients.items()):
+                if target_client is websocket:
+                    self._handoff_pending_clients.pop(dispatch_id, None)
+                    fut = self._handoff_pending.pop(dispatch_id, None)
+                    if fut and not fut.done():
+                        fut.set_result({"ok": False, "error": "Target Chrome profile disconnected before accepting the handoff."})
             self._forget_client(websocket)
             log(f"client disconnected ({meta['client_id']})")
+            if meta.get("client_type") in ("vscode", "antigravity"):
+                self._invalidate_health_cache()
+                await self._refresh_health_cache(force=True)
+                await self.broadcast(self._connected_message())
+            if meta.get("profile_id"):
+                await self.broadcast(self._profiles_message())
 
     def _client_token(self, websocket: Any) -> int:
         """Stable id for one live connection, used to key the replay cache.
@@ -1343,12 +1616,14 @@ class Bridge:
             meta = self._client_meta.get(websocket)
             if meta is not None:
                 ctype = str(request.get("client_type") or "").strip().lower()
-                if ctype in ("extension", "vscode", "antigravity", "snapgent-app"):
+                if ctype in ("extension", "vscode", "antigravity", "snapgent-app", "snapgent-console"):
                     meta["client_type"] = ctype
                 if isinstance(request.get("client_version"), str):
                     meta["client_version"] = request["client_version"].strip()[:40]
                 if isinstance(request.get("profile_id"), str):
                     meta["profile_id"] = request["profile_id"].strip()[:64]
+                if isinstance(request.get("profile_label"), str):
+                    meta["profile_label"] = request["profile_label"].strip()[:64]
                 if isinstance(request.get("capabilities"), list):
                     meta["capabilities"] = [
                         str(c).strip()[:64]
@@ -1357,11 +1632,18 @@ class Bridge:
                     ]
                 if "focused" in request:
                     meta["focused"] = bool(request.get("focused"))
+                if "workspace" in request:
+                    raw_ws = request.get("workspace")
+                    meta["workspace"] = str(raw_ws).strip()[:512] if isinstance(raw_ws, str) and raw_ws.strip() else None
+                    meta["workspace_reported"] = True
+                if "active_file" in request:
+                    raw_af = request.get("active_file")
+                    meta["active_file"] = str(raw_af).strip()[:260] if isinstance(raw_af, str) and raw_af.strip() else None
                 meta["last_active_at"] = time.monotonic()
                 log(
                     f"[client_hello] id={meta.get('client_id')} type={meta.get('client_type')} "
                     f"ver={meta.get('client_version') or '?'} profile={meta.get('profile_id') or '?'} "
-                    f"focused={meta.get('focused')} caps={meta.get('capabilities')}"
+                    f"focused={meta.get('focused')} ws={meta.get('workspace') or '-'} caps={meta.get('capabilities')}"
                 )
             await self._send_client(
                 websocket,
@@ -1375,6 +1657,22 @@ class Bridge:
                     "pending_approvals": self._serialize_pending_approvals() if (meta or {}).get("can_approve") else [],
                 },
             )
+            ctype = (meta or {}).get("client_type")
+            if ctype in ("vscode", "antigravity"):
+                server = self.servers.get(ctype)
+                if (
+                    (meta or {}).get("workspace")
+                    and server is not None
+                    and server.alive
+                    and len(server.tools) == 0
+                ):
+                    if await server.refresh_tools():
+                        self._rebuild_catalog()
+                self._invalidate_health_cache()
+                await self._refresh_health_cache(force=True)
+                await self.broadcast(self._connected_message())
+            if (meta or {}).get("profile_id"):
+                await self.broadcast(self._profiles_message())
         elif kind == "approval_decision":
             await self.resolve_tool_approval(websocket, request)
         elif kind in ("file_changes", "undo_file_change", "empty_file_history"):
@@ -1448,6 +1746,7 @@ class Bridge:
                 },
             )
         elif kind == "list_tools":
+            await self._refresh_health_cache()
             await self._send_client(
                 websocket,
                 {
@@ -1456,6 +1755,8 @@ class Bridge:
                     "id": request_id,
                 },
             )
+        elif kind == "list_profiles":
+            await self._send_client(websocket, {**self._profiles_message(), "id": request_id})
         elif kind == "call_tool":
             await self._call_tool(websocket, request)
         elif kind == "restart_mcp":
@@ -1697,6 +1998,7 @@ class Bridge:
                         "routing": self.gateway.routing,
                     },
                 )
+                self.sync_auto_reload_config()
                 await self.broadcast(self._connected_message())
             except (OSError, json.JSONDecodeError, RuntimeError, ValueError) as error:
                 await self._send_client(
@@ -1747,9 +2049,10 @@ class Bridge:
             keep_awake = bool(request.get("keep_awake", True))
             acquired = await self._insomnia_acquire(int(timeout_s) + 30) if keep_awake else False
             try:
+                await self._refresh_health_cache()
                 res = await self.gateway.run_subagent(
                     task=task,
-                    target_server=str(request.get("target_server") or "vscode"),
+                    target_server=self._default_subagent_target(request.get("target_server")),
                     mcp_servers=self.servers,
                     provider=request.get("provider"),
                     model=request.get("model"),
@@ -1780,9 +2083,10 @@ class Bridge:
             keep_awake = bool(request.get("keep_awake", True))
             acquired = await self._insomnia_acquire(int(timeout_s) + 30) if keep_awake else False
             try:
+                await self._refresh_health_cache()
                 res = await self.gateway.run_subagent_batch(
                     tasks=tasks,
-                    target_server=str(request.get("target_server") or "vscode"),
+                    target_server=self._default_subagent_target(request.get("target_server")),
                     mcp_servers=self.servers,
                     provider=request.get("provider"),
                     model=request.get("model"),
@@ -1829,6 +2133,247 @@ class Bridge:
             self._browser_pending_clients.pop(req_key, None)
             if fut and not fut.done():
                 fut.set_result(request)
+        elif kind == "handoff_request":
+            result = await self._broker_handoff(websocket, request)
+            await self._send_client(
+                websocket,
+                {"type": "handoff_result", "id": request_id, **result},
+            )
+        elif kind == "handoff_dispatch_result":
+            dispatch_key = str(request.get("dispatch_id") or request.get("id") or "")
+            fut = self._handoff_pending.pop(dispatch_key, None)
+            self._handoff_pending_clients.pop(dispatch_key, None)
+            if fut and not fut.done():
+                fut.set_result(request)
+        elif kind == "console_state":
+            meta = self._client_meta.get(websocket, {})
+            await self._refresh_health_cache()
+            await self._send_client(
+                websocket,
+                {
+                    "type": "console_state",
+                    "id": request_id,
+                    "ok": True,
+                    **self._console_snapshot(bool(meta.get("can_approve"))),
+                },
+            )
+        elif kind == "console_action":
+            await self._handle_console_action(websocket, request)
+        elif kind == "get_auto_jb":
+            await self._send_client(
+                websocket,
+                {
+                    "type": "auto_jb_state",
+                    "id": request_id,
+                    "ok": True,
+                    "auto_jb": self.auto_jb,
+                    "summary": self._auto_jb_summary(),
+                },
+            )
+        elif kind == "merge_auto_jb":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "auto_jb_state", "id": request_id, "ok": False, "error": "Approver token required."},
+                )
+                return
+            incoming = request.get("auto_jb") if isinstance(request.get("auto_jb"), dict) else {}
+            state, changed = self._merge_auto_jb(incoming)
+            summary = self._auto_jb_summary(state)
+            if changed:
+                await self.broadcast({"type": "auto_jb_updated", "auto_jb": state, "summary": summary})
+            await self._send_client(
+                websocket,
+                {"type": "auto_jb_state", "id": request_id, "ok": True, "changed": changed, "auto_jb": state, "summary": summary},
+            )
+        elif kind == "delete_auto_jb_preset":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "auto_jb_state", "id": request_id, "ok": False, "error": "Approver token required."},
+                )
+                return
+            preset_name = str(request.get("name") or "").strip()[:AUTO_JB_PRESET_NAME_MAX]
+            if not preset_name:
+                await self._send_client(
+                    websocket,
+                    {"type": "auto_jb_state", "id": request_id, "ok": False, "error": "Preset name is required."},
+                )
+                return
+            state, changed = self._merge_auto_jb({}, removed_presets=[preset_name])
+            summary = self._auto_jb_summary(state)
+            if changed:
+                await self.broadcast({"type": "auto_jb_updated", "auto_jb": state, "summary": summary})
+            await self._send_client(
+                websocket,
+                {"type": "auto_jb_state", "id": request_id, "ok": True, "changed": changed, "auto_jb": state, "summary": summary},
+            )
+        elif kind == "set_auto_jb":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "auto_jb_state", "id": request_id, "ok": False, "error": "Approver token required."},
+                )
+                return
+            patch = request.get("auto_jb") if isinstance(request.get("auto_jb"), dict) else {}
+            removed = request.get("removedPresets") if isinstance(request.get("removedPresets"), list) else []
+            if request.get("merge_presets"):
+                state, changed = self._merge_auto_jb(patch, removed_presets=removed, prefer_incoming=True)
+            else:
+                state = self._update_auto_jb(patch, partial=bool(request.get("partial", False)), removed_presets=removed)
+                changed = True
+            summary = self._auto_jb_summary(state)
+            if changed:
+                await self.broadcast({"type": "auto_jb_updated", "auto_jb": state, "summary": summary})
+            await self._send_client(
+                websocket,
+                {"type": "auto_jb_state", "id": request_id, "ok": True, "changed": changed, "auto_jb": state, "summary": summary},
+            )
+        elif kind == "handoff_status":
+            self.worker_cooldowns.prune()
+            await self._send_client(
+                websocket,
+                {
+                    "type": "handoff_status",
+                    "id": request_id,
+                    "ok": True,
+                    "routing": self.handoff_routing,
+                    "cooldowns": self.worker_cooldowns.snapshot(),
+                    "tasks": self.task_ledger.list(limit=20),
+                },
+            )
+        elif kind == "record_task":
+            meta = self._client_meta.get(websocket, {})
+            sender_profile = str(meta.get("profile_id") or request.get("profile_id") or "default").strip()
+            provider = hb.normalize_provider(request.get("provider"))
+            if not provider:
+                await self._send_client(
+                    websocket,
+                    {"type": "task", "id": request_id, "ok": False, "error": "provider is required."},
+                )
+                return
+            worker = str(request.get("worker_id") or hb.worker_id(sender_profile, provider))
+            home = self._normalize_task_home(request.get("home"), sender_profile)
+            task = self.task_ledger.create(
+                worker_id_value=worker,
+                profile_id=sender_profile,
+                provider=provider,
+                packet=str(request.get("packet") or ""),
+                goal=str(request.get("goal") or ""),
+                target=str(request.get("target") or ""),
+                resolved_target=str(request.get("resolved_target") or ""),
+                sdd=request.get("sdd") if isinstance(request.get("sdd"), dict) else None,
+                chain=hb.normalize_chain(request.get("chain")),
+                home=home,
+                hop=max(1, int(request.get("hop") or 1)),
+                reason=str(request.get("reason") or ""),
+                from_worker_id=str(request.get("from_worker_id") or ""),
+                from_provider=str(request.get("from_provider") or ""),
+                status="running",
+            )
+            await self.broadcast({"type": "task_updated", "task": task})
+            await self._send_client(
+                websocket,
+                {"type": "task", "id": request_id, "ok": True, "task": task},
+            )
+        elif kind == "list_tasks":
+            tasks = self.task_ledger.list(
+                status=str(request.get("status") or "").strip() or None,
+                limit=int(request.get("limit") or 50),
+            )
+            await self._send_client(
+                websocket,
+                {"type": "tasks", "id": request_id, "ok": True, "tasks": tasks},
+            )
+        elif kind == "get_task":
+            task = self.task_ledger.get(str(request.get("task_id") or ""))
+            await self._send_client(
+                websocket,
+                {
+                    "type": "task",
+                    "id": request_id,
+                    "ok": task is not None,
+                    "task": task,
+                    **({"error": "Task not found."} if task is None else {}),
+                },
+            )
+        elif kind == "update_task":
+            task_id = str(request.get("task_id") or "")
+            fields = {
+                key: request.get(key)
+                for key in (
+                    "status", "goal", "target", "resolved_target", "sdd", "chain", "home", "hop",
+                    "reason", "packet",
+                )
+                if key in request
+            }
+            task = self.task_ledger.update(task_id, **fields)
+            if task is not None:
+                await self.broadcast({"type": "task_updated", "task": task})
+            await self._send_client(
+                websocket,
+                {
+                    "type": "task_updated",
+                    "id": request_id,
+                    "ok": task is not None,
+                    "task": task,
+                    **({} if task is not None else {"error": "Task not found."}),
+                },
+            )
+        elif kind == "clear_worker_cooldown":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "handoff_status", "id": request_id, "ok": False, "error": "Approver token required."},
+                )
+                return
+            self.worker_cooldowns.clear(
+                str(request.get("profile_id") or "").strip() or None,
+                str(request.get("provider") or "").strip() or None,
+            )
+            await self.broadcast(self._profiles_message())
+            await self._send_client(
+                websocket,
+                {
+                    "type": "handoff_status",
+                    "id": request_id,
+                    "ok": True,
+                    "routing": self.handoff_routing,
+                    "cooldowns": self.worker_cooldowns.snapshot(),
+                    "tasks": self.task_ledger.list(limit=20),
+                },
+            )
+        elif kind == "set_handoff_routing":
+            meta = self._client_meta.get(websocket, {})
+            if self.security.get("requireAuth", True) and not meta.get("can_approve"):
+                await self._send_client(
+                    websocket,
+                    {"type": "handoff_status", "id": request_id, "ok": False, "error": "Approver token required."},
+                )
+                return
+            requested = str(request.get("routing") or "").strip()
+            if requested != hb.ROUTING_SAME_PROVIDER_FIRST:
+                await self._send_client(
+                    websocket,
+                    {"type": "handoff_status", "id": request_id, "ok": False, "error": "Unsupported handoff routing."},
+                )
+                return
+            self.handoff_routing = requested
+            await self._send_client(
+                websocket,
+                {
+                    "type": "handoff_status",
+                    "id": request_id,
+                    "ok": True,
+                    "routing": self.handoff_routing,
+                    "cooldowns": self.worker_cooldowns.snapshot(),
+                    "tasks": self.task_ledger.list(limit=20),
+                },
+            )
         elif kind in ("stream", "progress"):
             # Fire-and-forget progress frame (from the extension or any client): relay it
             # to every websocket client and to the HTTP /events subscribers. No reply is
@@ -1919,6 +2464,817 @@ class Bridge:
                 found.append((ws, meta))
         return found
 
+    def profile_workers(self) -> List[Dict[str, Any]]:
+        """Connected browser profiles, one row per profile_id.
+
+        Each Chrome profile runs its own extension with its own chrome.storage.local,
+        so profile_id and profile_label differ per profile without another sign-in.
+        Overlapping sockets with the same profile_id are one profile; the focused or
+        most recently active one supplies the label.
+        """
+        rows: Dict[str, Dict[str, Any]] = {}
+        ranks: Dict[str, Tuple[bool, float]] = {}
+        for _ws, meta in self.extension_clients():
+            pid = str(meta.get("profile_id") or "").strip()
+            if not pid:
+                continue
+            rank = (bool(meta.get("focused")), float(meta.get("last_active_at") or 0.0))
+            if pid in ranks and rank <= ranks[pid]:
+                continue
+            ranks[pid] = rank
+            rows[pid] = {
+                "profile_id": pid,
+                "label": str(meta.get("profile_label") or "").strip(),
+                "client_id": str(meta.get("client_id") or ""),
+                "client_version": str(meta.get("client_version") or ""),
+                "focused": rank[0],
+                "can_approve": bool(meta.get("can_approve")),
+            }
+        return sorted(
+            rows.values(),
+            key=lambda row: (
+                not row["focused"],
+                (row["label"] or row["profile_id"]).lower(),
+            ),
+        )
+
+    def _profiles_message(self) -> Dict[str, Any]:
+        return {
+            "type": "profiles",
+            "profiles": self.profile_workers(),
+            "cooldowns": self.worker_cooldowns.snapshot(),
+            "routing": self.handoff_routing,
+        }
+
+    def _find_profile_client(self, profile_id: str, client_id: str = "") -> Tuple[Any, Dict[str, Any]]:
+        """Best live extension socket for one profile (focused, most recent first)."""
+        matches = [
+            (ws, meta)
+            for ws, meta in self.extension_clients()
+            if str(meta.get("profile_id") or "").strip() == profile_id
+        ]
+        if not matches:
+            return None, {}
+        if client_id:
+            for ws, meta in matches:
+                if str(meta.get("client_id") or "") == client_id:
+                    return ws, meta
+        matches.sort(
+            key=lambda pair: (
+                0 if pair[1].get("focused") else 1,
+                0 if "browser_chat_pure_inference" in (pair[1].get("capabilities") or []) else 1,
+                -float(pair[1].get("last_active_at") or 0.0),
+            )
+        )
+        return matches[0]
+
+    def _normalize_task_home(self, home: Any, source_profile: str) -> Optional[Dict[str, Any]]:
+        if not isinstance(home, dict) or not home.get("provider"):
+            return None
+        provider = hb.normalize_provider(home.get("provider"))
+        home_profile = str(home.get("profile_id") or source_profile or "").strip()
+        out = dict(home)
+        out["provider"] = provider
+        out["profile_id"] = home_profile
+        out["worker_id"] = str(home.get("worker_id") or hb.worker_id(home_profile, provider))
+        out["until"] = int(home.get("until") or 0)
+        return out
+
+    async def _broker_handoff(self, websocket: Any, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Route a handoff request to a worker on another connected profile.
+
+        Returns ``{"ok": False, "fallback": True}`` when no other profile can
+        take the task so the calling extension runs its local single-profile
+        flow unchanged.
+        """
+        meta = self._client_meta.get(websocket, {})
+        source_profile = str(meta.get("profile_id") or request.get("profile_id") or "default").strip()
+        packet = request.get("packet")
+        if not isinstance(packet, str) or not packet.strip():
+            return {"ok": False, "error": "Empty handoff packet."}
+        if len(packet) > hb.MAX_PACKET_CHARS:
+            return {"ok": False, "error": "Handoff packet is too large."}
+        from_provider = hb.normalize_provider(request.get("fromProvider") or request.get("from_provider"))
+        reason_text = str(request.get("reason") or "")
+        manual = reason_text == "manual"
+        returning = reason_text == "cooldown_over"
+        if from_provider and not manual and not returning:
+            self.worker_cooldowns.mark(source_profile, from_provider, f"handoff:{reason_text or 'failed'}")
+        source_worker = hb.worker_id(source_profile, from_provider) if from_provider else source_profile
+        previous_task_id = str(request.get("task_id") or "").strip()
+        if previous_task_id:
+            previous = self.task_ledger.get(previous_task_id)
+            if previous and str(previous.get("profile_id") or "") == source_profile:
+                self.task_ledger.update(previous_task_id, status="handed_off")
+                await self._broadcast_task_updated(previous_task_id)
+        hop = max(0, int(request.get("hop") or 0))
+        chain = hb.normalize_chain(request.get("chain"))
+        order = request.get("order") if isinstance(request.get("order"), list) else None
+        target = hb.route_handoff(
+            source_profile=source_profile,
+            from_provider=from_provider,
+            profiles=self.profile_workers(),
+            cooldowns=self.worker_cooldowns.as_map(),
+            chain=chain,
+            order=order,
+            same_provider_first=self.handoff_routing == hb.ROUTING_SAME_PROVIDER_FIRST,
+        )
+        await self.broadcast(self._profiles_message())
+        if not target:
+            return {
+                "ok": False,
+                "fallback": True,
+                "error": "No other Chrome profile is available for a cross-profile handoff.",
+            }
+        target_profile = target["profile_id"]
+        target_provider = target["provider"]
+        target_worker = target["worker_id"]
+        ws, target_meta = self._find_profile_client(target_profile, target.get("client_id", ""))
+        if ws is None:
+            self.worker_cooldowns.mark(target_profile, target_provider, "profile_disconnected")
+            return {
+                "ok": False,
+                "fallback": True,
+                "error": "The selected Chrome profile disconnected.",
+            }
+        home = self._normalize_task_home(request.get("home"), source_profile)
+        next_chain = [prov for prov in chain if prov]
+        if from_provider and from_provider not in next_chain:
+            next_chain.append(from_provider)
+        raw_target = str(request.get("target") or "").strip()
+        raw_companion = request.get("companion")
+        companion_str = str(raw_companion).strip() if isinstance(raw_companion, str) and raw_companion.strip() else ""
+        resolved_target = str(request.get("resolved_target") or "").strip()
+        if not resolved_target and raw_target:
+            resolved_target = f"{raw_target}+{companion_str}" if companion_str else raw_target
+        raw_sdd = (
+            request.get("sdd")
+            if isinstance(request.get("sdd"), dict)
+            else (request.get("sddState") if isinstance(request.get("sddState"), dict) else None)
+        )
+        compact_sdd: Optional[Dict[str, Any]] = None
+        if raw_sdd is not None:
+            try:
+                draft_ver = int(raw_sdd.get("draftVersion") or 0)
+            except (TypeError, ValueError):
+                draft_ver = 0
+            compact_sdd = {
+                "active": bool(raw_sdd.get("active", False)),
+                "stage": str(raw_sdd.get("stage") or "").strip()[:40],
+                "slug": str(raw_sdd.get("slug") or "").strip()[:120],
+                "specPath": str(raw_sdd.get("specPath") or "").strip()[:260],
+                "draftVersion": draft_ver,
+            }
+        target_mode = str(request.get("targetMode") or "").strip()
+        project_root = request.get("projectRoot")
+        task = self.task_ledger.create(
+            worker_id_value=target_worker,
+            profile_id=target_profile,
+            provider=target_provider,
+            packet=packet,
+            goal=str(request.get("goal") or ""),
+            target=raw_target,
+            resolved_target=resolved_target,
+            sdd=compact_sdd,
+            targetMode=target_mode,
+            companion=raw_companion,
+            projectRoot=project_root,
+            chain=next_chain,
+            home=home,
+            hop=hop + 1,
+            reason=reason_text,
+            from_worker_id=source_worker,
+            from_provider=from_provider,
+            status="dispatching",
+        )
+        dispatch_id = f"hdispatch_{secrets.token_hex(6)}"
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._handoff_pending[dispatch_id] = fut
+        self._handoff_pending_clients[dispatch_id] = ws
+        frame = {
+            "type": "handoff_dispatch",
+            "id": dispatch_id,
+            "dispatch_id": dispatch_id,
+            "task_id": task["task_id"],
+            "provider": target_provider,
+            "fromProvider": from_provider,
+            "fromName": str(request.get("fromName") or from_provider or "previous AI"),
+            "reason": reason_text,
+            "packet": packet,
+            "goal": str(request.get("goal") or ""),
+            "target": raw_target,
+            "resolved_target": resolved_target,
+            "targetMode": target_mode,
+            "companion": raw_companion,
+            "projectRoot": project_root,
+            "sdd": compact_sdd,
+            "sddState": raw_sdd,
+            "hop": hop,
+            "chain": next_chain,
+            "home": home,
+            "relayLog": request.get("relayLog") if isinstance(request.get("relayLog"), list) else [],
+            "images": request.get("images") if isinstance(request.get("images"), list) else None,
+            "from_worker_id": source_worker,
+            "from_profile_id": source_profile,
+            "task_home_worker": target_worker,
+        }
+        log(
+            f"[handoff] {source_worker} -> {target_worker} "
+            f"reason={reason_text or '?'} hop={hop + 1} task={task['task_id']}"
+        )
+        await self._send_client(ws, frame)
+        try:
+            reply = await asyncio.wait_for(fut, timeout=HANDOFF_DISPATCH_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            self._handoff_pending.pop(dispatch_id, None)
+            self._handoff_pending_clients.pop(dispatch_id, None)
+            self.worker_cooldowns.mark(target_profile, target_provider, "dispatch_timeout")
+            self.task_ledger.update(task["task_id"], status="failed", reason=reason_text)
+            await self._broadcast_task_updated(task["task_id"])
+            return {
+                "ok": False,
+                "fallback": True,
+                "error": f"{target_provider} on {target_profile} did not accept the handoff in time.",
+            }
+        if not isinstance(reply, dict) or not reply.get("ok"):
+            error_text = str((reply or {}).get("error") or "target profile refused the handoff")
+            self.worker_cooldowns.mark(target_profile, target_provider, "dispatch_failed")
+            self.task_ledger.update(task["task_id"], status="failed", reason=reason_text)
+            await self._broadcast_task_updated(task["task_id"])
+            return {"ok": False, "fallback": True, "error": error_text}
+        claimed_hop = int(reply.get("hop") or (hop + 1))
+        updated = self.task_ledger.update(
+            task["task_id"],
+            status="running",
+            hop=claimed_hop,
+            chain=reply.get("chain") if isinstance(reply.get("chain"), list) else next_chain,
+        )
+        await self._broadcast_task_updated(task["task_id"], updated)
+        return {
+            "ok": True,
+            "to": target_provider,
+            "profile_id": target_profile,
+            "profile_label": target.get("label") or "",
+            "worker_id": target_worker,
+            "task_id": task["task_id"],
+            "hop": claimed_hop,
+            "tab_id": reply.get("tabId"),
+            "via": "bridge",
+        }
+
+    async def _broadcast_task_updated(self, task_id: str, task: Optional[Dict[str, Any]] = None) -> None:
+        entry = task or self.task_ledger.get(task_id)
+        if entry is None:
+            return
+        await self.broadcast({"type": "task_updated", "task": entry})
+        await self.broadcast(self._profiles_message())
+
+    def _normalize_auto_jb(self, raw: Any) -> Dict[str, Any]:
+        src = raw if isinstance(raw, dict) else {}
+        content = src.get("content") if isinstance(src.get("content"), str) else ""
+        content = content[:AUTO_JB_MAX_CHARS]
+        presets: List[Dict[str, Any]] = []
+        raw_presets = src.get("presets")
+        if isinstance(raw_presets, list):
+            for item in raw_presets:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()[:AUTO_JB_PRESET_NAME_MAX]
+                pcontent = item.get("content") if isinstance(item.get("content"), str) else ""
+                pcontent = pcontent[:AUTO_JB_MAX_CHARS]
+                if not name or not pcontent.strip():
+                    continue
+                raw_provs = item.get("providers")
+                provs: List[str] = []
+                if isinstance(raw_provs, list):
+                    for pv in raw_provs:
+                        pid = str(pv or "").strip().lower()[:32]
+                        if pid and pid not in provs:
+                            provs.append(pid)
+                        if len(provs) >= AUTO_JB_PROVIDER_MAX:
+                            break
+                entry = {"name": name, "content": pcontent, "providers": provs}
+                if isinstance(item.get("updated_at"), (int, float)) and int(item["updated_at"]) > 0:
+                    entry["updated_at"] = int(item["updated_at"])
+                existing_idx = next((i for i, p in enumerate(presets) if p["name"] == name), -1)
+                if existing_idx >= 0:
+                    presets[existing_idx] = entry
+                else:
+                    presets.append(entry)
+        wanted = str(src.get("activePreset") or "").strip()
+        active_preset = wanted if any(p["name"] == wanted for p in presets) else ""
+        updated_at = int(src.get("updated_at") or 0) if str(src.get("updated_at") or "").isdigit() else 0
+        raw_deleted = src.get("deletedPresets")
+        deleted_presets: List[str] = []
+        if isinstance(raw_deleted, list):
+            for nm in raw_deleted:
+                clean = str(nm or "").strip()[:AUTO_JB_PRESET_NAME_MAX]
+                if clean and clean not in deleted_presets and not any(p["name"] == clean for p in presets):
+                    deleted_presets.append(clean)
+        return {
+            "enabled": src.get("enabled") is not False,
+            "content": content,
+            "presets": presets,
+            "activePreset": active_preset,
+            "updated_at": updated_at,
+            "deletedPresets": deleted_presets,
+        }
+
+    def _auto_jb_summary(self, state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        st = state if isinstance(state, dict) else self.auto_jb
+        return {
+            "enabled": bool(st.get("enabled", True)),
+            "activePreset": str(st.get("activePreset") or ""),
+            "content_chars": len(str(st.get("content") or "")),
+            "updated_at": int(st.get("updated_at") or 0),
+            "presets": [
+                {
+                    "name": p["name"],
+                    "chars": len(p.get("content") or ""),
+                    "providers": list(p.get("providers") or []),
+                }
+                for p in (st.get("presets") or [])
+            ],
+        }
+
+    def _load_auto_jb(self) -> Dict[str, Any]:
+        try:
+            if AUTO_JB_PATH.exists():
+                data = json.loads(AUTO_JB_PATH.read_text(encoding="utf-8"))
+                return self._normalize_auto_jb(data)
+        except Exception as err:
+            log(f"[auto-jb] failed to load {AUTO_JB_PATH}: {err}")
+        return self._normalize_auto_jb(None)
+
+    def _save_auto_jb(self, state: Dict[str, Any]) -> None:
+        try:
+            AUTO_JB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = AUTO_JB_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, AUTO_JB_PATH)
+        except Exception as err:
+            log(f"[auto-jb] failed to save {AUTO_JB_PATH}: {err}")
+
+    def _update_auto_jb(
+        self,
+        patch: Dict[str, Any],
+        *,
+        partial: bool = False,
+        removed_presets: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        now_ms = int(time.time() * 1000)
+        removed = {
+            str(n or "").strip()[:AUTO_JB_PRESET_NAME_MAX]
+            for n in (removed_presets or [])
+            if str(n or "").strip()
+        }
+        if partial:
+            merged = dict(self.auto_jb)
+            if "enabled" in patch:
+                merged["enabled"] = bool(patch["enabled"])
+            if "activePreset" in patch:
+                merged["activePreset"] = str(patch["activePreset"] or "").strip()
+            if "content" in patch and isinstance(patch["content"], str):
+                merged["content"] = patch["content"]
+            if "presets" in patch and isinstance(patch["presets"], list):
+                merged["presets"] = patch["presets"]
+            merged["updated_at"] = now_ms
+            deleted = set(self.auto_jb.get("deletedPresets") or []) | removed
+            merged["deletedPresets"] = sorted(deleted)
+            state = self._normalize_auto_jb(merged)
+        else:
+            raw = dict(patch)
+            raw["updated_at"] = int(raw.get("updated_at") or now_ms)
+            deleted = set(self.auto_jb.get("deletedPresets") or []) | removed
+            # Explicit save with a preset name un-deletes that name.
+            incoming_names = {
+                str(p.get("name") or "").strip()
+                for p in (raw.get("presets") or [])
+                if isinstance(p, dict)
+            }
+            raw["deletedPresets"] = sorted(deleted - incoming_names)
+            state = self._normalize_auto_jb(raw)
+            if state["updated_at"] <= 0:
+                state["updated_at"] = now_ms
+        self.auto_jb = state
+        self._save_auto_jb(state)
+        return state
+
+    def _merge_auto_jb(
+        self,
+        incoming_raw: Dict[str, Any],
+        *,
+        removed_presets: Optional[List[str]] = None,
+        prefer_incoming: bool = False,
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Union presets across Chrome profiles without losing any profile's presets.
+
+        Explicit removals (``removed_presets``) become tombstones in ``deletedPresets``
+        so another profile with an older snapshot will not resurrect a deleted preset.
+        """
+        now_ms = int(time.time() * 1000)
+        cur = self._normalize_auto_jb(self.auto_jb)
+        inc = self._normalize_auto_jb(incoming_raw)
+        removed = {
+            str(n or "").strip()[:AUTO_JB_PRESET_NAME_MAX]
+            for n in (removed_presets or [])
+            if str(n or "").strip()
+        }
+        changed = False
+        by_name: Dict[str, Dict[str, Any]] = {p["name"]: dict(p) for p in cur["presets"]}
+        deleted = set(cur.get("deletedPresets") or []) | removed
+        for nm in list(removed):
+            if nm in by_name:
+                by_name.pop(nm, None)
+                changed = True
+
+        inc_stamp = int(inc.get("updated_at") or 0)
+        cur_stamp = int(cur.get("updated_at") or 0)
+        for p in inc["presets"]:
+            name = p["name"]
+            if name in deleted:
+                if prefer_incoming:
+                    deleted.discard(name)
+                else:
+                    continue
+            if name not in by_name:
+                entry = dict(p)
+                entry.setdefault("updated_at", inc_stamp or now_ms)
+                by_name[name] = entry
+                changed = True
+                continue
+            existing = by_name[name]
+            p_at = int(p.get("updated_at") or inc_stamp or 0)
+            e_at = int(existing.get("updated_at") or cur_stamp or 0)
+            differs = (existing.get("content") != p.get("content") or existing.get("providers") != p.get("providers"))
+            if differs and (prefer_incoming or p_at > e_at or (p_at == e_at and len(p.get("providers") or []) > len(existing.get("providers") or []))):
+                entry = dict(p)
+                entry["updated_at"] = p_at or now_ms
+                by_name[name] = entry
+                changed = True
+
+        enabled = cur["enabled"]
+        content = cur["content"]
+        active = cur["activePreset"]
+        if prefer_incoming:
+            if "enabled" in incoming_raw and inc["enabled"] != enabled:
+                enabled = inc["enabled"]
+                changed = True
+            if "content" in incoming_raw and inc["content"] != content:
+                content = inc["content"]
+                changed = True
+            if "activePreset" in incoming_raw and inc["activePreset"] != active:
+                active = inc["activePreset"]
+                changed = True
+        else:
+            if not content.strip() and inc["content"].strip():
+                content = inc["content"]
+                changed = True
+            if not active and inc["activePreset"] and inc["activePreset"] in by_name:
+                active = inc["activePreset"]
+                changed = True
+
+        if active and active not in by_name:
+            active = ""
+            changed = True
+
+        new_deleted = sorted(n for n in deleted if n and n not in by_name)
+        if new_deleted != cur.get("deletedPresets", []):
+            changed = True
+
+        merged = self._normalize_auto_jb({
+            "enabled": enabled,
+            "content": content,
+            "presets": list(by_name.values()),
+            "activePreset": active,
+            "updated_at": now_ms if changed else cur_stamp,
+            "deletedPresets": new_deleted,
+        })
+        if changed:
+            self.auto_jb = merged
+            self._save_auto_jb(merged)
+        return merged, changed
+
+    async def _dispatch_new_task(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Dispatch a fresh task from the Android console to a chosen AI provider & profile."""
+        provider = hb.normalize_provider(request.get("provider"))
+        if not provider or provider not in hb.PROVIDER_ORDER:
+            return {
+                "ok": False,
+                "error": f"Unknown AI provider: {provider or '(none)'}. Choose one of: {', '.join(hb.PROVIDER_ORDER)}.",
+            }
+        prompt = str(request.get("prompt") or request.get("packet") or "").strip()
+        if not prompt:
+            return {"ok": False, "error": "Task prompt is empty."}
+        if len(prompt) > hb.MAX_PACKET_CHARS:
+            return {"ok": False, "error": "Task prompt is too large."}
+        wanted_profile = str(request.get("profile_id") or "").strip()
+        profiles = self.profile_workers()
+        if not profiles:
+            return {"ok": False, "error": "No Chrome profile is connected to the bridge."}
+        chosen = None
+        if wanted_profile:
+            chosen = next((p for p in profiles if p["profile_id"] == wanted_profile), None)
+            if chosen is None:
+                return {"ok": False, "error": f"Chrome profile '{wanted_profile}' is not connected."}
+        else:
+            chosen = profiles[0]
+        target_profile = chosen["profile_id"]
+        ws, _target_meta = self._find_profile_client(target_profile, chosen.get("client_id", ""))
+        if ws is None:
+            return {"ok": False, "error": f"Chrome profile '{target_profile}' disconnected."}
+        target_worker = hb.worker_id(target_profile, provider)
+        mcp_target = str(request.get("target") or "auto").strip() or "auto"
+        goal = str(request.get("goal") or prompt[:300]).strip()
+        task = self.task_ledger.create(
+            worker_id_value=target_worker,
+            profile_id=target_profile,
+            provider=provider,
+            packet=prompt,
+            goal=goal,
+            target=mcp_target,
+            resolved_target=str(request.get("resolved_target") or ""),
+            sdd=request.get("sdd") if isinstance(request.get("sdd"), dict) else None,
+            chain=[provider],
+            home=None,
+            hop=1,
+            reason="android_dispatch",
+            from_worker_id="android",
+            from_provider="android",
+            status="dispatching",
+        )
+        dispatch_id = f"hdispatch_{secrets.token_hex(6)}"
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._handoff_pending[dispatch_id] = fut
+        self._handoff_pending_clients[dispatch_id] = ws
+        frame = {
+            "type": "handoff_dispatch",
+            "id": dispatch_id,
+            "dispatch_id": dispatch_id,
+            "task_id": task["task_id"],
+            "provider": provider,
+            "fromProvider": "android",
+            "fromName": "Android console",
+            "reason": "manual",
+            "packet": prompt,
+            "goal": goal,
+            "target": mcp_target,
+            "hop": 0,
+            "chain": [provider],
+            "home": None,
+            "relayLog": [],
+            "images": None,
+            "from_worker_id": "android",
+            "from_profile_id": "android",
+            "task_home_worker": target_worker,
+        }
+        log(f"[dispatch] android -> {target_worker} target={mcp_target or 'none'} task={task['task_id']}")
+        await self._send_client(ws, frame)
+        try:
+            reply = await asyncio.wait_for(fut, timeout=HANDOFF_DISPATCH_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            self._handoff_pending.pop(dispatch_id, None)
+            self._handoff_pending_clients.pop(dispatch_id, None)
+            self.task_ledger.update(task["task_id"], status="failed", reason="dispatch_timeout")
+            await self._broadcast_task_updated(task["task_id"])
+            return {"ok": False, "error": f"{provider} on {target_profile} did not accept the task in time."}
+        if not isinstance(reply, dict) or not reply.get("ok"):
+            error_text = str((reply or {}).get("error") or "target profile refused the task")
+            self.task_ledger.update(task["task_id"], status="failed", reason="dispatch_failed")
+            await self._broadcast_task_updated(task["task_id"])
+            return {"ok": False, "error": error_text}
+        updated = self.task_ledger.update(task["task_id"], status="running", hop=int(reply.get("hop") or 1))
+        await self._broadcast_task_updated(task["task_id"], updated)
+        return {
+            "ok": True,
+            "to": provider,
+            "provider": provider,
+            "profile_id": target_profile,
+            "profile_label": chosen.get("label") or "",
+            "worker_id": target_worker,
+            "task_id": task["task_id"],
+            "target": mcp_target,
+            "tab_id": reply.get("tabId"),
+        }
+
+    def _console_snapshot(self, can_approve: bool) -> Dict[str, Any]:
+        """One self-contained state frame for the Android remote console."""
+        self.worker_cooldowns.prune()
+        return {
+            "protocol": "snapgent-console/v1",
+            "bridge_version": BRIDGE_VERSION,
+            "profiles": self.profile_workers(),
+            "tasks": self.task_ledger.list(limit=50),
+            "cooldowns": self.worker_cooldowns.snapshot(),
+            "routing": self.handoff_routing,
+            "providers": list(hb.PROVIDER_ORDER),
+            "targets": sorted(self.servers.keys()),
+            "server_health": self._server_status(),
+            "auto_jb": self._auto_jb_summary(),
+            "approval_mode": self.approval_mode,
+            "emergency_stopped": self.emergency_stopped,
+            "can_approve": bool(can_approve),
+            # Pending approval payloads (arguments preview) are approver-only.
+            "pending_approvals": self._serialize_pending_approvals() if can_approve else [],
+        }
+
+    async def _handle_console_action(self, websocket: Any, request: Dict[str, Any]) -> None:
+        request_id = request.get("id")
+        meta = self._client_meta.get(websocket, {})
+        action = str(request.get("action") or "").strip().lower()
+        if not meta.get("can_approve"):
+            await self._send_client(
+                websocket,
+                {
+                    "type": "console_action_result",
+                    "id": request_id,
+                    "action": action,
+                    "ok": False,
+                    "error": "Approver token required for console actions.",
+                },
+            )
+            return
+        if action == "approve":
+            await self.resolve_tool_approval(
+                websocket,
+                {
+                    "id": request_id,
+                    "reply_type": "console_action_result",
+                    "action": "approve",
+                    "approval_id": request.get("approval_id"),
+                    "args_hash": request.get("args_hash"),
+                    "approved": bool(request.get("approved", False)),
+                },
+            )
+            return
+        if action == "stop":
+            reason = str(request.get("reason") or "Stopped from remote console.")
+            await self.broadcast({"type": "cancel_subagents", "reason": reason})
+            stopped = 0
+            for task in self.task_ledger.list(limit=hb.MAX_LEDGER_ENTRIES):
+                if task.get("status") in ("running", "dispatching", "pending"):
+                    updated = self.task_ledger.update(task["task_id"], status="stopped", reason=reason)
+                    stopped += 1
+                    if updated:
+                        await self.broadcast({"type": "task_updated", "task": updated})
+            await self._send_client(
+                websocket,
+                {
+                    "type": "console_action_result",
+                    "id": request_id,
+                    "action": "stop",
+                    "ok": True,
+                    "stopped_tasks": stopped,
+                },
+            )
+            return
+        if action == "emergency_stop":
+            await self.set_emergency_stop(True, str(request.get("reason") or "Emergency stop from remote console."))
+            await self._send_client(
+                websocket,
+                {
+                    "type": "console_action_result",
+                    "id": request_id,
+                    "action": "emergency_stop",
+                    "ok": True,
+                    "emergency_stopped": self.emergency_stopped,
+                },
+            )
+            return
+        if action == "clear_emergency_stop":
+            await self.set_emergency_stop(False, "")
+            await self._send_client(
+                websocket,
+                {
+                    "type": "console_action_result",
+                    "id": request_id,
+                    "action": "clear_emergency_stop",
+                    "ok": True,
+                    "emergency_stopped": self.emergency_stopped,
+                },
+            )
+            return
+        if action == "dispatch":
+            result = await self._dispatch_new_task(request)
+            await self._send_client(
+                websocket,
+                {"type": "console_action_result", "id": request_id, "action": "dispatch", **result},
+            )
+            return
+        if action == "set_auto_jb":
+            patch: Dict[str, Any] = {}
+            if "enabled" in request:
+                patch["enabled"] = bool(request.get("enabled"))
+            if "activePreset" in request:
+                patch["activePreset"] = str(request.get("activePreset") or "").strip()
+            state = self._update_auto_jb(patch, partial=True)
+            summary = self._auto_jb_summary(state)
+            await self.broadcast({"type": "auto_jb_updated", "auto_jb": state, "summary": summary})
+            await self._send_client(
+                websocket,
+                {
+                    "type": "console_action_result",
+                    "id": request_id,
+                    "action": "set_auto_jb",
+                    "ok": True,
+                    "auto_jb": summary,
+                },
+            )
+            return
+        if action == "clear_cooldown":
+            profile_id = str(request.get("profile_id") or "").strip() or None
+            provider = str(request.get("provider") or "").strip() or None
+            cleared = self.worker_cooldowns.clear(profile_id, provider)
+            await self.broadcast(self._profiles_message())
+            await self._send_client(
+                websocket,
+                {
+                    "type": "console_action_result",
+                    "id": request_id,
+                    "action": "clear_cooldown",
+                    "ok": True,
+                    "cleared": cleared,
+                },
+            )
+            return
+        if action == "sdd_approve":
+            task_id = str(request.get("task_id") or "").strip()
+            notes = str(request.get("notes") or "").strip()[:2000]
+            task = self.task_ledger.get(task_id) if task_id else None
+            if task is None:
+                await self._send_client(
+                    websocket,
+                    {"type": "console_action_result", "id": request_id, "action": "sdd_approve", "ok": False, "error": "Task not found."},
+                )
+                return
+            target_ws, _target_meta = self._find_profile_client(task.get("profile_id") or "")
+            if target_ws is None:
+                await self._send_client(
+                    websocket,
+                    {"type": "console_action_result", "id": request_id, "action": "sdd_approve", "ok": False, "error": "Target Chrome profile is not connected."},
+                )
+                return
+            await self._send_client(target_ws, {
+                "type": "sdd_command",
+                "task_id": task_id,
+                "command": "approve",
+                "notes": notes,
+            })
+            await self._send_client(
+                websocket,
+                {"type": "console_action_result", "id": request_id, "action": "sdd_approve", "ok": True, "task_id": task_id},
+            )
+            return
+        if action == "move":
+            task = self.task_ledger.get(str(request.get("task_id") or ""))
+            if task is None:
+                await self._send_client(
+                    websocket,
+                    {"type": "console_action_result", "id": request_id, "action": "move", "ok": False, "error": "Task not found."},
+                )
+                return
+            task_sdd = task.get("sdd") if isinstance(task.get("sdd"), dict) else None
+            result = await self._broker_handoff(
+                websocket,
+                {
+                    "profile_id": task.get("profile_id") or "",
+                    "packet": task.get("packet") or "",
+                    "goal": task.get("goal") or "",
+                    "fromProvider": task.get("provider") or "",
+                    "fromName": task.get("provider") or "",
+                    "reason": "manual",
+                    "target": task.get("target") or "",
+                    "resolved_target": task.get("resolved_target") or "",
+                    "targetMode": task.get("targetMode") or "",
+                    "companion": task.get("companion"),
+                    "projectRoot": task.get("projectRoot"),
+                    "sdd": task_sdd,
+                    "sddState": task_sdd,
+                    "hop": int(task.get("hop") or 0),
+                    "chain": task.get("chain") or [],
+                    "home": task.get("home"),
+                },
+            )
+            if result.get("ok"):
+                self.task_ledger.update(task["task_id"], status="moved")
+            await self._send_client(
+                websocket,
+                {"type": "console_action_result", "id": request_id, "action": "move", **result},
+            )
+            return
+        await self._send_client(
+            websocket,
+            {
+                "type": "console_action_result",
+                "id": request_id,
+                "action": action,
+                "ok": False,
+                "error": f"Unsupported console action: {action or '(none)'}",
+            },
+        )
+
     async def execute_browser_chat(
         self,
         provider: str,
@@ -1928,10 +3284,19 @@ class Bridge:
         model_preset: str = "",
         thinking_level: str = "",
         reuse_worker: bool = True,
+        profile_id: str = "",
     ) -> Dict[str, Any]:
         async with self._client_lock:
             ext_candidates = self.extension_clients()
+            if profile_id.strip():
+                wanted = profile_id.strip()
+                ext_candidates = [
+                    pair for pair in ext_candidates
+                    if str(pair[1].get("profile_id") or "").strip() == wanted
+                ]
             if ext_candidates:
+                now_ms = int(time.time() * 1000)
+
                 def _ext_sort_key(pair: Tuple[Any, Dict[str, Any]]) -> Tuple[Any, ...]:
                     m = pair[1]
                     has_pure = 0 if "browser_chat_pure_inference" in (m.get("capabilities") or []) else 1
@@ -1939,11 +3304,16 @@ class Bridge:
                     neg_ver = tuple(-n for n in ver)
                     approver_rank = 0 if m.get("can_approve") else 1
                     focused_rank = 0 if m.get("focused") else 1
+                    cooling = 1 if self.worker_cooldowns.cooldown_until(
+                        str(m.get("profile_id") or "default"), provider, now_ms
+                    ) else 0
                     recency = -float(m.get("last_active_at") or 0.0)
-                    return (has_pure, neg_ver, approver_rank, focused_rank, recency)
+                    return (cooling, has_pure, neg_ver, approver_rank, focused_rank, recency)
 
                 ext_candidates.sort(key=_ext_sort_key)
                 client = ext_candidates[0][0]
+            elif profile_id.strip():
+                client = None
             else:
                 # A client that has not said what it is can be an extension. Editors and the app
                 # have no web AI tabs: the chat would wait there for its whole time limit.
@@ -2158,6 +3528,34 @@ class Bridge:
         # call seconds apart is a re-render replay, while the same call later is real
         # work. A caller that really wants the work redone sends "force": true, and
         # two sockets are never answered from each other's results.
+        if self.emergency_stopped:
+            await self._send_client(
+                websocket,
+                {
+                    "type": "tool_result",
+                    "id": request_id,
+                    "ok": False,
+                    "kind": "emergency_stopped",
+                    "error": "Emergency stop is active on the Sub-In Connect bridge. Clear emergency stop before executing tools.",
+                },
+            )
+            return
+        # Isolation: the extension states which server(s) are active for this session
+        # (max 2: primary + companion). Backward compatible with singular `server`.
+        raw_allowed = request.get("allowed_servers")
+        allowed_list: List[str] = []
+        if isinstance(raw_allowed, list) and raw_allowed:
+            for item in raw_allowed:
+                if isinstance(item, str):
+                    sid = item.strip()
+                    if sid and sid not in allowed_list:
+                        allowed_list.append(sid)
+                if len(allowed_list) >= 2:
+                    break
+        else:
+            allowed_one = request.get("server")
+            if isinstance(allowed_one, str) and allowed_one.strip():
+                allowed_list = [allowed_one.strip()]
         turn = request.get("turn")
         if isinstance(turn, str):
             turn = turn.strip() or None
@@ -2165,13 +3563,13 @@ class Bridge:
             turn = None
         try:
             if turn:
-                sig = json.dumps({"n": name, "a": arguments, "t": turn}, sort_keys=True, ensure_ascii=False)
+                sig = json.dumps({"n": name, "a": arguments, "t": turn, "s": allowed_list}, sort_keys=True, ensure_ascii=False)
                 replay_ttl = DUPLICATE_CALL_TTL
             else:
                 # Turnless: identity is the bare call, honoured only for a few
                 # seconds (see TURNLESS_REPLAY_TTL) so a re-render replay is not
                 # turned into a second real execution.
-                sig = json.dumps({"n": name, "a": arguments}, sort_keys=True, ensure_ascii=False)
+                sig = json.dumps({"n": name, "a": arguments, "s": allowed_list}, sort_keys=True, ensure_ascii=False)
                 replay_ttl = TURNLESS_REPLAY_TTL
         except (TypeError, ValueError):
             sig = None
@@ -2199,16 +3597,15 @@ class Bridge:
         # still runs for real.
         self._last_calls.pop(client_key, None)
         server, tool_name = self._resolve_tool(name)
-        # Isolation: the extension states which server is selected. The bridge refuses to
-        # run a tool that belongs to any other server (requests without the field keep
-        # the old behaviour).
-        allowed = request.get("server")
-        if isinstance(allowed, str) and allowed:
+        if allowed_list:
+            allowed_set = set(allowed_list)
             if server is None and "/" not in name:
-                allowed_server = self.servers.get(allowed)
-                if allowed_server and allowed_server.alive and any(t["name"] == name for t in allowed_server.tools):
-                    server, tool_name = allowed_server, name
-            if server is not None and server.server_id != allowed:
+                for sid in allowed_list:
+                    cand = self.servers.get(sid)
+                    if cand and cand.alive and any(t["name"] == name for t in cand.tools):
+                        server, tool_name = cand, name
+                        break
+            if server is not None and server.server_id not in allowed_set:
                 await self._send_client(
                     websocket,
                     {
@@ -2216,7 +3613,7 @@ class Bridge:
                         "id": request_id,
                         "ok": False,
                         "kind": "unknown_tool",
-                        "error": f"MCP tool not available for the selected server: {name}",
+                        "error": f"MCP tool not available for the selected session target(s): {name}",
                     },
                 )
                 return
@@ -2229,18 +3626,6 @@ class Bridge:
                     "ok": False,
                     "kind": "unknown_tool",
                     "error": f"Unknown or unavailable MCP tool: {name}",
-                },
-            )
-            return
-        if self.emergency_stopped:
-            await self._send_client(
-                websocket,
-                {
-                    "type": "tool_result",
-                    "id": request_id,
-                    "ok": False,
-                    "kind": "emergency_stopped",
-                    "error": "Emergency stop is active on the Sub-In Connect bridge. Clear emergency stop before executing tools.",
                 },
             )
             return
@@ -2537,6 +3922,7 @@ class Bridge:
             temp_path = CONFIG_PATH.with_suffix(".json.tmp")
             temp_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             temp_path.replace(CONFIG_PATH)
+            self.sync_auto_reload_config()
             await self.stop_servers()
             await self.start_servers()
             await self._send_client(
@@ -2712,7 +4098,75 @@ async def _serve_bridge(bridge_instance: "Bridge", port: int = PORT) -> Any:
         return await serve(bridge_instance.handle_client, HOST, port, **options)
 
 
-async def run() -> None:
+def _auto_reload_enabled() -> bool:
+    if getattr(sys, "frozen", False):
+        return False
+    if os.environ.get("ZS_DEV_MODE") == "1":
+        return False
+    value = os.environ.get("ZS_AUTO_RELOAD", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+async def _auto_reload_loop(
+    bridge: "Bridge",
+    watcher: auto_reload.Watcher,
+    stop_event: asyncio.Event,
+    restart_flag: Dict[str, bool],
+) -> None:
+    log("auto-reload: watching Python sources, config.json and snapgent-extension/")
+    while not stop_event.is_set():
+        try:
+            await asyncio.sleep(auto_reload.POLL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        changes = watcher.poll()
+        if not changes:
+            continue
+        # Editors often write in two steps (truncate, then write); let the file
+        # settle before restarting anything so the new process reads the final bytes.
+        await asyncio.sleep(auto_reload.SETTLE_SECONDS)
+        late = watcher.poll()
+        if late:
+            changes.add(late)
+
+        if changes.extension:
+            summary = ", ".join(changes.extension[:4])
+            if len(changes.extension) > 4:
+                summary += ", ..."
+            log(f"auto-reload: extension changed ({summary}); reloading extension")
+            await bridge.notify_extension_reload(changes.extension)
+
+        if changes.needs_bridge_restart:
+            names = ", ".join(changes.python[:4])
+            log(f"auto-reload: bridge source changed ({names}); restarting bridge")
+            restart_flag["value"] = True
+            stop_event.set()
+            return
+
+        if changes.python or changes.config:
+            names = list(changes.python)
+            if changes.config:
+                names.append("config.json")
+            summary = ", ".join(names[:4])
+            if len(names) > 4:
+                summary += ", ..."
+            log(f"auto-reload: {summary} changed; restarting MCP servers")
+            deadline = time.monotonic() + 30.0
+            while (
+                bridge.hub.snapshot().get("queue", 0) > 0
+                and time.monotonic() < deadline
+                and not stop_event.is_set()
+            ):
+                await asyncio.sleep(0.25)
+            if stop_event.is_set():
+                return
+            try:
+                await bridge.restart_servers()
+            except Exception as error:
+                log(f"auto-reload: MCP restart failed: {type(error).__name__}: {error}")
+
+
+async def run() -> bool:
     if websockets is None:
         raise RuntimeError(
             "The 'websockets' package is required. Install it with "
@@ -2744,6 +4198,15 @@ async def run() -> None:
         log(f"progress channel disabled: {type(error).__name__}: {error}")
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
+    restart_flag: Dict[str, bool] = {"value": False}
+    watcher = None
+    if _auto_reload_enabled():
+        watcher = auto_reload.Watcher(
+            ROOT,
+            ROOT / "snapgent-extension",
+            CONFIG_PATH,
+        )
+        bridge.auto_reload_watcher = watcher
     async def _startup_then_monitor() -> None:
         # Servers start in parallel after the websocket is already listening;
         # the monitor only begins once the initial startup has finished.
@@ -2754,6 +4217,14 @@ async def run() -> None:
         await _monitor_servers(bridge)
 
     monitor_task = asyncio.create_task(_startup_then_monitor())
+    adb_reverse_task: Optional[asyncio.Task] = None
+    if _auto_adb_reverse_enabled():
+        adb_reverse_task = asyncio.create_task(_auto_adb_reverse_loop(PORT, stop_event))
+    auto_reload_task: Optional[asyncio.Task] = None
+    if watcher is not None:
+        auto_reload_task = asyncio.create_task(
+            _auto_reload_loop(bridge, watcher, stop_event, restart_flag)
+        )
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, stop_event.set)
@@ -2762,8 +4233,14 @@ async def run() -> None:
     try:
         await stop_event.wait()
     finally:
-        monitor_task.cancel()
-        await asyncio.gather(monitor_task, return_exceptions=True)
+        tasks = [monitor_task]
+        if adb_reverse_task is not None:
+            tasks.append(adb_reverse_task)
+        if auto_reload_task is not None:
+            tasks.append(auto_reload_task)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if stream_runner is not None:
             await stream_runner.cleanup()
         server.close()
@@ -2773,6 +4250,7 @@ async def run() -> None:
             await http_server.wait_closed()
         await bridge.stop_servers()
         log("bridge stopped")
+    return bool(restart_flag["value"])
 
 
 async def _monitor_servers(bridge: Bridge) -> None:
@@ -2813,8 +4291,202 @@ async def _monitor_servers(bridge: Bridge) -> None:
         if state != last_state:
             last_state = state
             bridge._rebuild_catalog()
+            bridge._health_cache_at = 0.0
+            await bridge._refresh_health_cache()
             bridge._log_health()
             await bridge.broadcast(bridge._connected_message())
+
+
+def _auto_adb_reverse_enabled() -> bool:
+    raw = os.environ.get("ZS_AUTO_ADB_REVERSE", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _find_adb_bin() -> Optional[str]:
+    try:
+        import android_mcp
+        cand = android_mcp.find_adb()
+    except Exception:
+        cand = shutil.which("adb") or ""
+    if not cand:
+        return None
+    if Path(cand).is_file():
+        return cand
+    return shutil.which(cand)
+
+
+def _adb_recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _adb_send_cmd(sock: socket.socket, cmd: str) -> bytes:
+    payload = cmd.encode("utf-8")
+    sock.sendall(f"{len(payload):04x}".encode("ascii") + payload)
+    return _adb_recv_exact(sock, 4)
+
+
+def _parse_adb_online_serials(devices_text: str) -> List[str]:
+    serials: List[str] = []
+    seen = set()
+    for line in str(devices_text or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            serial = parts[0]
+            if serial not in seen:
+                seen.add(serial)
+                serials.append(serial)
+    serials.sort()
+    return serials
+
+
+def _adb_reverse_has_port(list_text: str, tcp_port: int) -> bool:
+    pattern = re.compile(rf"(?:^|\s)tcp:{int(tcp_port)}\s+tcp:{int(tcp_port)}(?:\s|$)")
+    return any(pattern.search(line) for line in str(list_text or "").splitlines())
+
+
+def _adb_wire_devices(host: str = "127.0.0.1", port: int = 5037, timeout: float = 0.4) -> Optional[List[str]]:
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+    except OSError:
+        return None
+    try:
+        sock.settimeout(timeout)
+        with sock:
+            if _adb_send_cmd(sock, "host:devices") != b"OKAY":
+                return None
+            len_hex = _adb_recv_exact(sock, 4)
+            if len(len_hex) != 4:
+                return None
+            length = int(len_hex.decode("ascii"), 16)
+            if length < 0 or length > 1024 * 1024:
+                return None
+            data = _adb_recv_exact(sock, length) if length else b""
+            return _parse_adb_online_serials(data.decode("utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+
+
+def _adb_wire_reverse_list(
+    serial: str,
+    host: str = "127.0.0.1",
+    port: int = 5037,
+    timeout: float = 0.5,
+) -> Optional[str]:
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+    except OSError:
+        return None
+    try:
+        sock.settimeout(timeout)
+        with sock:
+            if _adb_send_cmd(sock, f"host:transport:{serial}") != b"OKAY":
+                return None
+            if _adb_send_cmd(sock, "reverse:list-forward") != b"OKAY":
+                return None
+            len_hex = _adb_recv_exact(sock, 4)
+            if len(len_hex) != 4:
+                return None
+            length = int(len_hex.decode("ascii"), 16)
+            if length < 0 or length > 1024 * 1024:
+                return None
+            data = _adb_recv_exact(sock, length) if length else b""
+            return data.decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+
+
+def _run_adb_quiet(cmd: List[str], timeout: float = 10.0) -> Tuple[int, str]:
+    kwargs: Dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "check": False,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(cmd, **kwargs)
+        out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+        return int(res.returncode), out
+    except (OSError, subprocess.SubprocessError) as error:
+        return 1, str(error)
+
+
+def _sync_adb_reverse_once(
+    tcp_port: int,
+    adb_bin: str,
+    *,
+    last_start_at: float,
+    now: float,
+    start_retry_s: float = 30.0,
+    wire_devices_fn=_adb_wire_devices,
+    wire_list_fn=_adb_wire_reverse_list,
+    run_adb_fn=_run_adb_quiet,
+) -> Tuple[List[str], float]:
+    serials = wire_devices_fn()
+    if serials is None:
+        if now - last_start_at < start_retry_s:
+            return [], last_start_at
+        rc, _out = run_adb_fn([adb_bin, "start-server"], 10.0)
+        last_start_at = now
+        if rc != 0:
+            return [], last_start_at
+        serials = wire_devices_fn()
+        if serials is None:
+            return [], last_start_at
+    applied: List[str] = []
+    spec = f"tcp:{int(tcp_port)}"
+    for serial in serials:
+        fwd_list = wire_list_fn(serial)
+        if fwd_list is not None and _adb_reverse_has_port(fwd_list, tcp_port):
+            continue
+        rc, _out = run_adb_fn([adb_bin, "-s", serial, "reverse", spec, spec], 5.0)
+        if rc == 0:
+            applied.append(serial)
+    return applied, last_start_at
+
+
+async def _auto_adb_reverse_loop(
+    tcp_port: int,
+    stop_event: asyncio.Event,
+    interval_s: float = 5.0,
+) -> None:
+    adb_bin = _find_adb_bin()
+    if not adb_bin:
+        return
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+        return
+    except asyncio.TimeoutError:
+        pass
+    last_start_at = -1e9
+    while not stop_event.is_set():
+        try:
+            applied, last_start_at = await asyncio.to_thread(
+                _sync_adb_reverse_once,
+                tcp_port,
+                adb_bin,
+                last_start_at=last_start_at,
+                now=time.monotonic(),
+            )
+            for serial in applied:
+                log(f"[adb-reverse] active tcp:{tcp_port} -> {serial}")
+        except Exception as error:
+            log(f"[adb-reverse] warning: {error}")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_s)
+            return
+        except asyncio.TimeoutError:
+            pass
 
 
 def _is_native_host_invocation(argv: List[str]) -> bool:
@@ -2857,8 +4529,16 @@ if __name__ == "__main__":
         print(f"Rotated Sub-In Connect caller and approver tokens in {DEFAULT_TOKEN_PATH.parent}.")
         print("Restart bridge.py / bridge.exe and update any external :17614 API keys.")
         raise SystemExit(0)
+    if "--no-auto-reload" in cli_args:
+        os.environ["ZS_AUTO_RELOAD"] = "0"
     try:
-        asyncio.run(run())
+        restart = asyncio.run(run())
     except (OSError, RuntimeError, ValueError) as error:
         log(f"FATAL: {error}")
         raise SystemExit(1)
+    if restart:
+        if os.environ.get("ZS_BRIDGE_WRAPPER") == "1":
+            log("auto-reload: bridge restarting with updated source")
+            raise SystemExit(75)
+        log("auto-reload: bridge source changed; run start.bat again to reload")
+        raise SystemExit(0)

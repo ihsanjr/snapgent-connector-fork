@@ -110,6 +110,40 @@ def test_work_without_an_editor_and_the_user_decides_about_deleting(tmp_path):
     run(tmp_path, scenario)
 
 
+def test_a_shell_command_runs_only_after_the_users_yes(tmp_path):
+    async def scenario(pc):
+        asked, result = await answered(pc, False, "run_command", command="echo hello-cmd", cwd=pc.at("."))
+        assert asked["server"] == "files" and "echo hello-cmd" in asked["reason"]
+        assert asked["tool"] == "run_command" and not result["ok"]
+        asked, result = await answered(pc, True, "run_command", command="echo hello-cmd", cwd=pc.at("."))
+        assert result["ok"] and "Exit code: 0" in result["text"] and "hello-cmd" in result["text"]
+
+    run(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("mode, asks", [("turbo", False), ("auto_edit", True), ("ask", True)])
+def test_a_shell_command_follows_the_approval_mode(tmp_path, mode, asks):
+    async def scenario(pc):
+        assert (await pc.approver.wait("approval_mode", await pc.approver.send("set_approval_mode", mode=mode)))["ok"]
+        number = await pc.caller.send(
+            "call_tool", name="run_command", server="files",
+            arguments={"command": "echo mode-cmd", "cwd": pc.at(".")},
+        )
+        if asks:
+            request = await pc.approver.wait("approval_request")
+            assert request["tool"] == "run_command" and mode != "turbo"
+            await pc.approver.send(
+                "approval_decision", approval_id=request["approval_id"], args_hash=request["args_hash"], approved=True,
+            )
+        else:
+            auto = await pc.approver.wait("tool_auto_approved")
+            assert auto["tool"] == "run_command" and auto["mode"] == "turbo"
+        result = await pc.caller.wait("tool_result", number)
+        assert result["ok"] and "mode-cmd" in result["text"]
+
+    run(tmp_path, scenario)
+
+
 def test_nobody_is_asked_about_a_call_that_cannot_work(tmp_path):
     async def scenario(pc):
         (pc.work / "a.txt").write_bytes(b"1\n")

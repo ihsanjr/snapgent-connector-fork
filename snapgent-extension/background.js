@@ -22,6 +22,12 @@ if (typeof importScripts === "function" && typeof ZSGuard === "undefined") {
 if (typeof importScripts === "function" && typeof ZSHandoff === "undefined") {
   try { importScripts("core/handoff.js"); } catch (e) { console.warn("handoff.js not loaded:", e); }
 }
+if (typeof importScripts === "function" && typeof ZSTarget === "undefined") {
+  try { importScripts("core/target-resolver.js"); } catch (e) { console.warn("target-resolver.js not loaded:", e); }
+}
+if (typeof importScripts === "function" && typeof ZSSdd === "undefined") {
+  try { importScripts("core/sdd.js"); } catch (e) { console.warn("sdd.js not loaded:", e); }
+}
 
 const PORT = 17613;
 const BASE_WS_URL = `ws://127.0.0.1:${PORT}`;
@@ -33,6 +39,7 @@ const WS_SUBPROTOCOL = "snapgent.v1";
 const BRIDGE_TOKEN_STORAGE_KEY = "zs_bridge_token";
 const BRIDGE_APPROVER_TOKEN_STORAGE_KEY = "zs_bridge_approver_token";
 const PROFILE_ID_STORAGE_KEY = "zs_profile_id";
+const PROFILE_LABEL_STORAGE_KEY = "zs_profile_label";
 const NATIVE_HOST_NAME = "com.snapgent.bridge";
 const EXT_CAPABILITIES = [
   "browser_chat_pure_inference",
@@ -54,6 +61,7 @@ function sendClientHello() {
       client_type: "extension",
       client_version: extVer,
       profile_id: profileId || "default",
+      profile_label: profileLabel,
       focused: windowFocused,
       capabilities: EXT_CAPABILITIES,
     }));
@@ -135,6 +143,92 @@ const SUBAGENT_TIMEOUT_ALARM_PREFIX = "zs-subagent-timeout:";
 const SUBAGENT_STALL_ALARM_PREFIX = "zs-subagent-stall:";
 const WORKER_IDLE_ALARM_PREFIX = "zs-worker-idle:";
 const SUBAGENT_WATCHDOG_ALARM = "zs-subagent-watchdog";
+const AUTO_JB_STORAGE_KEY = "zsAutoJb";
+let lastAutoJbSig = "";
+let applyingRemoteAutoJb = false;
+
+function autoJbSignature(raw) {
+  if (!raw || typeof raw !== "object") return "";
+  try {
+    const presets = Array.isArray(raw.presets)
+      ? raw.presets
+          .filter((p) => p && typeof p.name === "string" && p.name.trim() && typeof p.content === "string" && p.content.trim())
+          .map((p) => ({
+            name: p.name.trim(),
+            content: p.content,
+            providers: Array.isArray(p.providers)
+              ? [...new Set(p.providers.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean))].sort()
+              : [],
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
+    return JSON.stringify({
+      enabled: raw.enabled !== false,
+      activePreset: typeof raw.activePreset === "string" ? raw.activePreset.trim() : "",
+      content: typeof raw.content === "string" ? raw.content : "",
+      presets,
+    });
+  } catch (_) {
+    return "";
+  }
+}
+
+function applyRemoteAutoJb(remote) {
+  if (!remote || typeof remote !== "object") return;
+  const sig = autoJbSignature(remote);
+  if (!sig || sig === lastAutoJbSig) return;
+  lastAutoJbSig = sig;
+  applyingRemoteAutoJb = true;
+  try {
+    const clean = {
+      enabled: remote.enabled !== false,
+      activePreset: typeof remote.activePreset === "string" ? remote.activePreset.trim() : "",
+      content: typeof remote.content === "string" ? remote.content : "",
+      presets: Array.isArray(remote.presets)
+        ? remote.presets.map((p) => ({
+            name: p.name,
+            content: p.content,
+            providers: Array.isArray(p.providers) ? p.providers : [],
+          }))
+        : [],
+    };
+    const done = chrome.storage.local.set({ [AUTO_JB_STORAGE_KEY]: clean });
+    if (done && typeof done.finally === "function") {
+      done.finally(() => { applyingRemoteAutoJb = false; });
+    } else {
+      setTimeout(() => { applyingRemoteAutoJb = false; }, 150);
+    }
+  } catch (_) {
+    applyingRemoteAutoJb = false;
+  }
+}
+
+function pushLocalAutoJb(raw) {
+  if (applyingRemoteAutoJb) return;
+  const sig = autoJbSignature(raw);
+  if (!sig || sig === lastAutoJbSig) return;
+  lastAutoJbSig = sig;
+  if (!ws || ws.readyState !== WebSocket.OPEN || !canApprove) return;
+  try {
+    // Never infer deletions from storage diffs; stale tabs/popups can omit a newly synced
+    // preset. Deletions travel exclusively via explicit zs-auto-jb-delete-preset messages.
+    ws.send(JSON.stringify({
+      type: "set_auto_jb",
+      merge_presets: true,
+      auto_jb: { ...raw, updated_at: Date.now() },
+    }));
+  } catch (_) { }
+}
+
+try {
+  if (chrome.storage && chrome.storage.onChanged && chrome.storage.onChanged.addListener) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !changes || !changes[AUTO_JB_STORAGE_KEY]) return;
+      pushLocalAutoJb(changes[AUTO_JB_STORAGE_KEY].newValue);
+    });
+  }
+} catch (_) { }
+
 const LIFECYCLE_WATCHDOG_INTERVAL_MS = 10000;
 const DEFAULT_BROWSER_PREFS = {
   temporaryPool: true,
@@ -568,6 +662,9 @@ let connected = false;
 let bridgeToken = "";
 let approverToken = "";
 let profileId = "";
+let profileLabel = "";
+let profilesCache = [];
+let tasksCache = [];
 let canApprove = false;
 let bridgeTokenLoaded = false;
 let authNeeded = false;
@@ -582,6 +679,7 @@ let fileTick = 0; // finished commands on "My files": the popup asks for its lis
 let approvalMode = "ask"; // runtime approval mode mirrored from the bridge ("ask" | "auto_edit" | "turbo")
 let reconnectDelay = RECONNECT_MIN;
 let reconnectTimer = null;
+let extensionReloadTimer = null;
 let heartbeatTimer = null;
 let lastMessageAt = 0; // timestamp of the last frame received from the bridge
 let nextId = 1;
@@ -669,6 +767,16 @@ function ensureProfileId(storedId) {
   return gen;
 }
 
+function normalizeProfileLabel(value) {
+  return String(value == null ? "" : value).trim().slice(0, 64);
+}
+
+function workerIdFor(profile, provider) {
+  const pid = String(profile || profileId || "default").trim();
+  const prov = String(provider || "").trim().toLowerCase();
+  return prov ? `${pid}:${prov}` : pid;
+}
+
 function loadStoredBridgeToken() {
   return new Promise((resolve) => {
     try {
@@ -679,7 +787,7 @@ function loadStoredBridgeToken() {
         return;
       }
       chrome.storage.local.get(
-        [BRIDGE_TOKEN_STORAGE_KEY, BRIDGE_APPROVER_TOKEN_STORAGE_KEY, PROFILE_ID_STORAGE_KEY],
+        [BRIDGE_TOKEN_STORAGE_KEY, BRIDGE_APPROVER_TOKEN_STORAGE_KEY, PROFILE_ID_STORAGE_KEY, PROFILE_LABEL_STORAGE_KEY],
         (items) => {
           const stored = items && typeof items[BRIDGE_TOKEN_STORAGE_KEY] === "string"
             ? items[BRIDGE_TOKEN_STORAGE_KEY].trim()
@@ -688,6 +796,7 @@ function loadStoredBridgeToken() {
             ? items[BRIDGE_APPROVER_TOKEN_STORAGE_KEY].trim()
             : "";
           profileId = ensureProfileId(items && items[PROFILE_ID_STORAGE_KEY]);
+          profileLabel = normalizeProfileLabel(items && items[PROFILE_LABEL_STORAGE_KEY]);
           if (stored) bridgeToken = stored;
           if (storedApprover) approverToken = storedApprover;
           if (bridgeToken || approverToken) authNeeded = false;
@@ -835,6 +944,8 @@ function connect() {
     studioProc = null;
     serversCache = [];
     aiProvidersCache = [];
+    profilesCache = [];
+    tasksCache = [];
     routingCache = null;
     gatewayUrl = null;
     bridgeVersion = null;
@@ -1118,7 +1229,35 @@ async function refreshStudioStatus() {
   }
 }
 
+function requestExtensionReload(reason) {
+  if (extensionReloadTimer) return;
+  log("bridge requested an extension reload" + (reason ? ": " + reason : ""));
+  try {
+    chrome.tabs.query({ url: PROVIDER_URLS }, (tabs) => {
+      if ((chrome.runtime && chrome.runtime.lastError) || !Array.isArray(tabs)) return;
+      for (const tab of tabs) {
+        try {
+          const pending = chrome.tabs.sendMessage(tab.id, { type: "zs-extension-reload", reason: reason || "" });
+          if (pending && typeof pending.catch === "function") pending.catch(() => { });
+        } catch (_) { }
+      }
+    });
+  } catch (_) { }
+  extensionReloadTimer = setTimeout(() => {
+    extensionReloadTimer = null;
+    try {
+      if (chrome.runtime && typeof chrome.runtime.reload === "function") chrome.runtime.reload();
+    } catch (e) {
+      log("extension reload failed", e);
+    }
+  }, 200);
+}
+
 function handleBridgeMessage(msg) {
+  if (msg.type === "extension_reload") {
+    requestExtensionReload(msg.reason || "");
+    return;
+  }
   if ("studio" in msg && (typeof msg.studio === "boolean" || msg.studio === null)) {
     studioConnected = msg.studio;
   }
@@ -1130,6 +1269,12 @@ function handleBridgeMessage(msg) {
   }
   if (msg.type === "studio_status") {
     resolvePending(msg.id, { ok: true, studio: studioConnected });
+    broadcastStatus();
+    return;
+  }
+  if (msg.type === "profiles") {
+    if (Array.isArray(msg.profiles)) profilesCache = msg.profiles;
+    resolvePending(msg.id, { ok: true, profiles: profilesCache });
     broadcastStatus();
     return;
   }
@@ -1152,6 +1297,7 @@ function handleBridgeMessage(msg) {
     if (Array.isArray(msg.tools)) toolsCache = msg.tools;
     if (Array.isArray(msg.servers)) serversCache = msg.servers;
     if (Array.isArray(msg.ai_providers)) aiProvidersCache = msg.ai_providers;
+    if (Array.isArray(msg.profiles)) profilesCache = msg.profiles;
     if (msg.routing && typeof msg.routing === "object") routingCache = msg.routing;
     if (typeof msg.gateway_url === "string") gatewayUrl = msg.gateway_url;
     broadcastStatus();
@@ -1166,7 +1312,34 @@ function handleBridgeMessage(msg) {
       }
       updateActionBadge();
     }
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (canApprove) {
+        try {
+          chrome.storage.local.get([AUTO_JB_STORAGE_KEY], (r) => {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            const local = r && r[AUTO_JB_STORAGE_KEY];
+            if (local && typeof local === "object") {
+              lastAutoJbSig = autoJbSignature(local);
+              ws.send(JSON.stringify({ type: "merge_auto_jb", auto_jb: local }));
+            } else {
+              ws.send(JSON.stringify({ type: "get_auto_jb" }));
+            }
+          });
+        } catch (_) {
+          try { ws.send(JSON.stringify({ type: "get_auto_jb" })); } catch (__) { }
+        }
+      } else {
+        try { ws.send(JSON.stringify({ type: "get_auto_jb" })); } catch (_) { }
+      }
+    }
     broadcastStatus();
+    return;
+  }
+  if (msg.type === "auto_jb_updated" || (msg.type === "auto_jb_state" && msg.ok)) {
+    const remote = msg.auto_jb;
+    if (remote && typeof remote === "object") {
+      applyRemoteAutoJb(remote);
+    }
     return;
   }
   if (msg.type === "approval_request") {
@@ -1368,6 +1541,58 @@ function handleBridgeMessage(msg) {
     }
     return;
   }
+  if (msg.type === "handoff_result") {
+    resolvePending(msg.id, msg);
+    return;
+  }
+  if (msg.type === "handoff_dispatch") {
+    handleRemoteHandoffDispatch(msg).catch(() => { });
+    return;
+  }
+  if (msg.type === "sdd_command") {
+    try {
+      chrome.tabs.query({}, (tabs) => {
+        for (const t of tabs || []) {
+          if (t && typeof t.id === "number") {
+            chrome.tabs.sendMessage(t.id, {
+              type: "zs-sdd-command",
+              task_id: msg.task_id || "",
+              command: msg.command || "",
+              notes: msg.notes || "",
+            }).catch(() => { });
+          }
+        }
+      });
+    } catch (_) { }
+    return;
+  }
+  if (msg.type === "handoff_status") {
+    if (Array.isArray(msg.tasks)) tasksCache = msg.tasks;
+    resolvePending(msg.id, msg);
+    broadcastStatus();
+    return;
+  }
+  if (msg.type === "tasks") {
+    if (Array.isArray(msg.tasks)) tasksCache = msg.tasks;
+    resolvePending(msg.id, msg);
+    broadcastStatus();
+    return;
+  }
+  if (msg.type === "task") {
+    resolvePending(msg.id, msg);
+    return;
+  }
+  if (msg.type === "task_updated") {
+    if (msg.task && msg.task.task_id) {
+      const idx = tasksCache.findIndex((t) => t && t.task_id === msg.task.task_id);
+      if (idx >= 0) tasksCache[idx] = msg.task;
+      else tasksCache.unshift(msg.task);
+      tasksCache = tasksCache.slice(0, 50);
+    }
+    if (msg.id !== undefined) resolvePending(msg.id, msg);
+    broadcastStatus();
+    return;
+  }
   if (msg.type === "error") {
     resolvePending(msg.id, { ok: false, error: msg.error });
     return;
@@ -1424,7 +1649,7 @@ function getBrowserProviderCooldown(provider) {
 function markBrowserProviderFailure(provider, reason = "", opts = {}) {
   if (!provider) return null;
   const text = String(reason || "");
-  const isRateLimit = /429|rate[\s-]?limit|too many requests|quota|limit reached/i.test(text);
+  const isRateLimit = /429|rate[\s_-]?limit|usage[\s_-]?limit|too many requests|quota|limit reached/i.test(text);
   const defaultMs = isRateLimit ? BROWSER_RATE_LIMIT_COOLDOWN_MS : BROWSER_COOLDOWN_MS;
   const durationMs = Number.isFinite(opts.cooldownMs) && opts.cooldownMs > 0 ? opts.cooldownMs : defaultMs;
   const prev = getBrowserProviderCooldown(provider);
@@ -1541,6 +1766,10 @@ function statusObj(forContentTab = false) {
     activeSubagents: subagentSessions.size,
     subagents: listActiveSubagents(),
     browserCooldowns: listBrowserCooldowns(),
+    profileId,
+    profileLabel,
+    profiles: profilesCache,
+    tasks: tasksCache,
     hasBridgeToken: Boolean(activeWsToken()),
     authNeeded,
     authHalted,
@@ -2562,7 +2791,7 @@ async function spawnSubagentTab(msg, sender) {
         task,
         provider: msg.provider,
         model: msg.model,
-        target_server: msg.target_server || "vscode",
+        target_server: defaultSubagentTarget(msg.target_server),
         allow_tools: msg.allow_tools !== false,
         timeout: timeoutMs,
       },
@@ -2770,7 +2999,7 @@ async function spawnSubagentBatch(msg, sender) {
       temporary: itemTemp,
       timeout_ms: itemTimeout,
       stall_timeout_ms: isObj && typeof item.stall_timeout_ms === "number" ? item.stall_timeout_ms : defaultStallTimeout,
-      target_server: (isObj && item.target_server) || msg.target_server || "vscode",
+      target_server: defaultSubagentTarget((isObj && item.target_server) || msg.target_server),
       allow_tools: isObj && typeof item.allow_tools === "boolean" ? item.allow_tools : (msg.allow_tools !== false),
     });
   }
@@ -2790,7 +3019,7 @@ async function spawnSubagentBatch(msg, sender) {
         })),
         provider: defaultProvider,
         model: msg.model,
-        target_server: msg.target_server || "vscode",
+        target_server: defaultSubagentTarget(msg.target_server),
         allow_tools: msg.allow_tools !== false,
         timeout: defaultTimeout,
       },
@@ -2834,7 +3063,22 @@ async function spawnSubagentBatch(msg, sender) {
 const HANDOFF_PREFS_KEY = "zsHandoffPrefs";
 const HANDOFF_TTL_MS = 5 * 60 * 1000;
 const pendingHandoffs = new Map(); // tabId -> packet entry
+const handoffTaskUpdates = new Map(); // tabId -> bridge task_id for pending entries
 const handoffLog = []; // last few handoffs for the popup
+
+function defaultSubagentTarget(requested) {
+  const explicit = typeof requested === "string" ? requested.trim() : "";
+  if (explicit && explicit !== "auto" && explicit !== "none") return explicit;
+  const list = Array.isArray(serversCache) ? serversCache : [];
+  const readyIdes = list.filter((s) => s && (s.id === "antigravity" || s.id === "vscode") && s.alive && s.ready !== false);
+  if (readyIdes.length) {
+    readyIdes.sort((a, b) => (a.focused === b.focused ? (a.id === "antigravity" ? -1 : 1) : (a.focused ? -1 : 1)));
+    return readyIdes[0].id;
+  }
+  if (list.some((s) => s && s.id === "files" && s.alive && s.ready !== false)) return "files";
+  const firstAlive = list.find((s) => s && s.alive && s.id);
+  return (firstAlive && firstAlive.id) || "vscode";
+}
 
 function handoffApi() {
   return typeof ZSHandoff !== "undefined" ? ZSHandoff : null;
@@ -2859,7 +3103,7 @@ function prunePendingHandoffs(now = Date.now()) {
   }
 }
 
-async function startHandoff(msg, sender) {
+async function startLocalHandoff(msg, sender) {
   const api = handoffApi();
   if (!api) return { ok: false, error: "Handoff module is not loaded." };
   const packet = typeof msg.packet === "string" ? msg.packet : "";
@@ -2873,11 +3117,30 @@ async function startHandoff(msg, sender) {
   if (!manual && hop >= prefs.maxHops) {
     return { ok: false, error: `Stopped after ${prefs.maxHops} handoffs in a row.` };
   }
-  if (from && !manual) markBrowserProviderFailure(from, `handoff:${msg.reason || "failed"}`);
+  const homeRaw = msg.home && typeof msg.home === "object" && msg.home.provider
+    ? String(msg.home.provider).toLowerCase()
+    : "";
+  const homeProvider = homeRaw ? (SUBAGENT_PROVIDER_ALIASES[homeRaw] || homeRaw) : "";
+  const homeProfile = String((msg.home && msg.home.profile_id) || profileId || "default");
+  const home = homeRaw
+    ? {
+      provider: homeProvider,
+      until: Number(msg.home.until) || 0,
+      profile_id: homeProfile,
+      worker_id: String((msg.home && msg.home.worker_id) || workerIdFor(homeProfile, homeProvider)),
+    }
+    : null;
+  // A worker on another Chrome profile cannot be reached by opening a tab here.
+  const homeLocal = !home || homeProfile === profileId;
+  const returning = msg.reason === "cooldown_over";
+  if (from && !manual && !returning) markBrowserProviderFailure(from, `handoff:${msg.reason || "failed"}`);
+  const goingHome = !manual && homeLocal && api.homeReady(home, from)
+    && !!SUBAGENT_PROVIDER_URLS[home.provider] && !getBrowserProviderCooldown(home.provider);
+  if (returning && !goingHome) return { ok: false, error: "The original AI is not ready yet." };
   const cooldowns = {};
   for (const [prov, entry] of browserProviderCooldowns) cooldowns[prov] = entry.until;
   const chain = Array.isArray(msg.chain) ? msg.chain.map((x) => String(x).toLowerCase()) : [];
-  const next = api.pickNext({
+  const next = goingHome ? home.provider : api.pickNext({
     order: prefs.order,
     from,
     chain,
@@ -2885,6 +3148,12 @@ async function startHandoff(msg, sender) {
     available: Object.keys(SUBAGENT_PROVIDER_URLS),
   });
   if (!next) return { ok: false, error: "No other AI is available (all tried or cooling down)." };
+  const limited = msg.reason === "rate_limit" || msg.reason === "usage_limit";
+  const cd = getBrowserProviderCooldown(from);
+  const nextHome = goingHome ? null
+    : (homeLocal ? home : null) || (limited && cd
+      ? { provider: from, until: cd.until, profile_id: profileId, worker_id: workerIdFor(profileId, from) }
+      : null);
   const url = SUBAGENT_PROVIDER_URLS[next];
   let tab = null;
   try {
@@ -2901,20 +3170,177 @@ async function startHandoff(msg, sender) {
   const entry = {
     packet,
     target: typeof msg.target === "string" ? msg.target : "",
+    targetMode: typeof msg.targetMode === "string" ? msg.targetMode : "",
+    companion: msg.companion || null,
+    projectRoot: typeof msg.projectRoot === "string" ? msg.projectRoot : null,
+    sddState: msg.sddState && typeof msg.sddState === "object" ? msg.sddState : null,
     goal: typeof msg.goal === "string" ? msg.goal.slice(0, 4000) : "",
     hop: hop + 1,
-    chain: [...new Set([...chain, from, next].filter(Boolean))],
+    chain: goingHome ? [next] : [...new Set([...chain, from, next].filter(Boolean))],
+    home: nextHome,
+    relayLog: Array.isArray(msg.relayLog) ? msg.relayLog.slice(-60) : [],
+    images: Array.isArray(msg.images) ? msg.images.slice(-4) : null,
     from,
     fromName: String(msg.fromName || from || "previous AI"),
     reason: String(msg.reason || ""),
     to: next,
     at: Date.now(),
+    worker_id: workerIdFor(profileId, next),
+    profile_id: profileId,
   };
+  // Record the local handoff in the bridge task ledger so the popup and the
+  // Android console see one chain across every profile.
+  if (connected && ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      const tr = await send({
+        type: "record_task",
+        provider: next,
+        profile_id: profileId,
+        worker_id: entry.worker_id,
+        packet,
+        goal: entry.goal,
+        target: entry.target,
+        resolved_target: entry.companion ? `${entry.target}+${entry.companion}` : entry.target,
+        sdd: entry.sddState ? { slug: entry.sddState.slug, stage: entry.sddState.stage, draftVersion: entry.sddState.draftVersion, specPath: entry.sddState.specPath } : null,
+        chain: entry.chain,
+        home: entry.home,
+        hop: entry.hop,
+        reason: entry.reason,
+        from_provider: from,
+      }, 4000);
+      if (tr && tr.ok && tr.task && tr.task.task_id) entry.taskId = tr.task.task_id;
+    } catch (_) { }
+  }
+  if (entry.taskId) handoffTaskUpdates.set(tab.id, entry.taskId);
   pendingHandoffs.set(tab.id, entry);
-  handoffLog.unshift({ from, to: next, reason: entry.reason, hop: entry.hop, at: entry.at });
+  handoffLog.unshift({
+    from, to: next, reason: entry.reason, hop: entry.hop, at: entry.at,
+    profile_id: profileId, worker_id: entry.worker_id, task_id: entry.taskId || "", via: "local",
+  });
   handoffLog.length = Math.min(handoffLog.length, 10);
   log(`handoff #${entry.hop}: ${from || "?"} -> ${next} (${entry.reason})`);
-  return { ok: true, to: next, tabId: tab.id, hop: entry.hop };
+  return { ok: true, to: next, tabId: tab.id, hop: entry.hop, worker_id: entry.worker_id, task_id: entry.taskId || "" };
+}
+
+// The bridge routes handoffs across Chrome profiles: it picks the target
+// worker, sends `handoff_dispatch` here, and this profile opens the provider
+// tab and claims the task exactly like a local handoff.
+async function handleRemoteHandoffDispatch(msg) {
+  const providerRaw = String(msg.provider || "").toLowerCase();
+  const next = SUBAGENT_PROVIDER_ALIASES[providerRaw] || providerRaw;
+  const dispatchId = String(msg.dispatch_id || msg.id || "");
+  const reply = (payload) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: "handoff_dispatch_result", dispatch_id: dispatchId, id: dispatchId, ...payload }));
+    } catch (_) { }
+  };
+  if (!SUBAGENT_PROVIDER_URLS[next]) {
+    reply({ ok: false, error: `Unknown target AI: ${next || "?"}` });
+    return;
+  }
+  let tab = null;
+  try {
+    tab = await chrome.tabs.create({ url: SUBAGENT_PROVIDER_URLS[next], active: true });
+  } catch (e) {
+    reply({ ok: false, error: `Could not open ${next}: ${String((e && e.message) || e)}` });
+    return;
+  }
+  prunePendingHandoffs();
+  const fromRaw = String(msg.fromProvider || "").toLowerCase();
+  const from = SUBAGENT_PROVIDER_ALIASES[fromRaw] || fromRaw;
+  const chain = Array.isArray(msg.chain) ? msg.chain.map((x) => String(x).toLowerCase()) : [];
+  const hop = Math.max(0, Number(msg.hop) || 0);
+  const entry = {
+    packet: typeof msg.packet === "string" ? msg.packet : "",
+    target: typeof msg.target === "string" ? msg.target : "",
+    targetMode: typeof msg.targetMode === "string" ? msg.targetMode : "",
+    companion: msg.companion || null,
+    projectRoot: typeof msg.projectRoot === "string" ? msg.projectRoot : null,
+    sddState: msg.sddState && typeof msg.sddState === "object" ? msg.sddState : null,
+    goal: typeof msg.goal === "string" ? msg.goal.slice(0, 4000) : "",
+    hop: hop + 1,
+    chain: [...new Set([...chain, from, next].filter(Boolean))],
+    home: msg.home && typeof msg.home === "object" ? msg.home : null,
+    relayLog: Array.isArray(msg.relayLog) ? msg.relayLog.slice(-60) : [],
+    images: Array.isArray(msg.images) ? msg.images.slice(-4) : null,
+    from,
+    fromName: String(msg.fromName || from || "previous AI"),
+    reason: String(msg.reason || ""),
+    to: next,
+    at: Date.now(),
+    taskId: String(msg.task_id || ""),
+    worker_id: String(msg.task_home_worker || workerIdFor(profileId, next)),
+    profile_id: profileId,
+    from_worker_id: String(msg.from_worker_id || ""),
+  };
+  pendingHandoffs.set(tab.id, entry);
+  if (entry.taskId) handoffTaskUpdates.set(tab.id, entry.taskId);
+  handoffLog.unshift({
+    from, to: next, reason: entry.reason, hop: entry.hop, at: entry.at,
+    profile_id: profileId, worker_id: entry.worker_id, task_id: entry.taskId, via: "bridge",
+  });
+  handoffLog.length = Math.min(handoffLog.length, 10);
+  reply({ ok: true, tabId: tab.id, hop: entry.hop, chain: entry.chain, to: next });
+  log(`handoff #${entry.hop} (cross-profile): ${from || "?"} -> ${next}`);
+}
+
+async function startHandoff(msg, sender) {
+  const api = handoffApi();
+  if (!api) return { ok: false, error: "Handoff module is not loaded." };
+  const packet = typeof msg.packet === "string" ? msg.packet : "";
+  if (!packet.trim()) return { ok: false, error: "Empty handoff packet." };
+  const manual = msg.reason === "manual";
+  const prefs = (await loadHandoffPrefs()) || api.normalizePrefs(null);
+  if (!manual && !prefs.enabled) return { ok: false, error: "Auto-handoff is turned off." };
+  const requestedHop = Math.max(0, Number(msg.hop) || 0);
+  if (!manual && requestedHop >= prefs.maxHops) {
+    return { ok: false, error: `Stopped after ${prefs.maxHops} handoffs in a row.` };
+  }
+  if (msg._localOnly !== true && msg.reason !== "cooldown_over" && connected && ws && ws.readyState === WebSocket.OPEN) {
+    const r = await send({
+      type: "handoff_request",
+      packet,
+      goal: typeof msg.goal === "string" ? msg.goal : "",
+      fromProvider: String(msg.fromProvider || ""),
+      fromName: String(msg.fromName || ""),
+      reason: String(msg.reason || ""),
+      target: typeof msg.target === "string" ? msg.target : "",
+      targetMode: typeof msg.targetMode === "string" ? msg.targetMode : "",
+      companion: msg.companion || null,
+      projectRoot: typeof msg.projectRoot === "string" ? msg.projectRoot : null,
+      sddState: msg.sddState && typeof msg.sddState === "object" ? msg.sddState : null,
+      hop: Math.max(0, Number(msg.hop) || 0),
+      chain: Array.isArray(msg.chain) ? msg.chain : [],
+      home: msg.home || null,
+      relayLog: Array.isArray(msg.relayLog) ? msg.relayLog.slice(-60) : [],
+      images: Array.isArray(msg.images) ? msg.images.slice(-4) : null,
+      order: prefs.order,
+      profile_id: profileId,
+      task_id: String(msg.taskId || ""),
+    }, 14000);
+    if (r && r.ok) {
+      handoffLog.unshift({
+        from: String(msg.fromProvider || ""), to: r.to, reason: String(msg.reason || ""),
+        hop: Number(r.hop) || 1, at: Date.now(),
+        profile_id: r.profile_id || "", worker_id: r.worker_id || "", task_id: r.task_id || "", via: "bridge",
+      });
+      handoffLog.length = Math.min(handoffLog.length, 10);
+      return {
+        ok: true,
+        to: r.to,
+        hop: r.hop,
+        task_id: r.task_id,
+        worker_id: r.worker_id,
+        profile_id: r.profile_id,
+        profile_label: r.profile_label,
+        via: "bridge",
+      };
+    }
+    // No other profile answered (single profile, fallback, old bridge): run the
+    // original single-profile handoff so existing behaviour stays intact.
+  }
+  return startLocalHandoff(msg, sender);
 }
 
 function claimHandoff(sender) {
@@ -2923,7 +3349,12 @@ function claimHandoff(sender) {
   if (tabId == null || !pendingHandoffs.has(tabId)) return { ok: false };
   const entry = pendingHandoffs.get(tabId);
   pendingHandoffs.delete(tabId);
-  return { ok: true, ...entry };
+  const taskId = entry.taskId || handoffTaskUpdates.get(tabId) || "";
+  handoffTaskUpdates.delete(tabId);
+  if (taskId && connected && ws && ws.readyState === WebSocket.OPEN) {
+    send({ type: "update_task", task_id: taskId, status: "running" }, 4000).catch(() => { });
+  }
+  return { ok: true, ...entry, taskId };
 }
 
 function requeueHandoff(msg, sender) {
@@ -2941,6 +3372,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(r);
         break;
       }
+      case "zs-auto-jb-delete-preset": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Auto-JB preset deletion is restricted to the privileged extension UI." });
+          break;
+        }
+        const presetName = typeof msg.name === "string" ? msg.name.trim() : "";
+        if (presetName && ws && ws.readyState === WebSocket.OPEN && canApprove) {
+          try { ws.send(JSON.stringify({ type: "delete_auto_jb_preset", name: presetName })); } catch (_) { }
+        }
+        sendResponse({ ok: Boolean(presetName) });
+        break;
+      }
+      case "zs-sdd-council": {
+        const prompt = typeof msg.prompt === "string" ? msg.prompt.trim() : "";
+        if (!prompt) { sendResponse({ ok: false, error: "Council prompt is empty." }); break; }
+        const provider = typeof msg.provider === "string" ? msg.provider.trim() : "";
+        const r = await spawnSubagentTab({
+          task: prompt,
+          provider: provider || undefined,
+          allow_tools: false,
+          auto_close: true,
+          temporary: true,
+          timeout_ms: 120000,
+        }, sender);
+        sendResponse(r);
+        break;
+      }
       case "zs-handoff-request": {
         sendResponse(await startHandoff(msg, sender));
         break;
@@ -2954,7 +3412,36 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case "zs-handoff-status": {
-        sendResponse({ ok: true, prefs: await loadHandoffPrefs(), recent: handoffLog.slice(0, 5) });
+        const status = { ok: true, prefs: await loadHandoffPrefs(), recent: handoffLog.slice(0, 5) };
+        if (connected && ws && ws.readyState === WebSocket.OPEN) {
+          const hs = await send({ type: "handoff_status" }, 4000);
+          if (hs && hs.ok) {
+            if (Array.isArray(hs.cooldowns)) status.cooldowns = hs.cooldowns;
+            if (Array.isArray(hs.tasks)) { tasksCache = hs.tasks; status.tasks = hs.tasks; }
+            if (hs.routing) status.routing = hs.routing;
+          }
+        }
+        sendResponse(status);
+        break;
+      }
+      case "list_tasks": {
+        const r = await send({ type: "list_tasks", status: msg.status || "", limit: msg.limit || 50 }, 5000);
+        if (r && r.ok && Array.isArray(r.tasks)) tasksCache = r.tasks;
+        sendResponse(r && r.ok ? { ok: true, tasks: r.tasks } : { ok: false, error: (r && r.error) || "bridge offline", tasks: tasksCache });
+        break;
+      }
+      case "zs-task-update": {
+        if (!msg.task_id) { sendResponse({ ok: false, error: "task_id is required" }); break; }
+        const r = await send({
+          type: "update_task",
+          task_id: String(msg.task_id),
+          ...(msg.status ? { status: String(msg.status) } : {}),
+          ...(msg.goal ? { goal: String(msg.goal) } : {}),
+          ...(msg.target ? { target: String(msg.target) } : {}),
+          ...(msg.resolved_target ? { resolved_target: String(msg.resolved_target) } : {}),
+          ...(msg.sdd && typeof msg.sdd === "object" ? { sdd: msg.sdd } : {}),
+        }, 5000);
+        sendResponse(r || { ok: false });
         break;
       }
       case "spawn_subagents": {
@@ -3107,6 +3594,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             arguments: msg.arguments,
             timeout: msg.timeout,
             server: msg.server,
+            ...(Array.isArray(msg.allowed_servers) && msg.allowed_servers.length
+              ? { allowed_servers: msg.allowed_servers.slice(0, 2) }
+              : {}),
             turn: msg.turn,
           },
           timeout,
@@ -3187,6 +3677,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         reconnectDelay = RECONNECT_MIN;
         connect();
         sendResponse({ ok: true, hasBridgeToken: Boolean(activeWsToken()) });
+        break;
+      }
+      case "set_profile_label": {
+        if (sender && sender.tab) {
+          sendResponse({ ok: false, error: "Profile names are restricted to the privileged extension UI." });
+          break;
+        }
+        profileLabel = normalizeProfileLabel(msg.label);
+        try {
+          chrome.storage.local.set({ [PROFILE_LABEL_STORAGE_KEY]: profileLabel });
+        } catch (_) { }
+        sendClientHello();
+        broadcastStatus();
+        sendResponse({ ok: true, profileId, profileLabel });
         break;
       }
       case "pair_native_token": {

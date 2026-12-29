@@ -286,6 +286,120 @@ if (hloaded && hbox.out) {
   ok("sendBg passes a real reply through", sendSrc && JSON.stringify(run(fine)) === '{"ok":true}');
 }
 
+// ── 6b. Auto-JB helpers ────────────────────────────────────────────────────
+{
+  const jbSrc = [
+    liftConst("AUTO_JB_MAX_CHARS"),
+    liftConst("AUTO_JB_PRESET_NAME_MAX"),
+    liftConst("AUTO_JB_PROVIDER_MAX"),
+    liftFunction("normalizeAutoJbProviders"),
+    liftFunction("normalizeAutoJbPresets"),
+    liftFunction("upsertAutoJbPreset"),
+    liftFunction("removeAutoJbPreset"),
+    liftFunction("resolveAutoJbContent"),
+    liftFunction("autoJbFromStored"),
+    liftFunction("autoJbSummary"),
+  ].join("\n");
+  const jbBox = {};
+  let jbLoaded = true;
+  try {
+    vm.runInNewContext(jbSrc + "\nthis.out = { AUTO_JB_MAX_CHARS, AUTO_JB_PRESET_NAME_MAX, AUTO_JB_PROVIDER_MAX, normalizeAutoJbProviders, normalizeAutoJbPresets, upsertAutoJbPreset, removeAutoJbPreset, resolveAutoJbContent, autoJbFromStored, autoJbSummary };", jbBox);
+  } catch (e) {
+    jbLoaded = false;
+    console.log("      could not load the Auto-JB helpers: " + e.message);
+  }
+  ok("popup.js defines the Auto-JB helpers", jbLoaded && jbBox.out);
+  if (jbLoaded && jbBox.out) {
+    const {
+      AUTO_JB_MAX_CHARS, AUTO_JB_PRESET_NAME_MAX, normalizeAutoJbProviders, normalizeAutoJbPresets,
+      upsertAutoJbPreset, removeAutoJbPreset, resolveAutoJbContent, autoJbFromStored, autoJbSummary,
+    } = jbBox.out;
+    const empty = autoJbFromStored(null);
+    ok("Auto-JB defaults to enabled, empty content and no presets",
+      empty.enabled === true && empty.content === "" && empty.presets.length === 0 && empty.activePreset === "");
+    const summaryEmpty = autoJbSummary(null);
+    ok("empty Auto-JB says nothing will be injected",
+      summaryEmpty.active === false && /nothing to inject/.test(summaryEmpty.text));
+    const active = autoJbSummary({ enabled: true, content: "RULE" });
+    ok("enabled Auto-JB reports it will inject at session start",
+      active.active === true && active.large === false && /will inject/.test(active.text));
+    const off = autoJbSummary({ enabled: false, content: "RULE" });
+    ok("disabled Auto-JB reports injection is off", off.active === false && /injection is off/.test(off.text));
+    const large = autoJbSummary({ enabled: true, content: "x".repeat(120001) });
+    ok("oversized Auto-JB warns about truncation", large.active === true && large.large === true && /truncate/.test(large.text));
+    const clipped = autoJbFromStored({ enabled: true, content: "y".repeat(AUTO_JB_MAX_CHARS + 10) });
+    ok("Auto-JB content is clamped to AUTO_JB_MAX_CHARS", clipped.content.length === AUTO_JB_MAX_CHARS);
+
+    const one = upsertAutoJbPreset([], "Claude JB", "PERSONA ONE");
+    const two = upsertAutoJbPreset(one, "Gemini JB", "PERSONA TWO");
+    const updated = upsertAutoJbPreset(two, "Claude JB", "PERSONA ONE UPDATED");
+    ok("presets can be saved with names and updated in place",
+      two.length === 2 && updated.length === 2 &&
+      updated[0].name === "Claude JB" && updated[0].content === "PERSONA ONE UPDATED" &&
+      updated[1].name === "Gemini JB");
+    ok("presets ignore blank names and blank content",
+      upsertAutoJbPreset(updated, "   ", "BODY").length === 2 &&
+      upsertAutoJbPreset(updated, "Blank", "   \n ").length === 2);
+    const longName = upsertAutoJbPreset([], "p".repeat(AUTO_JB_PRESET_NAME_MAX + 20), "BODY");
+    ok("preset names are bounded", longName.length === 1 && longName[0].name.length === AUTO_JB_PRESET_NAME_MAX);
+    const without = removeAutoJbPreset(updated, "Claude JB");
+    ok("a preset can be deleted by name", without.length === 1 && without[0].name === "Gemini JB");
+    const dedup = normalizeAutoJbPresets([
+      { name: "A", content: "old" }, { name: "A", content: "new" }, { name: "", content: "skip" },
+    ]);
+    ok("duplicate and incomplete presets are normalised", dedup.length === 1 && dedup[0].content === "new");
+    const stored = autoJbFromStored({ enabled: true, content: "BODY", presets: updated, activePreset: "Claude JB" });
+    ok("stored presets survive the popup round-trip",
+      stored.presets.length === 2 && stored.activePreset === "Claude JB" && stored.content === "BODY");
+    const missing = autoJbFromStored({ presets: updated, activePreset: "Does Not Exist" });
+    ok("a stale active preset falls back to custom", missing.activePreset === "");
+
+    ok("preset target providers are normalised to unique lowercase ids",
+      JSON.stringify(normalizeAutoJbProviders(["Claude", " claude ", "ChatGPT", "", 42])) === '["claude","chatgpt"]');
+    const scoped = upsertAutoJbPreset([], "Claude JB", "CLAUDE PERSONA", ["claude"]);
+    const scoped2 = upsertAutoJbPreset(scoped, "ChatGPT JB", "CHATGPT PERSONA", ["chatgpt"]);
+    ok("a preset stores its target AI list",
+      scoped2.length === 2 && JSON.stringify(scoped2[0].providers) === '["claude"]' &&
+      JSON.stringify(scoped2[1].providers) === '["chatgpt"]');
+    const updatedScoped = upsertAutoJbPreset(scoped2, "Claude JB", "CLAUDE PERSONA 2", ["claude", "gemini"]);
+    ok("updating a preset replaces its target AI list",
+      JSON.stringify(updatedScoped[0].providers) === '["claude","gemini"]' &&
+      updatedScoped[0].content === "CLAUDE PERSONA 2");
+    const keptScoped = upsertAutoJbPreset(scoped2, "Claude JB", "CLAUDE PERSONA 3");
+    ok("updating a preset without a provider argument keeps its targets",
+      JSON.stringify(keptScoped[0].providers) === '["claude"]');
+    const storedScoped = autoJbFromStored({
+      enabled: true, content: "CLAUDE PERSONA", presets: scoped2, activePreset: "Claude JB",
+    });
+    ok("target lists survive the popup round-trip",
+      storedScoped.presets[0].providers.length === 1 && storedScoped.presets[0].providers[0] === "claude");
+    ok("the resolver picks the preset targeting the current AI",
+      resolveAutoJbContent(storedScoped, "chatgpt") === "CHATGPT PERSONA" &&
+      resolveAutoJbContent(storedScoped, "claude") === "CLAUDE PERSONA");
+    ok("the resolver sends nothing on a site no scoped preset targets",
+      resolveAutoJbContent(storedScoped, "gemini") === "");
+    const wildcardState = autoJbFromStored({
+      enabled: true, content: "ALL SITES", presets: [{ name: "All", content: "ALL SITES", providers: [] }],
+      activePreset: "All",
+    });
+    ok("a preset without targets applies on every AI site",
+      resolveAutoJbContent(wildcardState, "gemini") === "ALL SITES" &&
+      resolveAutoJbContent(wildcardState, "claude") === "ALL SITES");
+    const customState = autoJbFromStored({ enabled: true, content: "CUSTOM ONLY", presets: scoped2, activePreset: "" });
+    ok("custom instructions still apply on any AI site",
+      resolveAutoJbContent(customState, "gemini") === "CUSTOM ONLY");
+  }
+  ok("the Auto-JB tab is registered in TABS and wired to chrome.storage.local",
+    /const TABS = \["home", "workers", "autojb", "bridge"\]/.test(src) &&
+    src.includes('chrome.storage.local.get(KEY') && src.includes('chrome.storage.local.set({ [KEY]: state }'));
+  ok("the Auto-JB tab has preset save/load/delete wiring",
+    html.includes('id="autoJbPreset"') && html.includes('id="autoJbPresetName"') &&
+    html.includes('id="autoJbSavePreset"') && html.includes('id="autoJbDeletePreset"') &&
+    html.includes('id="autoJbProviders"') &&
+    src.includes("upsertAutoJbPreset") && src.includes("removeAutoJbPreset") &&
+    src.includes("renderProviders"));
+}
+
 // ── 7. The page itself ─────────────────────────────────────────────────────
 // Both document.getElementById("x") and the $("x") shorthand count.
 const usedIds = [...new Set([...src.matchAll(/(?:getElementById|\$)\("([^"]+)"\)/g)].map((m) => m[1]))];
@@ -297,8 +411,8 @@ ok("the page has a language, a title and the four landmarks",
   /<header/.test(html) && /<nav/.test(html) && /<main/.test(html) && /<footer/.test(html));
 ok("the page has exactly one h1", (html.match(/<h1[\s>]/g) || []).length === 1);
 ok("tabs follow the ARIA tab pattern",
-  /role="tablist"/.test(html) && (html.match(/role="tab"/g) || []).length === 3 &&
-  (html.match(/role="tabpanel"/g) || []).length === 3 && /aria-selected/.test(html) && /aria-controls/.test(html));
+  /role="tablist"/.test(html) && (html.match(/role="tab"/g) || []).length === 4 &&
+  (html.match(/role="tabpanel"/g) || []).length === 4 && /aria-selected/.test(html) && /aria-controls/.test(html));
 const iconButtons = html.match(/<button[^>]*class="[^"]*icon-btn[^"]*"[^>]*>/g) || [];
 ok("every icon-only button has an accessible name",
   iconButtons.length > 0 && iconButtons.every((b) => /aria-label="[^"]+"/.test(b)));
@@ -480,6 +594,42 @@ ok("renderAuth drops the manual flag when the auth state changes",
 ok("the page follows storage changes to the handoff order and the browser prefs",
   /chrome\.storage\.onChanged\.addListener/.test(src) && /zsHandoffPrefs/.test(src) && /zs_browser_prefs/.test(src));
 
+// ── 12. Browser profiles: a label per Chrome profile, no extra sign-in ──────
+{
+  const P = {};
+  let ploaded = false;
+  try {
+    vm.runInNewContext(liftFunction("profileRowView") + "\nthis.out = { profileRowView };", P);
+    ploaded = true;
+  } catch (e) {
+    console.error(e.message);
+  }
+  ok("popup.js defines profileRowView", ploaded && P.out);
+  if (ploaded && P.out) {
+    const view = P.out.profileRowView;
+    const own = view({ profile_id: "prof-a", label: "Claude A", client_version: "3.12.0",
+      focused: true, can_approve: true }, "prof-a");
+    ok("a named profile shows its label, id, version and that it is this profile",
+      own.title === "Claude A" && /prof-a/.test(own.meta) && /v3\.12\.0/.test(own.meta) &&
+      /focused/.test(own.meta) && /approver/.test(own.meta) && /this profile/.test(own.meta));
+    const unnamed = view({ profile_id: "prof-b" }, "prof-a");
+    ok("an unnamed profile falls back to its profile_id and is not marked as this one",
+      unnamed.title === "prof-b" && /prof-b/.test(unnamed.meta) && !/this profile/.test(unnamed.meta));
+  }
+  const htmlCard = /id="profileCard"[\s\S]*?id="profileLabel"[\s\S]*?id="profiles"/.test(html);
+  ok("Workers has a profile card with a name field and the connected profile list", htmlCard);
+  ok("popup.js renders the profile list and saves the name through the background",
+    /renderProfiles\(s\)/.test(src) && /type: "set_profile_label"/.test(src) &&
+    /Each Chrome profile keeps its own ID\. No sign-in needed\./.test(html));
+  const bg = fs.readFileSync(__dirname + "/background.js", "utf8");
+  ok("background.js sends profile_id and profile_label in client_hello and handles profiles frames",
+    /profile_id: profileId \|\| "default"/.test(bg) && /profile_label: profileLabel/.test(bg) &&
+    /msg\.type === "profiles"/.test(bg) && /case "set_profile_label"/.test(bg) &&
+    /profileId,\s*\n\s*profileLabel,?\s*\n\s*profiles: profilesCache,/.test(bg));
+  ok("profile names persist per Chrome profile in chrome.storage.local",
+    /PROFILE_LABEL_STORAGE_KEY = "zs_profile_label"/.test(bg) && /zs_profile_label/.test(bg));
+}
+
 // ── What shows in the chat page: the same switches as in the page's Settings ──
 {
   const main = fs.readFileSync(__dirname + "/core/main.js", "utf8");
@@ -611,7 +761,7 @@ function ratio(a, b) {
   ok("control borders reach 3:1 and text 4.5:1 on every surface, both themes" + (bad.length ? ` (${bad.join("; ")})` : ""), bad.length === 0);
 }
 ok("fields, switches and the chosen mode are outlined with the 3:1 control colour",
-  /select, input\[type="text"\], input\[type="password"\] \{[^}]*border: 1px solid var\(--control\)/.test(html) &&
+  /select, input\[type="text"\], input\[type="password"\], textarea \{[^}]*border: 1px solid var\(--control\)/.test(html) &&
   /input\.switch \{[^}]*background: var\(--control\)/.test(html) &&
   /\.seg-opt input:checked \+ span \{[^}]*box-shadow: 0 0 0 1px var\(--control\)/.test(html) &&
   /\.seg-opt\.turbo input:checked \+ span \{[^}]*box-shadow: 0 0 0 1px var\(--warn\)/.test(html));

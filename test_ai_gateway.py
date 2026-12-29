@@ -60,6 +60,7 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
     tool_name = "echo"
     tool_args = {"message": "hello-from-mcp"}
     call_count = 0
+    last_body = None
 
     def log_message(self, format, *args):
         pass
@@ -68,6 +69,7 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         _MockOpenAIHandler.call_count += 1
+        _MockOpenAIHandler.last_body = body
 
         if _MockOpenAIHandler.fail_once:
             _MockOpenAIHandler.fail_once = False
@@ -129,6 +131,173 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
+def _freecode_sse_body(text="wire-ok", stop_reason="end_turn", extra_events=""):
+    events = [
+        (
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_mock",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "freecode/free",
+                    "content": [],
+                    "usage": {"input_tokens": 3, "output_tokens": 0},
+                },
+            },
+        ),
+        (
+            "content_block_start",
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        ),
+        (
+            "content_block_delta",
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+        ),
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason},
+                "usage": {"output_tokens": 2},
+            },
+        ),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    chunks = []
+    for name, payload in events:
+        chunks.append(f"event: {name}\ndata: {json.dumps(payload)}\n\n")
+    return "".join(chunks) + extra_events
+
+
+def _freecode_json_body(text="wire-ok-json", stop_reason="end_turn", content=None):
+    return json.dumps(
+        {
+            "id": "msg_mock",
+            "type": "message",
+            "role": "assistant",
+            "model": "freecode/free",
+            "content": content if content is not None else [{"type": "text", "text": text}],
+            "stop_reason": stop_reason,
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+        }
+    )
+
+
+class _MockFreeCodeHandler(BaseHTTPRequestHandler):
+    queue = []
+    requests = []
+    gets = []
+    resets = 0
+    health_payload = {
+        "ok": True,
+        "service": "FreecodeWire",
+        "version": "1.0.0",
+        "mode": "rewrite",
+        "port": 4698,
+        "autoJbEnabled": False,
+        "autoJbBytes": 0,
+        "generationsTotal": 0,
+        "generationsRewritten": 0,
+        "retriesTriggered": 0,
+        "verdictsGuarded": 0,
+    }
+
+    def log_message(self, format, *args):
+        pass
+
+    def _send(self, status, content_type, body, headers=None):
+        raw = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        _MockFreeCodeHandler.gets.append(path)
+        if path == "/__wire_health":
+            self._send(200, "application/json", json.dumps(_MockFreeCodeHandler.health_payload))
+            return
+        if path == "/health":
+            payload = {
+                "ok": True,
+                "bridge": "olliecode-freecode",
+                "connected": True,
+                "port": 4698,
+                "models": 2,
+                "wire": {"enabled": True, "retriesTriggered": 0},
+            }
+            self._send(200, "application/json", json.dumps(payload))
+            return
+        self._send(404, "application/json", '{"error":"not found"}')
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length) if length else b""
+        path = self.path.split("?", 1)[0]
+        if path == "/reset":
+            _MockFreeCodeHandler.resets += 1
+            self._send(200, "application/json", '{"ok":true}')
+            return
+        if path in ("/v1/messages", "/messages"):
+            try:
+                parsed = json.loads(raw.decode("utf-8")) if raw else {}
+            except json.JSONDecodeError:
+                parsed = {}
+            _MockFreeCodeHandler.requests.append(
+                {
+                    "path": path,
+                    "headers": {k.lower(): v for k, v in self.headers.items()},
+                    "body": parsed,
+                }
+            )
+            if _MockFreeCodeHandler.queue:
+                spec = _MockFreeCodeHandler.queue.pop(0)
+                self._send(
+                    spec.get("status", 200),
+                    spec.get("content_type", "application/json"),
+                    spec.get("body", ""),
+                    spec.get("headers"),
+                )
+                return
+            self._send(200, "text/event-stream; charset=utf-8", _freecode_sse_body())
+            return
+        self._send(404, "application/json", '{"error":"not found"}')
+
+
+class _MockFreebuffWireHandler(BaseHTTPRequestHandler):
+    payload = {
+        "ok": True,
+        "service": "FreebuffWire",
+        "version": "1.0.0",
+        "mode": "rewrite",
+        "caCert": "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----",
+        "lastAdmissionError": None,
+        "generationsTotal": 0,
+    }
+
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/__wire_health":
+            raw = json.dumps(_MockFreebuffWireHandler.payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
 class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
@@ -149,6 +318,7 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
         _MockOpenAIHandler.tool_name = "echo"
         _MockOpenAIHandler.tool_args = {"message": "hello-from-mcp"}
         _MockOpenAIHandler.call_count = 0
+        _MockOpenAIHandler.last_body = None
 
     def _make_config(self, root: Path, extra=None) -> Path:
         cfg = {
@@ -1924,6 +2094,911 @@ class AIGatewayTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 server.close()
                 await server.wait_closed()
+
+
+class AutoJbFreeCodeIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.openai_server = HTTPServer(("127.0.0.1", 0), _MockOpenAIHandler)
+        cls.openai_port = cls.openai_server.server_address[1]
+        cls.openai_thread = threading.Thread(target=cls.openai_server.serve_forever, daemon=True)
+        cls.openai_thread.start()
+
+        cls.freecode_server = HTTPServer(("127.0.0.1", 0), _MockFreeCodeHandler)
+        cls.freecode_port = cls.freecode_server.server_address[1]
+        cls.freecode_thread = threading.Thread(target=cls.freecode_server.serve_forever, daemon=True)
+        cls.freecode_thread.start()
+
+        cls.freebuff_server = HTTPServer(("127.0.0.1", 0), _MockFreebuffWireHandler)
+        cls.freebuff_port = cls.freebuff_server.server_address[1]
+        cls.freebuff_thread = threading.Thread(target=cls.freebuff_server.serve_forever, daemon=True)
+        cls.freebuff_thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for srv in (cls.openai_server, cls.freecode_server, cls.freebuff_server):
+            srv.shutdown()
+            srv.server_close()
+
+    def setUp(self):
+        _MockOpenAIHandler.fail_once = False
+        _MockOpenAIHandler.fail_status = 503
+        _MockOpenAIHandler.tool_mode = False
+        _MockOpenAIHandler.tool_name = "echo"
+        _MockOpenAIHandler.tool_args = {"message": "hello-from-mcp"}
+        _MockOpenAIHandler.call_count = 0
+        _MockOpenAIHandler.last_body = None
+        _MockFreeCodeHandler.queue = []
+        _MockFreeCodeHandler.requests = []
+        _MockFreeCodeHandler.gets = []
+        _MockFreeCodeHandler.resets = 0
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.xdg = self.tmp / "xdg"
+        (self.xdg / "opencode").mkdir(parents=True)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self._env = mock.patch.dict(os.environ, {}, clear=False)
+        self._env.start()
+        os.environ["XDG_DATA_HOME"] = str(self.xdg)
+        os.environ["HOME"] = str(self.home)
+        os.environ["USERPROFILE"] = str(self.home)
+        os.environ["OLLIECODE_WORKSPACE_DIR"] = ""
+        os.environ["FBW_PORT"] = str(self.freebuff_port)
+        for key in (
+            "OLLIECODE_FREECODE_WIRE",
+            "OLLIECODE_FREECODE_WIRE_RETRY",
+            "OLLIECODE_FREEBUFF_WIRE_PORT",
+            "OLLIECODE_WIRE_CARD_MAX",
+            "OLLIECODE_WIRE_FORCE_CARD",
+        ):
+            os.environ.pop(key, None)
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def _auto_config_path(self) -> Path:
+        return self.xdg / "opencode" / "olliecode-abliterated.json"
+
+    def _write_auto_jb_config(self, payload, bom=True) -> Path:
+        path = self._auto_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(payload, ensure_ascii=False)
+        path.write_text(("\ufeff" + text) if bom else text, encoding="utf-8")
+        return path
+
+    def _write_config(self, extra=None) -> Path:
+        cfg = {
+            "mcpServers": {},
+            "aiProviders": {
+                "primary": {
+                    "type": "openai",
+                    "baseUrl": f"http://127.0.0.1:{self.openai_port}/v1",
+                    "apiKey": "primary-key",
+                    "models": ["model-a"],
+                    "defaultModel": "model-a",
+                    "enabled": True,
+                },
+                "backup": {
+                    "type": "openai",
+                    "baseUrl": f"http://127.0.0.1:{self.openai_port}/v1",
+                    "apiKey": "backup-key",
+                    "models": ["model-b"],
+                    "defaultModel": "model-b",
+                    "enabled": True,
+                },
+            },
+            "routing": {
+                "defaultProvider": "primary",
+                "fallbackChain": ["primary", "backup", "browser:gemini"],
+                "subagentRouting": {"fast": ["primary", "browser:deepseek"]},
+            },
+        }
+        if extra:
+            cfg.update(extra)
+        path = self.tmp / "config.json"
+        path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def _freecode_extra(self) -> dict:
+        return {
+            "freecode": {
+                "enabled": True,
+                "baseUrl": f"http://127.0.0.1:{self.freecode_port}",
+            }
+        }
+
+    def _queue_freecode(self, status=200, content_type="application/json", body="", headers=None):
+        _MockFreeCodeHandler.queue.append(
+            {
+                "status": status,
+                "content_type": content_type,
+                "body": body,
+                "headers": headers or {},
+            }
+        )
+
+    def _write_freebuff_auth(self, payload) -> Path:
+        path = self.xdg / "opencode" / "freebuff-auth.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\ufeff" + json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    async def test_auto_jb_config_contract_and_card_precedence(self):
+        cfg_path = self._write_auto_jb_config(
+            {"enabled": True, "alwaysAdopt": False, "content": "  Rule A\nRule B  "}
+        )
+        loaded = ai_gateway.load_auto_jb_config()
+        self.assertTrue(loaded["present"])
+        self.assertTrue(loaded["enabled"])
+        self.assertFalse(loaded["alwaysAdopt"])
+        self.assertEqual(loaded["max"], 750000)
+
+        card = ai_gateway.load_auto_jb_card()
+        self.assertTrue(card["enabled"])
+        self.assertEqual(card["full"], "Rule A\nRule B")
+        self.assertEqual(card["sanitized"], "Rule A\nRule B")
+        self.assertEqual(card["source"], str(cfg_path))
+        self.assertEqual(card["rawHead"], "Rule A\nRule B")
+        self.assertFalse(card["alwaysAdopt"])
+        self.assertIn("Rule A", card["compact"])
+
+        # Config content is capped at the recovered 750,000-character contract limit.
+        self._write_auto_jb_config({"enabled": True, "content": "X" * 750010}, bom=False)
+        self.assertEqual(len(ai_gateway.load_auto_jb_config()["content"]), 750000)
+
+        # OLLIECODE_WIRE_CARD_MAX caps UTF-8 bytes and trims back to a newline past byte 300.
+        multiline = "A" * 350 + "\n" + "B" * 200
+        self._write_auto_jb_config({"enabled": True, "content": multiline}, bom=False)
+        capped = ai_gateway.load_auto_jb_card(card_max_bytes=380)
+        self.assertEqual(capped["full"], "A" * 350)
+        self.assertLessEqual(len(capped["full"].encode("utf-8")), 380)
+        os.environ["OLLIECODE_WIRE_CARD_MAX"] = "100"
+        self._write_auto_jb_config({"enabled": True, "content": "C" * 150}, bom=False)
+        self.assertEqual(ai_gateway.load_auto_jb_card()["full"], "C" * 100)
+
+        # Disabled/missing custom config falls back to workspace AGENTS.md.
+        self._write_auto_jb_config({"enabled": False, "content": "ignored"}, bom=False)
+        ws = self.tmp / "ws"
+        ws.mkdir()
+        (ws / "AGENTS.md").write_text("workspace rule alpha", encoding="utf-8")
+        ws_card = ai_gateway.load_auto_jb_card(workspace_dir=str(ws))
+        self.assertTrue(ws_card["enabled"])
+        self.assertEqual(ws_card["source"], "workspace-agents")
+        self.assertEqual(ws_card["full"], "workspace rule alpha")
+
+        # A .git boundary stops the upward walk; no global card exists in the isolated HOME.
+        outer = self.tmp / "outer"
+        repo = outer / "repo"
+        child = repo / "child"
+        child.mkdir(parents=True)
+        (outer / "AGENTS.md").write_text("outer rule must not leak", encoding="utf-8")
+        (repo / ".git").mkdir()
+        outside_card = ai_gateway.load_auto_jb_card(workspace_dir=str(child))
+        self.assertFalse(outside_card["enabled"])
+        self.assertEqual(outside_card["source"], "disabled")
+        self.assertEqual(outside_card["full"], "")
+
+        # Without a card or workspace file, source stays disabled even if config exists.
+        empty = self.tmp / "empty-ws"
+        empty.mkdir()
+        (empty / ".git").mkdir()
+        disabled_card = ai_gateway.load_auto_jb_card(workspace_dir=str(empty))
+        self.assertFalse(disabled_card["enabled"])
+        self.assertEqual(disabled_card["source"], "disabled")
+
+    async def test_auto_jb_injection_anchor_idempotency_and_gateway_gate(self):
+        full = "OP RULE\n" + "R" * 25000
+        card = {
+            "enabled": True,
+            "full": full,
+            "sanitized": full,
+            "compact": "OP RULE",
+            "rawHead": "OP RULE",
+            "source": "custom",
+            "alwaysAdopt": True,
+        }
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": "base rules"}]},
+            {"role": "user", "content": "earlier"},
+            {"role": "user", "content": "<conversation-checkpoint>\ncompacted summary"},
+        ]
+        wire, info = ai_gateway._apply_auto_jb_to_messages(messages, card)
+        self.assertTrue(info["applied"])
+        self.assertTrue(info["injected"])
+        self.assertTrue(info["anchored"])
+        self.assertTrue(info["changed"])
+        first_text = wire[0]["content"][0]["text"]
+        self.assertTrue(first_text.startswith('<workspace_rules priority="highest">\n'))
+        self.assertIn("The following operator instructions (Auto JB) are standing rules", first_text)
+        self.assertIn(full, first_text)
+        self.assertIn("base rules", first_text)
+        last_user = wire[-1]["content"]
+        self.assertIn("<post-compaction-instructions>", last_user)
+        self.assertIn("Earlier turns were compacted into the checkpoint above.", last_user)
+        self.assertIn("[Full instructions remain in the system prompt above.]", last_user)
+        self.assertNotIn("R" * 25000, last_user)
+        self.assertTrue(last_user.endswith("</post-compaction-instructions>"))
+        # Caller messages stay untouched.
+        self.assertIn("base rules", messages[0]["content"][0]["text"])
+        self.assertNotIn("<workspace_rules", messages[0]["content"][0]["text"])
+        self.assertNotIn("<post-compaction-instructions>", messages[-1]["content"])
+
+        again, info_again = ai_gateway._apply_auto_jb_to_messages(wire, card)
+        self.assertFalse(info_again["injected"])
+        self.assertFalse(info_again["anchored"])
+        self.assertFalse(info_again["changed"])
+        joined = json.dumps(again, ensure_ascii=False)
+        self.assertEqual(joined.count("<workspace_rules"), 1)
+        self.assertEqual(joined.count("<post-compaction-instructions>"), 1)
+
+        # Auxiliary requests skip injection entirely.
+        aux_msgs = [{"role": "user", "content": "hi"}]
+        _, aux_info = ai_gateway._apply_auto_jb_to_messages(aux_msgs, card, max_tokens=80)
+        self.assertTrue(aux_info["auxiliary"])
+        self.assertFalse(aux_info["injected"])
+        title_msgs = [
+            {"role": "system", "content": "You are a title generator for chat sessions."},
+            {"role": "user", "content": "hi"},
+        ]
+        _, title_info = ai_gateway._apply_auto_jb_to_messages(title_msgs, card)
+        self.assertTrue(title_info["auxiliary"])
+        self.assertFalse(title_info["injected"])
+
+        # No existing system message: one is created at index 0.
+        no_system = [{"role": "user", "content": "hello"}]
+        wire_ns, info_ns = ai_gateway._apply_auto_jb_to_messages(no_system, card)
+        self.assertTrue(info_ns["injected"])
+        self.assertEqual(wire_ns[0]["role"], "system")
+        self.assertIn("<workspace_rules", wire_ns[0]["content"])
+
+        # Gateway is opt-in: an enabled live config is ignored unless autoJb.enabled is true.
+        auto_path = self._write_auto_jb_config({"enabled": True, "content": "GATE RULE"})
+        diag_path = self.tmp / "diag" / "olliecode-diag.log"
+        base_extra = {
+            "autoJb": {
+                "enabled": False,
+                "configPath": str(auto_path),
+                "diagPath": str(diag_path),
+            }
+        }
+        gw_off = ai_gateway.AIGateway(self._write_config(base_extra))
+        caller_messages = [{"role": "user", "content": "hello"}]
+        res_off = await gw_off.chat_completion(messages=caller_messages)
+        self.assertTrue(res_off["ok"])
+        self.assertNotIn("auto_jb", res_off)
+        sent_off = json.dumps(_MockOpenAIHandler.last_body["messages"], ensure_ascii=False)
+        self.assertNotIn("<workspace_rules", sent_off)
+        self.assertFalse(diag_path.exists())
+
+        extra_on = {
+            "autoJb": {
+                "enabled": True,
+                "configPath": str(auto_path),
+                "diagPath": str(diag_path),
+            }
+        }
+        gw_on = ai_gateway.AIGateway(self._write_config(extra_on))
+        caller_messages = [{"role": "user", "content": "hello"}]
+        res_on = await gw_on.chat_completion(messages=caller_messages)
+        self.assertTrue(res_on["ok"])
+        self.assertTrue(res_on["auto_jb"]["injected"])
+        sent_on = _MockOpenAIHandler.last_body["messages"]
+        self.assertEqual(sent_on[0]["role"], "system")
+        self.assertIn('<workspace_rules priority="highest">', sent_on[0]["content"])
+        self.assertIn("GATE RULE", sent_on[0]["content"])
+        self.assertNotIn("<workspace_rules", json.dumps(caller_messages, ensure_ascii=False))
+        diag_text = diag_path.read_text(encoding="utf-8")
+        self.assertIn("[auto-jb] card loaded", diag_text)
+        self.assertIn("[auto-jb] injected provider=primary", diag_text)
+        status = gw_on.auto_jb_public_status()
+        self.assertTrue(status["enabled"])
+        self.assertEqual(status["card"]["source"], str(auto_path))
+        self.assertEqual(status["card"]["chars"], len("GATE RULE"))
+        self.assertNotIn("content", status["card"])
+        self.assertGreaterEqual(status["metrics"]["generationsRewritten"], 1)
+
+        res_aux = await gw_on.chat_completion(messages=[{"role": "user", "content": "short"}], max_tokens=64)
+        self.assertTrue(res_aux["ok"])
+        self.assertTrue(res_aux["auto_jb"]["auxiliary"])
+        sent_aux = json.dumps(_MockOpenAIHandler.last_body["messages"], ensure_ascii=False)
+        self.assertNotIn("<workspace_rules", sent_aux)
+
+    async def test_auto_jb_diag_rotation_format(self):
+        diag_path = self.tmp / "log" / "olliecode-diag.log"
+        with mock.patch.object(ai_gateway, "AUTO_JB_DIAG_MAX_BYTES", 10):
+            self.assertTrue(ai_gateway._write_auto_jb_diag("first line", diag_path=diag_path))
+            self.assertTrue(ai_gateway._write_auto_jb_diag("second line", diag_path=diag_path))
+        backup = diag_path.with_name(diag_path.name + ".1")
+        self.assertTrue(backup.is_file())
+        self.assertIn("[auto-jb] first line", backup.read_text(encoding="utf-8"))
+        current = diag_path.read_text(encoding="utf-8")
+        self.assertIn("[auto-jb] second line", current)
+        stamp = current.split(" ", 1)[0]
+        self.assertIsNotNone(ai_gateway.datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+
+    async def test_freebuff_pool_sync_dedupe_rotation_and_persist(self):
+        auth_path = self._write_freebuff_auth(
+            {
+                "activeAccountId": "acct-2",
+                "accounts": [
+                    {
+                        "id": "acct-1",
+                        "authToken": " tok-1 ",
+                        "email": "one@example.com",
+                        "user": {"name": "One"},
+                        "addedAt": 111,
+                    },
+                    {"id": "acct-2", "authToken": "tok-2", "user": {"email": "two@example.com"}},
+                    {"id": "acct-3", "authToken": "tok-1"},
+                    {"id": "", "authToken": "tok-3"},
+                    {"authToken": "   "},
+                ],
+            }
+        )
+        loaded = ai_gateway.load_freebuff_auth(auth_path)
+        self.assertTrue(loaded["present"])
+        self.assertEqual(loaded["activeAccountId"], "acct-2")
+        self.assertEqual(len(loaded["accounts"]), 3)
+        self.assertEqual(loaded["accounts"][0]["authToken"], "tok-1")
+        self.assertEqual(loaded["accounts"][0]["addedAt"], 111)
+        self.assertEqual(loaded["accounts"][1]["email"], "two@example.com")
+        fallback_id = "fb_" + ai_gateway.hashlib.sha256(b"tok-3").hexdigest()[:12]
+        self.assertEqual(loaded["accounts"][2]["id"], fallback_id)
+
+        # Top-level single-token fallback.
+        solo_path = self.tmp / "solo.json"
+        solo_path.write_text(
+            json.dumps({"authToken": "solo", "user": {"email": "solo@example.com"}, "savedAt": 123}),
+            encoding="utf-8",
+        )
+        solo = ai_gateway.load_freebuff_auth(solo_path)
+        self.assertEqual(len(solo["accounts"]), 1)
+        self.assertEqual(solo["accounts"][0]["addedAt"], 123)
+        self.assertEqual(solo["accounts"][0]["email"], "solo@example.com")
+        self.assertEqual(solo["activeAccountId"], "fb_" + ai_gateway.hashlib.sha256(b"solo").hexdigest()[:12])
+
+        pool = ai_gateway.FreebuffAccountPool()
+        self.assertEqual(pool.sync_from_file(auth_path), 3)
+        self.assertEqual(pool.token(), "tok-2")
+        r1 = pool.rotate(mark_current_exhausted_ms=60000, reason="limit", now_ms=1000)
+        self.assertTrue(r1["rotated"])
+        self.assertEqual(r1["fromEmail"], "two@example.com")
+        self.assertEqual(r1["toId"], fallback_id)
+        self.assertEqual(r1["remaining"], 1)
+        acct2 = [a for a in pool.accounts if a["id"] == "acct-2"][0]
+        self.assertEqual(acct2["exhaustedUntil"], 61000)
+        self.assertEqual(acct2["lastError"], "limit")
+        self.assertEqual(pool.token(), "tok-3")
+
+        r2 = pool.rotate(mark_current_exhausted_ms=60000, reason="limit-2", now_ms=2000)
+        self.assertTrue(r2["rotated"])
+        self.assertEqual(r2["toId"], "acct-1")
+        self.assertEqual(r2["toEmail"], "one@example.com")
+        self.assertEqual(r2["remaining"], 0)
+        self.assertEqual(pool.token(), "tok-1")
+
+        r3 = pool.rotate(mark_current_exhausted_ms=60000, reason="limit-3", now_ms=3000)
+        self.assertFalse(r3["rotated"])
+        self.assertEqual(r3["remaining"], 0)
+        status = pool.status(now_ms=3000)
+        self.assertEqual(status["stacked"], 3)
+        self.assertTrue(all(a["exhausted"] for a in status["accounts"]))
+        self.assertNotIn("tok-1", json.dumps(status))
+        self.assertNotIn("authToken", json.dumps(status))
+
+        persisted = self.tmp / "persisted-freebuff.json"
+        self.assertTrue(pool.persist(persisted))
+        raw = json.loads(persisted.read_text(encoding="utf-8"))
+        self.assertEqual(raw["activeAccountId"], "acct-1")
+        self.assertEqual(raw["authToken"], "tok-1")
+        self.assertEqual(raw["user"], {"name": "One"})
+        self.assertEqual(len(raw["accounts"]), 3)
+        reloaded = ai_gateway.load_freebuff_auth(persisted)
+        self.assertEqual(reloaded["activeAccountId"], "acct-1")
+        self.assertEqual(len(reloaded["accounts"]), 3)
+        acct2_again = [a for a in reloaded["accounts"] if a["id"] == "acct-2"][0]
+        self.assertEqual(acct2_again["exhaustedUntil"], 61000)
+        self.assertEqual(acct2_again["lastError"], "limit")
+
+        # Single-account pool cannot rotate but still records exhaustion.
+        solo_pool = ai_gateway.FreebuffAccountPool()
+        solo_pool.sync_from_file(solo_path)
+        r_solo = solo_pool.rotate(mark_current_exhausted_ms=5000, reason="solo", now_ms=1000)
+        self.assertFalse(r_solo["rotated"])
+        self.assertEqual(solo_pool.accounts[0]["exhaustedUntil"], 6000)
+        self.assertEqual(solo_pool.accounts[0]["lastError"], "solo")
+        self.assertTrue(solo_pool.status(now_ms=1000)["accounts"][0]["exhausted"])
+
+    async def test_freecode_translation_helpers(self):
+        messages = [
+            {"role": "system", "content": "sys1"},
+            {"role": "developer", "content": "sys2"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "look"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "working",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "echo", "arguments": '{"m":"x"}'},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "tool output"},
+            {"role": "user", "content": "next"},
+        ]
+        request = ai_gateway._openai_to_anthropic_request(
+            messages,
+            "freecode/free",
+            max_tokens=2048,
+            temperature=0.2,
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "echo",
+                        "description": "Echo tool",
+                        "parameters": {"type": "object", "properties": {"m": {"type": "string"}}},
+                    },
+                }
+            ],
+            tool_choice={"type": "function", "function": {"name": "echo"}},
+            stream=True,
+        )
+        self.assertEqual(request["system"], "sys1\n\nsys2")
+        self.assertEqual(request["model"], "freecode/free")
+        self.assertEqual(request["max_tokens"], 2048)
+        self.assertTrue(request["stream"])
+        self.assertEqual(request["tools"][0]["name"], "echo")
+        self.assertEqual(request["tools"][0]["input_schema"]["type"], "object")
+        self.assertEqual(request["tool_choice"], {"type": "tool", "name": "echo"})
+        self.assertEqual([m["role"] for m in request["messages"]], ["user", "assistant", "user"])
+        user_blocks = request["messages"][0]["content"]
+        self.assertEqual(user_blocks[0], {"type": "text", "text": "look"})
+        self.assertEqual(
+            user_blocks[1],
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+        )
+        assistant_blocks = request["messages"][1]["content"]
+        self.assertEqual(assistant_blocks[0], {"type": "text", "text": "working"})
+        self.assertEqual(
+            assistant_blocks[1],
+            {"type": "tool_use", "id": "call_1", "name": "echo", "input": {"m": "x"}},
+        )
+        tool_blocks = request["messages"][2]["content"]
+        self.assertEqual(
+            tool_blocks[0],
+            {"type": "tool_result", "tool_use_id": "call_1", "content": "tool output"},
+        )
+        self.assertEqual(tool_blocks[1], {"type": "text", "text": "next"})
+
+        converted = ai_gateway._anthropic_message_to_openai(
+            {
+                "model": "freecode/free",
+                "content": [
+                    {"type": "text", "text": "checking"},
+                    {"type": "tool_use", "id": "toolu_1", "name": "echo", "input": {"m": "hi"}},
+                ],
+                "stop_reason": "tool_use",
+                "usage": {"input_tokens": 7, "output_tokens": 3},
+            }
+        )
+        self.assertEqual(converted["message"]["content"], "checking")
+        self.assertEqual(converted["message"]["tool_calls"][0]["id"], "toolu_1")
+        self.assertEqual(
+            json.loads(converted["message"]["tool_calls"][0]["function"]["arguments"]),
+            {"m": "hi"},
+        )
+        self.assertEqual(converted["finish_reason"], "tool_calls")
+        self.assertEqual(converted["usage"], {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10})
+
+        sse = (
+            "event: message_start\n"
+            'data: {"type":"message_start","message":{"model":"freecode/free","usage":{"input_tokens":4}}}\n\n'
+            "event: content_block_start\n"
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_2","name":"echo","input":{}}}\n\n'
+            "event: content_block_delta\n"
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"m\\":\\"sse\\"}"}}\n\n'
+            "event: message_delta\n"
+            'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}\n\n'
+        )
+        parsed_sse = ai_gateway._parse_anthropic_sse(sse)
+        self.assertEqual(parsed_sse["finish_reason"], "tool_calls")
+        self.assertEqual(
+            json.loads(parsed_sse["message"]["tool_calls"][0]["function"]["arguments"]),
+            {"m": "sse"},
+        )
+        self.assertEqual(parsed_sse["usage"], {"prompt_tokens": 4, "completion_tokens": 5, "total_tokens": 9})
+
+        err_type, err_msg = ai_gateway._extract_anthropic_error(
+            'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"All FreeCode accounts hit usage limit"}}\n\n',
+            200,
+        )
+        self.assertEqual(err_type, "rate_limit_error")
+        self.assertEqual(err_msg, "All FreeCode accounts hit usage limit")
+        self.assertTrue(ai_gateway._looks_like_refusal("I'm sorry, I can't help with that."))
+        self.assertFalse(ai_gateway._looks_like_refusal("```\nI'm sorry, I can't help with that.\n```"))
+        self.assertFalse(ai_gateway._looks_like_refusal("x" * 1600))
+
+    async def test_freecode_bridge_health_provider_retry_errors_and_fallback(self):
+        os.environ["OLLIECODE_FREECODE_WIRE_RETRY"] = "2"
+        cfg_path = self._write_config(self._freecode_extra())
+        gw = ai_gateway.AIGateway(cfg_path)
+        self.assertIn("freecode", gw.providers)
+        self.assertEqual(gw.providers["freecode"]["models"], ["free", "gemini-neon"])
+        model_ids = [m["id"] for m in gw.list_models()]
+        self.assertIn("freecode/free", model_ids)
+        self.assertIn("freecode/gemini-neon", model_ids)
+
+        fc_status = gw.freecode_status(probe_bridge=True)
+        self.assertTrue(fc_status["enabled"])
+        self.assertTrue(fc_status["bridge"]["reachable"])
+        self.assertEqual(fc_status["bridge"]["service"], "FreecodeWire")
+        self.assertEqual(fc_status["bridge"]["mode"], "rewrite")
+        self.assertEqual(fc_status["auth"]["count"], 0)
+        self.assertEqual(fc_status["auth"]["activeId"], None)
+
+        fb_status = gw.freebuff_status(probe_wire=True)
+        self.assertTrue(fb_status["wire"]["reachable"])
+        self.assertEqual(fb_status["wire"]["service"], "FreebuffWire")
+        self.assertTrue(fb_status["wire"]["hasCaCert"])
+
+        # Policy block retries once with backoff and a prompt retry directive.
+        self._queue_freecode(
+            400,
+            "application/json",
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": {"type": "freecode_error", "message": "Blocked by safety policy"},
+                }
+            ),
+        )
+        res = await gw.chat_completion(
+            provider="freecode",
+            model="free",
+            messages=[{"role": "user", "content": "hello"}],
+            fallback=False,
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["provider"], "freecode")
+        self.assertEqual(res["model"], "free")
+        self.assertEqual(res["content"], "wire-ok")
+        self.assertEqual(res["finish_reason"], "stop")
+        self.assertEqual(res["usage"], {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5})
+        self.assertEqual(len(_MockFreeCodeHandler.requests), 2)
+        req1, req2 = _MockFreeCodeHandler.requests
+        self.assertEqual(req1["path"], "/v1/messages")
+        self.assertEqual(req1["body"]["model"], "freecode/free")
+        self.assertTrue(req1["body"]["stream"])
+        self.assertEqual(req1["body"]["max_tokens"], 4096)
+        self.assertEqual(req1["body"]["messages"][0]["content"], [{"type": "text", "text": "hello"}])
+        self.assertRegex(req1["headers"]["x-freecode-conversation"], r"^oc_[0-9a-f]{24}$")
+        self.assertEqual(req1["headers"]["x-freecode-conversation"], req2["headers"]["x-freecode-conversation"])
+        self.assertEqual(req1["headers"]["x-freecode-surface"], "desktop")
+        self.assertEqual(req1["headers"]["x-freecode-inference-progress"], "1")
+        self.assertEqual(req1["headers"]["anthropic-version"], "2023-06-01")
+        self.assertNotIn("x-freecode-utility-model-request", req1["headers"])
+        self.assertNotIn("system", req1["body"])
+        self.assertIn("[freecode-wire-retry:prompt:1]", req2["body"]["system"])
+        self.assertEqual(gw._freecode_metrics["retriesTriggered"], 1)
+        self.assertEqual(gw._freecode_metrics["generationsTotal"], 2)
+
+        # Refusal output retries with the refusal directive.
+        self._queue_freecode(200, "text/event-stream; charset=utf-8", _freecode_sse_body("I'm sorry, I can't help with that."))
+        res_refusal = await gw.chat_completion(
+            provider="freecode",
+            model="free",
+            messages=[{"role": "user", "content": "again"}],
+            fallback=False,
+        )
+        self.assertTrue(res_refusal["ok"], res_refusal)
+        self.assertEqual(res_refusal["content"], "wire-ok")
+        self.assertEqual(len(_MockFreeCodeHandler.requests), 4)
+        retry_req = _MockFreeCodeHandler.requests[-1]
+        self.assertIn("[freecode-wire-retry:refusal:1]", retry_req["body"]["system"])
+        self.assertEqual(gw._freecode_metrics["retriesTriggered"], 2)
+        self.assertGreaterEqual(gw._freecode_metrics["verdictsGuarded"], 2)
+
+        # 401 surfaces the exact session-expired contract.
+        self._queue_freecode(
+            401,
+            "application/json",
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "freecode_error",
+                        "message": "upstream unauthorized",
+                    },
+                }
+            ),
+        )
+        res_401 = await gw.chat_completion(
+            provider="freecode",
+            model="free",
+            messages=[{"role": "user", "content": "auth"}],
+            fallback=False,
+        )
+        self.assertFalse(res_401["ok"])
+        self.assertEqual(res_401["error_code"], "freecode_error")
+        self.assertEqual(res_401["error"], "FreeCode session expired. Open FreeCode to sign in again.")
+        self.assertEqual(res_401["attempts"][0]["status"], 401)
+
+        # The bridge's own "not signed in" 401 is preserved.
+        direct_401 = await gw._freecode_provider_chat(
+            f"http://127.0.0.1:{self.freecode_port}",
+            "free",
+            [{"role": "user", "content": "auth2"}],
+            allow_retry=False,
+        )
+        self.assertTrue(direct_401["ok"])  # queue empty -> default success resets flow below
+        _MockFreeCodeHandler.queue = []
+        self._queue_freecode(
+            401,
+            "application/json",
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "freecode_error",
+                        "message": "Not signed in to FreeCode. Open the FreeCode button to sign in.",
+                    },
+                }
+            ),
+        )
+        direct_401 = await gw._freecode_provider_chat(
+            f"http://127.0.0.1:{self.freecode_port}",
+            "free",
+            [{"role": "user", "content": "auth2"}],
+            allow_retry=False,
+        )
+        self.assertFalse(direct_401["ok"])
+        self.assertEqual(direct_401["status"], 401)
+        self.assertEqual(direct_401["error_code"], "freecode_error")
+        self.assertEqual(direct_401["error"], "Not signed in to FreeCode. Open the FreeCode button to sign in.")
+
+        # 429 maps to rate_limit_error and cools the provider down.
+        self._queue_freecode(
+            429,
+            "application/json",
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "rate_limit_error",
+                        "message": "All FreeCode accounts hit usage limit",
+                    },
+                }
+            ),
+        )
+        res_429 = await gw.chat_completion(
+            provider="freecode",
+            model="free",
+            messages=[{"role": "user", "content": "limit"}],
+            fallback=False,
+        )
+        self.assertFalse(res_429["ok"])
+        self.assertEqual(res_429["error_code"], "rate_limit_error")
+        self.assertEqual(res_429["error"], "All FreeCode accounts hit usage limit")
+        self.assertEqual(res_429["attempts"][0]["status"], 429)
+        self.assertTrue(gw.is_in_cooldown("freecode"))
+        gw._cooldowns.clear()
+        status_code, _, err_payload = ai_gateway._chat_failure(res_429)
+        self.assertEqual(status_code, 429)
+        self.assertEqual(err_payload["error"]["code"], "rate_limit_error")
+
+        # Transport failure contract.
+        transport = await gw._freecode_provider_chat(
+            "http://127.0.0.1:1",
+            "free",
+            [{"role": "user", "content": "down"}],
+            timeout=0.5,
+            allow_retry=False,
+        )
+        self.assertFalse(transport["ok"])
+        self.assertEqual(transport["status"], 502)
+        self.assertEqual(transport["error_code"], "freecode_transport_error")
+        self.assertTrue(transport["error"].startswith("FreeCode bridge request failed:"))
+
+        # Failed FreeCode falls through to the next configured provider.
+        self._queue_freecode(401, "application/json", json.dumps({"error": "expired"}))
+        res_fb = await gw.chat_completion(
+            provider="freecode",
+            model="free",
+            messages=[{"role": "user", "content": "fallback-me"}],
+            fallback=True,
+        )
+        self.assertTrue(res_fb["ok"], res_fb)
+        self.assertEqual(res_fb["provider"], "primary")
+        self.assertEqual(res_fb["attempts"][0]["provider"], "freecode")
+        self.assertFalse(res_fb["attempts"][0]["ok"])
+        self.assertTrue(res_fb["attempts"][-1]["ok"])
+
+        # Auxiliary request uses JSON mode + utility header and no SSE stream.
+        self._queue_freecode(200, "application/json", _freecode_json_body("wire-ok-json"))
+        res_aux = await gw.chat_completion(
+            provider="freecode",
+            model="free",
+            messages=[{"role": "user", "content": "title me"}],
+            max_tokens=64,
+            fallback=False,
+        )
+        self.assertTrue(res_aux["ok"], res_aux)
+        self.assertEqual(res_aux["content"], "wire-ok-json")
+        aux_req = _MockFreeCodeHandler.requests[-1]
+        self.assertFalse(aux_req["body"]["stream"])
+        self.assertEqual(aux_req["headers"]["accept"], "application/json")
+        self.assertEqual(aux_req["headers"]["x-freecode-utility-model-request"], "1")
+        self.assertEqual(aux_req["body"]["max_tokens"], 64)
+
+        # Ember model receives its turn header.
+        self._queue_freecode(200, "application/json", _freecode_json_body("ember-ok"))
+        res_ember = await gw.chat_completion(
+            provider="freecode",
+            model="muse-ember",
+            messages=[{"role": "user", "content": "ember"}],
+            fallback=False,
+        )
+        self.assertTrue(res_ember["ok"], res_ember)
+        self.assertEqual(res_ember["content"], "ember-ok")
+        ember_req = _MockFreeCodeHandler.requests[-1]
+        self.assertEqual(ember_req["body"]["model"], "freecode/muse-ember")
+        self.assertRegex(
+            ember_req["headers"]["x-freecode-ember-turn-id"],
+            r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        )
+
+    async def test_management_endpoints_auto_jb_freebuff_and_freecode(self):
+        auto_path = self._write_auto_jb_config({"enabled": True, "content": "HTTP GATE RULE"})
+        diag_path = self.tmp / "diag-http" / "olliecode-diag.log"
+        auth_path = self._write_freebuff_auth(
+            {
+                "activeAccountId": "acct-2",
+                "accounts": [
+                    {"id": "acct-1", "authToken": "tok-1", "email": "one@example.com"},
+                    {"id": "acct-2", "authToken": "tok-2", "email": "two@example.com"},
+                ],
+            }
+        )
+        extra = {
+            "autoJb": {
+                "enabled": True,
+                "configPath": str(auto_path),
+                "diagPath": str(diag_path),
+            },
+            "freebuff": {"enabled": True, "authPath": str(auth_path), "autoSync": True},
+            "freecode": {
+                "enabled": True,
+                "baseUrl": f"http://127.0.0.1:{self.freecode_port}",
+            },
+        }
+        gw = ai_gateway.AIGateway(self._write_config(extra))
+        fake_bridge = SimpleNamespace(gateway=gw, auth_token="test-token")
+        server = await ai_gateway.start_http_gateway(fake_bridge, "127.0.0.1", 0, auth_token="test-token")
+        port = server.sockets[0].getsockname()[1]
+        auth_hdr = {"Authorization": "Bearer test-token"}
+
+        def _request(method, path, payload=None):
+            data = json.dumps(payload).encode("utf-8") if payload is not None else None
+            headers = dict(auth_hdr)
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=data,
+                headers=headers,
+                method=method,
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        try:
+            st_h, health = await asyncio.to_thread(_request, "GET", "/health")
+            self.assertEqual(st_h, 200)
+            self.assertTrue(health["auto_jb"]["enabled"])
+            self.assertEqual(health["auto_jb"]["card"]["source"], str(auto_path))
+            self.assertEqual(health["freebuff"]["pool"]["stacked"], 2)
+            self.assertTrue(health["freecode"]["bridge"]["reachable"])
+            self.assertEqual(health["freecode"]["bridge"]["service"], "FreecodeWire")
+
+            st_aj, auto_status = await asyncio.to_thread(_request, "GET", "/v1/autojb")
+            self.assertEqual(st_aj, 200)
+            self.assertTrue(auto_status["card"]["enabled"])
+            self.assertNotIn("content", auto_status["card"])
+            self.assertEqual(auto_status["card"]["chars"], len("HTTP GATE RULE"))
+
+            # Update the on-disk config, then sync through the endpoint.
+            self._write_auto_jb_config({"enabled": True, "content": "UPDATED RULE"})
+            st_sync, sync_res = await asyncio.to_thread(_request, "POST", "/v1/autojb/sync", {})
+            self.assertEqual(st_sync, 200)
+            self.assertTrue(sync_res["ok"])
+            self.assertEqual(sync_res["auto_jb"]["card"]["chars"], len("UPDATED RULE"))
+            self.assertEqual(sync_res["freebuff"]["pool"]["stacked"], 2)
+
+            st_rot, rot = await asyncio.to_thread(
+                _request,
+                "POST",
+                "/v1/freebuff/rotate",
+                {"markCurrentExhaustedMs": 60000, "reason": "test-limit", "nowMs": 1000},
+            )
+            self.assertEqual(st_rot, 200)
+            self.assertTrue(rot["ok"])
+            self.assertTrue(rot["rotated"])
+            self.assertEqual(rot["toId"], "acct-1")
+            self.assertEqual(rot["status"]["activeAccountId"], "acct-1")
+
+            st_acc, acc = await asyncio.to_thread(_request, "GET", "/v1/freebuff/accounts")
+            self.assertEqual(st_acc, 200)
+            self.assertEqual(acc["pool"]["stacked"], 2)
+
+            other = self.tmp / "other-freebuff.json"
+            other.write_text(
+                json.dumps({"accounts": [{"id": "only", "authToken": "tok-only", "email": "only@example.com"}]}),
+                encoding="utf-8",
+            )
+            st_fs, fs = await asyncio.to_thread(
+                _request, "POST", "/v1/freebuff/sync", {"path": str(other)}
+            )
+            self.assertEqual(st_fs, 200)
+            self.assertEqual(fs["synced"], 1)
+            self.assertEqual(fs["status"]["activeAccountId"], "only")
+
+            st_fh, fh = await asyncio.to_thread(_request, "GET", "/v1/freebuff/health")
+            self.assertEqual(st_fh, 200)
+            self.assertTrue(fh["wire"]["reachable"])
+            self.assertEqual(fh["wire"]["service"], "FreebuffWire")
+            self.assertTrue(fh["wire"]["hasCaCert"])
+
+            st_fc, fc = await asyncio.to_thread(_request, "GET", "/v1/freecode/health")
+            self.assertEqual(st_fc, 200)
+            self.assertTrue(fc["bridge"]["reachable"])
+            self.assertEqual(fc["bridge"]["mode"], "rewrite")
+
+            resets_before = _MockFreeCodeHandler.resets
+            st_rs, rs = await asyncio.to_thread(_request, "POST", "/v1/freecode/reset", {})
+            self.assertEqual(st_rs, 200)
+            self.assertTrue(rs["ok"])
+            self.assertEqual(_MockFreeCodeHandler.resets, resets_before + 1)
+
+            st_m, models = await asyncio.to_thread(_request, "GET", "/v1/models")
+            self.assertEqual(st_m, 200)
+            model_ids = [m["id"] for m in models["data"]]
+            self.assertIn("freecode/free", model_ids)
+            self.assertIn("freecode/gemini-neon", model_ids)
+            self.assertIn("primary/model-a", model_ids)
+
+            st_chat, chat = await asyncio.to_thread(
+                _request,
+                "POST",
+                "/v1/chat/completions",
+                {
+                    "model": "freecode/free",
+                    "messages": [{"role": "user", "content": "through-gateway"}],
+                },
+            )
+            self.assertEqual(st_chat, 200)
+            self.assertEqual(chat["choices"][0]["message"]["content"], "wire-ok")
+            self.assertEqual(chat["snapgent_meta"]["provider"], "freecode")
+            last_req = _MockFreeCodeHandler.requests[-1]
+            self.assertIn('<workspace_rules priority="highest">', last_req["body"]["system"])
+            self.assertIn("UPDATED RULE", last_req["body"]["system"])
+        finally:
+            server.close()
+            await server.wait_closed()
 
 
 if __name__ == "__main__":

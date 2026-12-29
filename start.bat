@@ -68,16 +68,28 @@ echo   ^| Minimise it freely - closing it stops the bridge.^|
 echo   +--------------------------------------------------+
 echo.
 
+set "ZS_BRIDGE_WRAPPER=1"
 if "%USE_PYTHON%"=="1" (
     echo   Mode: Python ^(bridge.py^)
-    echo.
-    python "%~dp0bridge.py"
 ) else (
     echo   Mode: Binary ^(bridge.exe^)
-    echo.
+)
+echo.
+
+:run_bridge
+if "%USE_PYTHON%"=="1" (
+    python "%~dp0bridge.py"
+) else (
     "%~dp0bridge.exe"
 )
 set "BRIDGE_EXIT=%errorlevel%"
+if "%BRIDGE_EXIT%"=="75" (
+    echo.
+    echo   Source changed - reloading bridge...
+    echo.
+    timeout /t 1 /nobreak >nul
+    goto run_bridge
+)
 
 echo.
 if not "%BRIDGE_EXIT%"=="0" (

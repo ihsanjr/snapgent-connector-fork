@@ -50,6 +50,7 @@ const ZSQueue = (() => {
     function moveUp(id) {
       const i = indexOf(id);
       if (i <= 0) return false;
+      if (!items[i].urgent && items[i - 1].urgent) return false;
       [items[i - 1], items[i]] = [items[i], items[i - 1]];
       changed();
       return true;

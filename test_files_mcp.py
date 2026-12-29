@@ -38,8 +38,8 @@ class PC:
         return self.at(name)
 
     def __call__(self, tool, approved=(), user=False, **arguments):
-        for name in ("path", "source", "destination"):
-            if name in arguments and not re.match(r"~|/|[A-Za-z]:", arguments[name]):
+        for name in ("path", "source", "destination", "cwd"):
+            if name in arguments and isinstance(arguments[name], str) and not re.match(r"~|/|[A-Za-z]:", arguments[name]):
                 arguments[name] = self.at(arguments[name])
         meta = {"snapgent/approved": [os.path.realpath(self.work / name) for name in approved]}
         if user:
@@ -442,6 +442,49 @@ def test_a_move_never_lands_on_something(pc):
     assert (pc.work / "a.txt").read_bytes() == b"1" and (pc.work / "b.txt").read_bytes() == b"2"
 
 
+def test_a_shell_command_always_asks_and_runs_after_approval(pc):
+    assert "approv" in pc.refused("run_command", command="echo should-not-run", cwd=".")
+    assert not (pc.work / "created.txt").exists()
+    result = pc("run_command", approved=["."], cwd=".", command="echo made > created.txt")
+    assert "Exit code: 0" in result and (pc.work / "created.txt").read_text(encoding="utf-8").strip() == "made"
+    output = pc("run_command", approved=["."], cwd=".", command="echo hello-cmd")
+    assert "Exit code: 0" in output and "hello-cmd" in output
+
+
+def test_a_command_runs_in_the_home_folder_when_no_cwd_is_given(pc):
+    home = os.path.realpath(pc.root / "home")
+    result = pc.server.call("run_command", {"command": "echo home-cmd"}, {"snapgent/approved": [home]})
+    assert "Exit code: 0" in result and "home-cmd" in result and "home" in result
+
+
+def test_a_command_that_takes_too_long_is_stopped(pc):
+    command = "ping -n 10 127.0.0.1 > nul" if os.name == "nt" else "sleep 10"
+    started = time.monotonic()
+    result = pc("run_command", approved=["."], cwd=".", command=command, timeout_seconds=1)
+    assert "Timed out after 1 seconds" in result and time.monotonic() - started < 8
+
+
+def test_a_command_with_too_much_output_is_cut(pc):
+    python = f'"{sys.executable}"'
+    command = f"{python} -c \"print('A' * 50000)\"" if os.name == "nt" else f"{python} -c 'print(\"A\" * 50000)'"
+    result = pc("run_command", approved=["."], cwd=".", command=command)
+    assert "Output was cut after 40,000 characters" in result and len(result) < 50000
+    assert any(len(line) >= 5000 and set(line) == {"A"} for line in result.split("\n"))
+
+
+def test_a_command_in_a_closed_place_stays_closed(pc):
+    for folder in ("home/closed", "home/system"):
+        path = str(pc.root / folder).replace("\\", "/")
+        with pytest.raises(Exception, match="protected|system"):
+            pc.server.call("run_command", {"command": "echo no", "cwd": path},
+                           {"snapgent/approved": [os.path.realpath(path)], "snapgent/user": True})
+
+
+def test_an_empty_command_or_missing_folder_never_asks(pc):
+    assert "empty" in pc.refused("run_command", command="   ", cwd=".")
+    assert "Not found" in pc.refused("run_command", command="echo x", cwd="gone")
+
+
 def test_closed_places_stay_closed_with_any_approval(pc):
     (pc.root / "home/closed/k").write_bytes(b"k")
     for tool, more in (("read_file", {}), ("list_dir", {}), ("delete_file", {}), ("create_file", {"content": "x"})):
@@ -540,7 +583,7 @@ def test_errors_come_back_as_errors_and_the_process_lives(process):
     path = str(home / "a.txt")
     open(path, "wb").close()
     for name, arguments, word in (("delete_file", {"path": path}, "approv"), ("read_file", {"path": "a.txt"}, "full path"),
-                                  ("run_command", {"command": "dir"}, "Unknown tool"),
+                                  ("execute_script", {"command": "dir"}, "Unknown tool"),
                                   ("delete_file", {"path": path, "_meta": {"snapgent/approved": [path]}}, "_meta")):
         reply = ask("tools/call", name=name, arguments=arguments)
         assert word in reply["error"]["message"], reply

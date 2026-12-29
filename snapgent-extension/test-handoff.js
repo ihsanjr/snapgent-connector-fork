@@ -58,6 +58,24 @@ ok("a tool turn is never a handoff", H.reasonFor({ kind: "tool" }) === null);
   ok("packet says older turns were omitted", /\(\d+ older turns omitted\)/.test(big));
   ok("third handoff is numbered #3", big.startsWith("[SNAPGENT HANDOFF #3]"));
   ok("goal survives trimming", big.includes("Goal: migrate the DB."));
+
+  const tiny = H.buildPacket({
+    fromProvider: "claude",
+    reason: "context_limit",
+    goal: "G".repeat(3000),
+    turns: [{ role: "user", text: "G".repeat(3000) }, { role: "assistant", text: "working" }],
+    maxChars: 2000,
+    hop: 0,
+  });
+  ok("packet with small maxChars and huge goal still respects maxChars", tiny.length <= 2000);
+
+  const shortTurns = [
+    { role: "user", text: "Fix login bug" },
+    { role: "assistant", text: "Inspecting auth.js" },
+    { role: "tool", text: "Output: ok" },
+  ];
+  const shortPkt = H.buildPacket({ fromProvider: "claude", reason: "usage_limit", turns: shortTurns, hop: 0 });
+  ok("omitted count excludes skipped firstUser", !/older turns omitted/.test(shortPkt));
 }
 
 // ── WHERE ──────────────────────────────────────────────────────────────────
@@ -71,6 +89,8 @@ ok("a tool turn is never a handoff", H.reasonFor({ kind: "tool" }) === null);
     H.pickNext({ order, from: "claude", cooldowns: { chatgpt: Date.now() - 1 } }) === "chatgpt");
   ok("unknown providers in the order are skipped",
     H.pickNext({ order: ["nope", "gemini"], from: "claude", available: ["gemini", "claude"] }) === "gemini");
+  ok("pickNext available set is case-insensitive",
+    H.pickNext({ order: ["claude", "gemini"], from: "claude", available: ["Gemini", "Claude"] }) === "gemini");
   ok("no candidate left returns null", H.pickNext({ order: ["claude"], from: "claude" }) === null);
 
   const prefs = H.normalizePrefs({ enabled: false, maxHops: 99, order: [" Claude ", "", "GEMINI"] });
@@ -95,6 +115,35 @@ ok("a tool turn is never a handoff", H.reasonFor({ kind: "tool" }) === null);
   ok("loop end offers a handoff only outside subagents and user stops",
     /if \(!A\.subagent && !A\.userStopped && typeof ZSHandoff !== "undefined"\)/.test(main));
   ok("a new tab claims a pending handoff at boot", main.includes('bg({ type: "zs-handoff-claim" })'));
+
+  // Relay-home + screenshot carry-over
+  const now = Date.now();
+  ok("homeReady is true once cooldown expired on another provider",
+    H.homeReady({ provider: "claude", until: now - 1 }, "chatgpt", now) === true);
+  ok("homeReady is false while still cooling down",
+    H.homeReady({ provider: "claude", until: now + 60000 }, "chatgpt", now) === false);
+  ok("homeReady is false when already on home provider (case-insensitive)",
+    H.homeReady({ provider: "Claude", until: now - 1 }, "claude", now) === false);
+  ok("homeReady is false without a valid until timestamp",
+    H.homeReady({ provider: "claude", until: 0 }, "chatgpt", now) === false);
+  ok("cooldown_over has a human reason", H.describeReason("cooldown_over") === "is handing the task back");
+  const backPkt = H.buildPacket({
+    fromProvider: "chatgpt",
+    fromName: "ChatGPT",
+    reason: "cooldown_over",
+    back: true,
+    target: "vscode",
+    turns: [{ role: "note", text: "--- ChatGPT worked from here ---" }, { role: "tool", text: "Output of 'run': ok" }],
+    hop: 1,
+  });
+  ok("return packet announces cooldown ended", backPkt.includes("Your cooldown ended, so this task is back with you."));
+  ok("background matches usage_limit and rate_limit as rate limits",
+    bg.includes("rate[\\s_-]?limit|usage[\\s_-]?limit"));
+  ok("background carries home, relayLog, and images on handoff entries",
+    bg.includes("home: nextHome,") && bg.includes("relayLog:") && bg.includes("images: Array.isArray(msg.images)"));
+  ok("main.js marks back only on cooldown_over", main.includes('const back = reason === "cooldown_over";'));
+  ok("main.js passes initialImages and checks homeReady before sending tool feedback",
+    main.includes("initialImages: images") && main.includes("handoff.homeReady()"));
 }
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

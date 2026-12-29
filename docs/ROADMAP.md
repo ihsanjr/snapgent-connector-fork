@@ -1,6 +1,6 @@
 # Roadmap
 
-Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Done** only when they ship with tests.
+Status of the fork as of 3.12.0 (updated 29 Dec 2026). Items move from **Next** to **Done** only when they ship with tests.
 
 ## Done
 
@@ -11,6 +11,8 @@ Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Don
 - [x] Live view moved to `:17615`, loopback-Host only, no wildcard CORS.
 - [x] Remote-command DOM observer only exists while the feature is on.
 - [x] **Sub-In Remote**: Android app + self-hosted relay + end-to-end encrypted protocol; AI tools and a live view over the internet.
+- [x] **Multi-profile Profile Hub**: extension registry (`profile_id`/`profile_label`), profile card in the popup, cross-profile handoff broker (`handoff_broker.py`) with `same_provider_first` routing and per-worker cooldowns, persistent task ledger, packet v2 with `worker_id`/`task` headers, home-per-worker return, task chain card.
+- [x] **Android remote console**: `snapgent-console/v1` bridge protocol (`console_state` / `console_action`) and the phone's PC bridge console card (profiles, tasks, Move/Stop/Approve, emergency stop) with caller/approver token isolation.
 
 ### 3.10–3.11 (fork)
 - [x] Loopback Host checks, pinned extension ID, split caller/approver tokens, Native Messaging pairing.
@@ -25,9 +27,9 @@ Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Don
 ## Next
 
 ### Context Relay 2
-- [ ] Carry the last screenshot or generated image across a handoff (packets are text only today).
+- [x] Carry the last screenshot across a handoff (implemented for MCP tool-returned `r.images`, up to 4 images, gated by `P.supportsVision`; live-verified on Gemini & ChatGPT 2026-12-29; site-generated reply images still out of scope).
 - [ ] Hand off to an **API provider through the gateway** when every browser provider is cooling down.
-- [ ] Return to the original provider when its cooldown ends ("home" provider), with a summary of what the others did.
+- [x] Return to the original provider when its cooldown ends ("home" provider), with a summary of what the others did (implemented & live-verified 2026-12-29; uses the extension's 120 s cooldown timer rather than site-reported reset time).
 - [ ] Per-provider usage-cap patterns kept next to each provider file instead of one shared list.
 - [ ] Show the handoff chain in the Sub-In Connect bar, not only in the popup.
 
@@ -35,7 +37,7 @@ Status of the fork as of 3.12.0 (30 Nov 2026). Items move from **Next** to **Don
 - [ ] Run-on-device test pass (real phones from 3 vendors) and an instrumented test for the accessibility actions.
 - [ ] Binary screen stream (MediaProjection + H.264 or JPEG deltas) for a smoother live view.
 - [ ] Direct connection with UDP hole punching before falling back to the relay (as RustDesk does).
-- [ ] QR code pairing: the app shows ID + relay + one-time key, the PC scans it from a screenshot or webcam.
+- [x] QR code pairing: the app shows a QR dialog and the PC scans it from a screenshot or webcam (`snapgent_remote.py scan`, live-verified on TECNO CM5 Android 16 on 2026-12-29). Follow-up: switch from current password + relay key to a one-time pairing token.
 - [ ] Control the **Windows PC from the phone** (a `RemoteDevice` runner on Windows reusing the same protocol).
 - [ ] Signed release APK and an F-Droid-style reproducible build.
 

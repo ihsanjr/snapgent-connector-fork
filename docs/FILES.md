@@ -3,7 +3,12 @@
 The target **My files** lets the AI in the chat find, read and change files anywhere on this
 computer. No editor, no workspace and no open folder is needed. Only the bridge has to run.
 
-It works on files only. It has no terminal, no Git and no way to start a program.
+Next to the file tools it has `run_command` for running a shell command in a folder. A command
+always waits for your approval in the popup, has a time limit (30 seconds unless the AI asks for
+less or more, up to 120) and its output is cut after 40,000 characters. There is no separate Git
+tool. A command may work in the Sub-In Connect folder (for example `git status` there), but the
+file tools still never change that folder, and system or protected folders cannot be its working
+folder.
 
 ## Switch it on
 
@@ -18,7 +23,7 @@ It works on files only. It has no terminal, no Git and no way to start a program
 | | What |
 |---|---|
 | **At once** | List folders, search names and text, read files, create files and folders, edit a part of a file, move, rename, copy, undo |
-| **Asks you first** | Delete anything. Replace everything in an existing file, also with an edit that leaves less than a tenth of it. Read, copy, move or change a file that holds secrets: `.env`, SSH and other keys, password stores, browser logins, wallets, names like `password.txt`. Anything in the data folders of programs: `AppData`, `~/Library`, and folders in your home folder whose name starts with a dot, like `~/.config` or `~/.codex`. Change a file that runs by itself: inside of `.git` and `.vscode`, `package.json`, shell and PowerShell start files, settings of AI agents, folders on `PATH` |
+| **Asks you first** | Run a shell command with `run_command`. Delete anything. Replace everything in an existing file, also with an edit that leaves less than a tenth of it. Read, copy, move or change a file that holds secrets: `.env`, SSH and other keys, password stores, browser logins, wallets, names like `password.txt`. Anything in the data folders of programs: `AppData`, `~/Library`, and folders in your home folder whose name starts with a dot, like `~/.config` or `~/.codex`. Change a file that runs by itself: inside of `.git` and `.vscode`, `package.json`, shell and PowerShell start files, settings of AI agents, folders on `PATH` |
 | **Never** | Change Windows, `Program Files`, `ProgramData` or the system folders of macOS and Linux; they can be read. Change a file that Windows marks as a system file. Touch `~/.snapgent`, which holds the keys and the undo copies. Change the folder of Sub-In Connect or read its `config.json`. Open a network path (`\\server\share`). Delete or move a whole drive, your home folder, or a folder that holds one of these places |
 
 Approvals wait in the popup, in the side panel or in the VS Code companion, never in the web page.

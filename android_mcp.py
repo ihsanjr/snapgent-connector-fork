@@ -28,6 +28,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -867,6 +868,71 @@ class AndroidMCPServer:
         text = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, indent=1)
         return {"content": [{"type": "text", "text": _clip(text)}]}
 
+    @staticmethod
+    def _adb_server_listening(host: str = "127.0.0.1", port: int = 5037, timeout: float = 0.15) -> bool:
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _recv_exact(sock: socket.socket, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        return bytes(buf)
+
+    @classmethod
+    def _query_adb_devices(cls, host: str = "127.0.0.1", port: int = 5037, timeout: float = 0.25) -> Tuple[bool, Optional[int]]:
+        """Query an already-running ADB daemon directly over TCP without spawning adb.exe.
+
+        Returns (listening, device_count_or_None). If the daemon is unreachable, returns (False, None).
+        If the daemon is reachable but the wire query fails/times out, returns (True, None).
+        """
+        try:
+            sock = socket.create_connection((host, port), timeout=timeout)
+        except OSError:
+            return False, None
+        try:
+            sock.settimeout(timeout)
+            with sock:
+                sock.sendall(b"000chost:devices")
+                status = cls._recv_exact(sock, 4)
+                if status != b"OKAY":
+                    return True, None
+                len_hex = cls._recv_exact(sock, 4)
+                if len(len_hex) != 4:
+                    return True, None
+                payload_len = int(len_hex.decode("ascii"), 16)
+                if payload_len < 0 or payload_len > 1024 * 1024:
+                    return True, None
+                payload = cls._recv_exact(sock, payload_len) if payload_len else b""
+                text = payload.decode("utf-8", errors="replace")
+                count = sum(1 for line in text.splitlines() if line.rstrip("\r\n").endswith("\tdevice"))
+                return True, count
+        except (OSError, ValueError):
+            return True, None
+
+    def _health(self) -> Dict[str, Any]:
+        """Lightweight readiness check that never spawns an adb daemon."""
+        if self._remote_active():
+            return {"ready": True, "reason": "remote_connected", "remote_connected": True, "adb_devices": 0}
+        listening, count = self._query_adb_devices()
+        if not listening:
+            return {"ready": False, "reason": "no_device", "remote_connected": False, "adb_devices": 0}
+        if count is None:
+            return {"ready": False, "reason": "adb_listening", "remote_connected": False, "adb_devices": 0}
+        return {
+            "ready": count > 0,
+            "reason": "adb_device" if count > 0 else "no_device",
+            "remote_connected": False,
+            "adb_devices": count,
+        }
+
     def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         method = request.get("method")
         request_id = request.get("id")
@@ -880,6 +946,17 @@ class AndroidMCPServer:
             }
         elif method == "ping":
             result = {}
+        elif method == "snapgent/health":
+            try:
+                result = self._health()
+            except Exception as error:
+                result = {
+                    "ready": False,
+                    "reason": "health_error",
+                    "error": str(error),
+                    "remote_connected": False,
+                    "adb_devices": 0,
+                }
         elif method == "tools/list":
             result = {"tools": TOOLS}
         elif method == "tools/call":

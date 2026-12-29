@@ -30,7 +30,9 @@ import secrets
 import socket
 import sys
 import threading
+import time
 import webbrowser
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 import remote_protocol as rp
@@ -471,6 +473,146 @@ def _cmd_view(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_qr(image: str) -> str:
+    import cv2
+
+    detector = cv2.QRCodeDetector()
+    if image:
+        frame = cv2.imread(image)
+        return detector.detectAndDecode(frame)[0] if frame is not None else ""
+    camera = cv2.VideoCapture(0)
+    try:
+        for _ in range(300):  # about 30 seconds
+            ok, frame = camera.read()
+            if ok:
+                text = detector.detectAndDecode(frame)[0]
+                if text:
+                    return text
+            cv2.waitKey(100)
+        return ""
+    finally:
+        camera.release()
+
+
+def _cmd_scan(args: argparse.Namespace) -> int:
+    try:
+        raw = _read_qr(args.image)
+    except ImportError:
+        print("ERROR: opencv-python is required to scan QR codes (pip install opencv-python).")
+        return 1
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data["v"] != 1 or not str(data["relay"]).startswith(("ws://", "wss://")):
+            raise ValueError
+        exp = int(data.get("exp") or 0)
+        if exp > 0 and exp < int(time.time() * 1000):
+            print("ERROR: pairing QR expired; tap Show pairing QR again on the phone.")
+            return 1
+        pair_args = argparse.Namespace(relay=data["relay"], id=data["id"], password=data["pw"],
+                                       relay_key=data.get("rk", ""), name=args.name)
+    except (ValueError, KeyError, TypeError):
+        print("ERROR: no valid Sub-In pairing QR found.")
+        return 1
+    print(f"Pairing through relay {pair_args.relay}")
+    return _cmd_pair(pair_args)
+
+
+def _load_bridge_token(readonly: bool) -> str:
+    filename = "auth-token" if readonly else "approver-token"
+    path = Path.home() / ".snapgent" / filename
+    if not path.exists():
+        raise RemoteError(f"Token file not found: {path}. Start bridge.py once first.")
+    token = path.read_text(encoding="utf-8").strip()
+    if not token:
+        raise RemoteError(f"Token file is empty: {path}.")
+    return token
+
+
+def build_bridge_pair_payload(url: str, token: str, *, readonly: bool = False, ttl_seconds: int = 120,
+                              now_ms: Optional[int] = None) -> Dict[str, Any]:
+    if not str(url).startswith(("ws://", "wss://")):
+        raise ValueError("Bridge URL must start with ws:// or wss://")
+    if not str(token).strip():
+        raise ValueError("Bridge token is empty")
+    now = int(now_ms if now_ms is not None else time.time() * 1000)
+    payload: Dict[str, Any] = {
+        "v": 1,
+        "kind": "bridge",
+        "url": str(url).strip(),
+        "token": str(token).strip(),
+        "mode": "readonly" if readonly else "approver",
+    }
+    if ttl_seconds > 0:
+        payload["exp"] = now + int(ttl_seconds) * 1000
+    return payload
+
+
+def build_bridge_deep_link(payload: Dict[str, Any]) -> str:
+    from urllib.parse import urlencode
+
+    params = {
+        "url": payload["url"],
+        "token": payload["token"],
+        "mode": payload.get("mode", "approver"),
+    }
+    if payload.get("exp"):
+        params["exp"] = str(payload["exp"])
+    return "subin://bridge?" + urlencode(params)
+
+
+def _cmd_bridge_pair(args: argparse.Namespace) -> int:
+    import shutil
+    import subprocess
+
+    try:
+        token = _load_bridge_token(args.readonly)
+        url = args.url or f"ws://{args.host}:{args.port}"
+        payload = build_bridge_pair_payload(url, token, readonly=args.readonly, ttl_seconds=args.ttl)
+    except (RemoteError, ValueError) as error:
+        print(f"ERROR: {error}")
+        return 1
+    link = build_bridge_deep_link(payload)
+    code_json = json.dumps(payload)
+    print(f"Mode: {payload['mode']}  URL: {payload['url']}  TTL: {args.ttl}s")
+    if args.push_adb:
+        adb = shutil.which("adb")
+        if not adb:
+            print("ERROR: adb not found on PATH.")
+            return 1
+        cmd = [adb]
+        if args.serial:
+            cmd += ["-s", args.serial]
+        cmd += ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", link]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            print(f"ERROR: adb failed: {(proc.stderr or proc.stdout).strip()}")
+            return 1
+        print("Sent pairing link straight to the phone via adb.")
+        return 0
+    if args.out:
+        try:
+            import qrcode
+        except ImportError:
+            print("ERROR: install 'qrcode' to write a PNG QR file (pip install qrcode).")
+            return 1
+        qrcode.make(code_json).save(args.out)
+        print(f"Saved pairing QR to {args.out} (delete it after pairing).")
+    else:
+        try:
+            import qrcode
+
+            qr = qrcode.QRCode(border=1)
+            qr.add_data(code_json)
+            qr.print_ascii(invert=True)
+        except ImportError:
+            print("(Tip: install 'qrcode' for terminal ASCII QR rendering.)")
+    print("\nDeep link (paste in app or open via adb):")
+    print(link)
+    print("\nJSON pairing code (Paste pairing code in app):")
+    print(code_json)
+    return 0
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description="Sub-In Remote controller")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -495,6 +637,20 @@ def main(argv: Optional[list] = None) -> int:
             p.add_argument("--port", type=int, default=VIEW_PORT)
             p.add_argument("--no-browser", action="store_true")
         p.set_defaults(fn=fn)
+    p = sub.add_parser("scan", help="pair by reading the phone's QR code")
+    p.add_argument("--image", default="", help="screenshot file; uses the webcam when left out")
+    p.add_argument("--name", default="")
+    p.set_defaults(fn=_cmd_scan)
+    p = sub.add_parser("bridge-pair", help="generate a PC -> phone bridge console pairing link/code")
+    p.add_argument("--url", default="", help="explicit bridge WebSocket URL (overrides --host/--port)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=17613)
+    p.add_argument("--readonly", action="store_true", help="use caller auth-token instead of approver-token")
+    p.add_argument("--ttl", type=int, default=120, help="seconds before the pairing code expires (0 = no expiry)")
+    p.add_argument("--out", default="", help="optional QR PNG output path (requires qrcode)")
+    p.add_argument("--push-adb", action="store_true", help="open the pairing deep link on a USB-connected phone")
+    p.add_argument("--serial", default="", help="optional adb device serial for --push-adb")
+    p.set_defaults(fn=_cmd_bridge_pair)
     args = parser.parse_args(argv)
     return int(args.fn(args))
 
